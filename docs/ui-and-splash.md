@@ -1,0 +1,52 @@
+# UI Design, Multi-Tabs, Single-Instance & Splash Screen
+
+## App Icon Assets ([resources/icons](../resources/icons))
+
+The SmartCull icon combines a darkroom obsidian squircle backdrop, precision camera viewfinder corner brackets, a luminous cyan-indigo 6-blade optical aperture, an emerald culling pick checkmark, and an amber rating star badge:
+
+- `resources/icons/smart-cull.svg` — Master scalable vector source
+- `resources/icons/smart-cull-1024.png`, `512.png`, `256.png`, `128.png`, `64.png` — Anti-aliased RGBA PNG exports (`256.png` embedded in native window/taskbar via `eframe::icon_data::from_png_bytes`, `512.png` displayed on splash & empty state)
+- `resources/icons/smart-cull.ico` — Multi-resolution Windows icon (`16`, `24`, `32`, `48`, `64`, `128`, `256` px), embedded directly into the Windows executable via [build.rs](../build.rs)
+
+## Single-Instance & Multi-Folder Tabs ([src/single_instance.rs](../src/single_instance.rs), [src/app.rs](../src/app.rs))
+
+- **Single-Instance Lock + IPC**: SmartCull holds an OS file lock (`%LOCALAPPDATA%\smart-cull\instance.lock`). Launching `smart-cull <folder>` while an instance is already running forwards the folder path(s) over localhost TCP (`ipc.port`) to the running window, opens them in new tabs (or focuses an already-open tab for that folder), restores/focuses the window, and exits the secondary process immediately.
+- **Tab Bar**: Supports opening multiple large shoots side-by-side (`Ctrl+O` / `Ctrl+T` / `+ Folder Tab`), switching via click or `Ctrl+Tab` / `Ctrl+Shift+Tab`, and closing via `×`, middle-click, or `Ctrl+W` (automatically flushing session state and freeing per-tab memory).
+- **Bounded UI Thumbnail Textures**: A shared 450-slot `LruCache<PathBuf, egui::TextureHandle>` bounds filmstrip/grid VRAM under ~120 MB across all open tabs; evicted thumbnails reload on scroll from the `SCJ1` disk cache in `<1 ms`.
+
+## Splash Screen ([src/app.rs](../src/app.rs))
+
+On launch (unless `--no-splash` is passed), `SmartCullApp::render_splash_overlay` renders a centered darkroom splash card while background folder scanning and decoder thread pools initialize concurrently:
+- Displays the 104×104 px SmartCull emblem, title, active `wgpu` GPU adapter summary, and worker thread count
+- Shows live boot progress (`Initializing wgpu` → `Warming bounded RAM/VRAM pools` → `Indexing folder`)
+- Dismisses automatically after `1.25s` (once initial scan finishes) or immediately on any click / `Space` / `Enter` / `Esc`.
+
+## Workspace Views & Panels
+
+1. **Top Toolbar + Tab Bar**: Folder tab opener, subfolder recursion toggle, view switcher (`Loupe`, `Grid`, `2-Up`), status/star filter pills, sort mode, filename search, `Full RAW [R]`, `Peak [K]`, `Clip [J]`, `Inspector [I]`, live RAM/VRAM telemetry badge, and shortcut help (`?`).
+2. **Main Canvas**:
+   - **Loupe (`E`)**: GPU-rendered full viewport with cursor-centered zoom, drag pan, and `1:1` (`Z`) / `Fit` (`F`).
+   - **Grid (`G`)**: Virtualized `ScrollArea::show_rows` multi-column contact sheet with visible-range priority decoding and per-card quick Pick/Reject buttons.
+   - **2-Up Compare (`C`)**: Split-screen GPU comparison between `PINNED A` and `LIVE B`.
+3. **Right Inspector (`I`)**: Live RGB + Luminance histogram, Laplacian sharpness score bar, highlight/shadow clipping percentages, EV exposure trim slider, full EXIF metadata + pipeline timing table, live RAM/VRAM memory budget readout, batch safe-trash controls, Copy Picks / Export XMP buttons, and Recycle Bin activity log.
+4. **Bottom Filmstrip**: Smooth horizontal virtualized thumbnail strip with mouse-wheel horizontal scroll, auto-centering, flag badges, `RAW` tags, and star indicators.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl + O` / `Ctrl + T` | Open folder in new tab |
+| `Ctrl + W` | Close current folder tab |
+| `Ctrl + Tab` / `Ctrl + Shift + Tab` | Next / Previous folder tab |
+| `←` / `→` / `Space` | Previous / Next photo |
+| `PageUp` / `PageDown` / `Home` / `End` | Jump 10 photos or jump to start/end |
+| `P` / `X` / `U` | Flag (Pick) / Reject / Unmark |
+| `1`–`5` / `0` | Assign 1–5 star rating / Clear rating |
+| `Delete` / `Backspace` | Move current image to OS Recycle Bin (with confirmation) |
+| `E` / `G` / `C` | Loupe / Grid / 2-Up Compare view |
+| `Shift + C` | Pin current image as Compare A |
+| `Z` / Double-click / `F` | Toggle `1:1` (100%) zoom / Fit to screen |
+| `R` | Toggle Full RAW sensor demosaicing |
+| `K` / `J` | Toggle GPU Focus Peaking / Highlight & Shadow Clipping |
+| `I` / `A` | Toggle Inspector / Auto-Advance |
+| `F1` / `?` | Toggle keyboard shortcut modal |

@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Darkroom obsidian squircle background -->
+    <linearGradient id="bgGrad" x1="120" y1="80" x2="904" y2="944" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141B29"/>
+      <stop offset="55%" stop-color="#0D111A"/>
+      <stop offset="100%" stop-color="#090C12"/>
+    </linearGradient>
+
+    <!-- Subtle top highlight glow -->
+    <radialGradient id="topGlow" cx="50%" cy="32%" r="58%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#6366F1" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#090C12" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Outer border gradient -->
+    <linearGradient id="borderGrad" x1="0" y1="0" x2="1024" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#475569" stop-opacity="0.75"/>
+      <stop offset="50%" stop-color="#1E293B" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.45"/>
+    </linearGradient>
+
+    <!-- Shutter ring cyan-indigo gradient -->
+    <linearGradient id="ringGrad" x1="220" y1="220" x2="804" y2="804" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+
+    <!-- Emerald pick check gradient -->
+    <linearGradient id="pickGrad" x1="390" y1="430" x2="640" y2="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+
+    <!-- Amber star badge gradient -->
+    <linearGradient id="starGrad" x1="690" y1="200" x2="830" y2="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+
+    <!-- Viewfinder corner brackets gradient -->
+    <linearGradient id="bracketGrad" x1="180" y1="180" x2="844" y2="844" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#94A3B8" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#475569" stop-opacity="0.65"/>
+    </linearGradient>
+  </defs>
+
+  <!-- App Icon Squircle Base -->
+  <rect x="48" y="48" width="928" height="928" rx="212" ry="212" fill="url(#bgGrad)"/>
+  <rect x="48" y="48" width="928" height="928" rx="212" ry="212" fill="url(#topGlow)"/>
+  <rect x="52" y="52" width="920" height="920" rx="208" ry="208" fill="none" stroke="url(#borderGrad)" stroke-width="8"/>
+
+  <!-- Precision Viewfinder Corner Brackets -->
+  <g fill="none" stroke="url(#bracketGrad)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 190 295 L 190 215 Q 190 190 215 190 L 295 190"/>
+    <path d="M 729 190 L 809 190 Q 834 190 834 215 L 834 295"/>
+    <path d="M 190 729 L 190 809 Q 190 834 215 834 L 295 834"/>
+    <path d="M 729 834 L 809 834 Q 834 834 834 809 L 834 729"/>
+  </g>
+
+  <!-- Outer Lens Housing Ring -->
+  <circle cx="512" cy="512" r="286" fill="#0B0F17" fill-opacity="0.85" stroke="#1E293B" stroke-width="14"/>
+
+  <!-- Aperture / Shutter Blades (stylized 6-blade iris) -->
+  <g stroke="#1E293B" stroke-width="6" stroke-linejoin="round" opacity="0.72">
+    <path d="M 512 246 L 642 362 L 548 392 Z" fill="#172033"/>
+    <path d="M 742 379 L 680 542 L 598 482 Z" fill="#1B263B"/>
+    <path d="M 742 645 L 570 676 L 580 578 Z" fill="#172033"/>
+    <path d="M 512 778 L 382 662 L 476 632 Z" fill="#1B263B"/>
+    <path d="M 282 645 L 344 482 L 426 542 Z" fill="#172033"/>
+    <path d="M 282 379 L 454 348 L 444 446 Z" fill="#1B263B"/>
+  </g>
+
+  <!-- Luminous Precision Optical Ring -->
+  <circle cx="512" cy="512" r="248" fill="none" stroke="url(#ringGrad)" stroke-width="26"/>
+  <circle cx="512" cy="512" r="206" fill="none" stroke="#38BDF8" stroke-opacity="0.22" stroke-width="6"/>
+
+  <!-- Central Glass Lens Core -->
+  <circle cx="512" cy="512" r="168" fill="#0E1420" stroke="#243147" stroke-width="6"/>
+
+  <!-- Crisp Pick / Culling Checkmark Emblem -->
+  <path d="M 426 518 L 488 578 L 604 450" fill="none" stroke="url(#pickGrad)" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Top-right Rating Star Accent -->
+  <g transform="translate(756, 268)">
+    <circle cx="0" cy="0" r="64" fill="#111827" stroke="#F59E0B" stroke-opacity="0.55" stroke-width="6"/>
+    <path d="M 0 -38 L 11 -13 L 38 -10 L 18 9 L 23 36 L 0 22 L -23 36 L -18 9 L -38 -10 L -11 -13 Z"
+          fill="url(#starGrad)"/>
+  </g>
+</svg>

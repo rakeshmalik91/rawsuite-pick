@@ -1,0 +1,671 @@
+//! Multicore image decoding pipeline with byte-budgeted LRU caches, visible-first
+//! thumbnail priority queue, generation-cancelled main decoding, directional lookahead
+//! prefetching, heavy-decode concurrency gating, and lazy background EXIF hydration.
+
+use crate::decoder::{decode_main_image, decode_thumbnail};
+use crate::model::{DecodeTier, DecodedFrame, ExifSummary};
+use crate::scanner::extract_exif_summary;
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use lru::LruCache;
+use parking_lot::{Condvar, Mutex, RwLock};
+use std::collections::{HashSet, VecDeque};
+use std::hash::Hash;
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+/// Hard RAM cap for decoded 320px thumbnails (256 MB ≈ ~950 RGBA thumbnails; disk cache reloads evicted ones in <1 ms).
+pub const MAX_THUMB_RAM_BYTES: usize = 256 * 1024 * 1024;
+/// Hard RAM cap for main Preview / FullRes / FullRaw frames across all tabs (768 MB ≈ ~28 previews or 3 61 MP frames).
+pub const MAX_MAIN_RAM_BYTES: usize = 768 * 1024 * 1024;
+/// Maximum concurrent 61 MP FullRes / FullRaw decodes to cap transient decode spikes under ~500 MB.
+const MAX_CONCURRENT_HEAVY_DECODES: usize = 2;
+
+/// Byte-budgeted LRU cache preventing unbounded RAM growth across 25,000+ 61 MP RAW workflows.
+pub struct ByteLruCache<K: Eq + Hash> {
+    lru: LruCache<K, DecodedFrame>,
+    current_bytes: usize,
+    max_bytes: usize,
+}
+
+impl<K: Eq + Hash + Clone> ByteLruCache<K> {
+    pub fn new(max_bytes: usize) -> Self {
+        Self {
+            lru: LruCache::new(NonZeroUsize::new(4096).expect("non-zero")),
+            current_bytes: 0,
+            max_bytes,
+        }
+    }
+
+    pub fn contains(&self, key: &K) -> bool {
+        self.lru.contains(key)
+    }
+
+    pub fn get(&mut self, key: &K) -> Option<DecodedFrame> {
+        self.lru.get(key).cloned()
+    }
+
+    pub fn put(&mut self, key: K, frame: DecodedFrame) {
+        let bytes = frame.byte_size();
+        if let Some(prev) = self.lru.pop(&key) {
+            self.current_bytes = self.current_bytes.saturating_sub(prev.byte_size());
+        }
+        while !self.lru.is_empty() && self.current_bytes + bytes > self.max_bytes {
+            if let Some((_, evicted)) = self.lru.pop_lru() {
+                self.current_bytes = self.current_bytes.saturating_sub(evicted.byte_size());
+            } else {
+                break;
+            }
+        }
+        self.current_bytes += bytes;
+        if let Some((_, displaced)) = self.lru.push(key, frame) {
+            self.current_bytes = self.current_bytes.saturating_sub(displaced.byte_size());
+        }
+    }
+
+    pub fn pop(&mut self, key: &K) {
+        if let Some(removed) = self.lru.pop(key) {
+            self.current_bytes = self.current_bytes.saturating_sub(removed.byte_size());
+        }
+    }
+
+    pub fn current_bytes(&self) -> usize {
+        self.current_bytes
+    }
+}
+
+/// Message returned from background worker pools to the UI thread.
+pub enum PipelineEvent {
+    ThumbnailReady(DecodedFrame),
+    MainFrameReady {
+        generation: u64,
+        frame: DecodedFrame,
+    },
+    MainFrameError {
+        generation: u64,
+        path: PathBuf,
+        tier: DecodeTier,
+        error: String,
+    },
+    ExifReady {
+        tab_id: u64,
+        updates: Vec<(PathBuf, ExifSummary)>,
+    },
+}
+
+#[derive(Clone)]
+struct ThumbTask {
+    index: usize,
+    epoch: u64,
+    path: PathBuf,
+    fingerprint: String,
+}
+
+#[derive(Default)]
+struct ThumbQueueState {
+    pending: VecDeque<ThumbTask>,
+    in_flight: HashSet<PathBuf>,
+    visible_start: usize,
+    visible_end: usize,
+    epoch: u64,
+    shutdown: bool,
+}
+
+#[derive(Clone)]
+struct MainTask {
+    generation: u64,
+    priority: u8,
+    path: PathBuf,
+    tier: DecodeTier,
+    max_gpu_dim: u32,
+    preview_cap: u32,
+    cancel_flag: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct MainQueueState {
+    pending: VecDeque<MainTask>,
+    in_flight: HashSet<(PathBuf, DecodeTier)>,
+    shutdown: bool,
+}
+
+#[derive(Clone)]
+struct ExifBatchTask {
+    tab_id: u64,
+    epoch: u64,
+    items: Vec<(PathBuf, bool)>,
+}
+
+#[derive(Default)]
+struct ExifQueueState {
+    pending: VecDeque<ExifBatchTask>,
+    epoch: u64,
+    shutdown: bool,
+}
+
+struct HeavyPermit<'a> {
+    gate: &'a (Mutex<usize>, Condvar),
+}
+
+impl<'a> HeavyPermit<'a> {
+    fn acquire(gate: &'a (Mutex<usize>, Condvar)) -> Self {
+        let (lock, cvar) = gate;
+        let mut active = lock.lock();
+        while *active >= MAX_CONCURRENT_HEAVY_DECODES {
+            cvar.wait(&mut active);
+        }
+        *active += 1;
+        Self { gate }
+    }
+}
+
+impl Drop for HeavyPermit<'_> {
+    fn drop(&mut self) {
+        let (lock, cvar) = self.gate;
+        let mut active = lock.lock();
+        *active = active.saturating_sub(1);
+        cvar.notify_one();
+    }
+}
+
+/// High-throughput, memory-bounded multicore decoding coordinator shared across all folder tabs.
+pub struct ImagePipeline {
+    thumb_queue: Arc<(Mutex<ThumbQueueState>, Condvar)>,
+    main_queue: Arc<(Mutex<MainQueueState>, Condvar)>,
+    exif_queue: Arc<(Mutex<ExifQueueState>, Condvar)>,
+    _heavy_gate: Arc<(Mutex<usize>, Condvar)>,
+    event_rx: Receiver<PipelineEvent>,
+    thumb_cache: Arc<RwLock<ByteLruCache<PathBuf>>>,
+    main_cache: Arc<RwLock<ByteLruCache<(PathBuf, DecodeTier)>>>,
+    thumb_bytes_mirror: Arc<AtomicUsize>,
+    main_bytes_mirror: Arc<AtomicUsize>,
+    active_generation: Arc<AtomicU64>,
+    current_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    worker_count_total: usize,
+}
+
+impl ImagePipeline {
+    pub fn new(
+        egui_ctx: eframe::egui::Context,
+        thumb_cache_dir: Option<PathBuf>,
+        thumb_max_edge: u32,
+    ) -> Self {
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let thumb_threads = (cpus / 2).clamp(2, 8);
+        let main_threads = (cpus / 2).clamp(2, 6);
+
+        let (event_tx, event_rx) = unbounded::<PipelineEvent>();
+        let thumb_queue = Arc::new((Mutex::new(ThumbQueueState::default()), Condvar::new()));
+        let main_queue = Arc::new((Mutex::new(MainQueueState::default()), Condvar::new()));
+        let exif_queue = Arc::new((Mutex::new(ExifQueueState::default()), Condvar::new()));
+        let heavy_gate = Arc::new((Mutex::new(0usize), Condvar::new()));
+
+        let thumb_cache = Arc::new(RwLock::new(ByteLruCache::new(MAX_THUMB_RAM_BYTES)));
+        let main_cache = Arc::new(RwLock::new(ByteLruCache::new(MAX_MAIN_RAM_BYTES)));
+        let thumb_bytes_mirror = Arc::new(AtomicUsize::new(0));
+        let main_bytes_mirror = Arc::new(AtomicUsize::new(0));
+        let active_generation = Arc::new(AtomicU64::new(1));
+
+        for worker_id in 0..thumb_threads {
+            let queue = Arc::clone(&thumb_queue);
+            let tx = event_tx.clone();
+            let cache = Arc::clone(&thumb_cache);
+            let mirror = Arc::clone(&thumb_bytes_mirror);
+            let ctx = egui_ctx.clone();
+            let disk_dir = thumb_cache_dir.clone();
+
+            std::thread::Builder::new()
+                .name(format!("sc-thumb-{worker_id}"))
+                .spawn(move || {
+                    Self::thumb_worker_loop(queue, tx, cache, mirror, ctx, disk_dir, thumb_max_edge)
+                })
+                .expect("spawn thumb worker");
+        }
+
+        for worker_id in 0..main_threads {
+            let queue = Arc::clone(&main_queue);
+            let gate = Arc::clone(&heavy_gate);
+            let tx = event_tx.clone();
+            let cache = Arc::clone(&main_cache);
+            let mirror = Arc::clone(&main_bytes_mirror);
+            let ctx = egui_ctx.clone();
+            let gen_ref = Arc::clone(&active_generation);
+
+            std::thread::Builder::new()
+                .name(format!("sc-main-{worker_id}"))
+                .spawn(move || {
+                    Self::main_worker_loop(queue, gate, tx, cache, mirror, ctx, gen_ref)
+                })
+                .expect("spawn main worker");
+        }
+
+        // Gentle background EXIF hydration worker (256 KB header reads, never competes with UI/main).
+        {
+            let queue = Arc::clone(&exif_queue);
+            let tx = event_tx;
+            let ctx = egui_ctx;
+            std::thread::Builder::new()
+                .name("sc-exif-bg".to_string())
+                .spawn(move || Self::exif_worker_loop(queue, tx, ctx))
+                .expect("spawn exif worker");
+        }
+
+        Self {
+            thumb_queue,
+            main_queue,
+            exif_queue,
+            _heavy_gate: heavy_gate,
+            event_rx,
+            thumb_cache,
+            main_cache,
+            thumb_bytes_mirror,
+            main_bytes_mirror,
+            active_generation,
+            current_cancel: Mutex::new(None),
+            worker_count_total: thumb_threads + main_threads + 1,
+        }
+    }
+
+    pub fn worker_count(&self) -> usize {
+        self.worker_count_total
+    }
+
+    pub fn thumb_ram_bytes(&self) -> usize {
+        self.thumb_bytes_mirror.load(Ordering::Relaxed)
+    }
+
+    pub fn main_ram_bytes(&self) -> usize {
+        self.main_bytes_mirror.load(Ordering::Relaxed)
+    }
+
+    pub fn poll_events(&self) -> Vec<PipelineEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.event_rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    pub fn get_cached_thumbnail(&self, path: &PathBuf) -> Option<DecodedFrame> {
+        self.thumb_cache.write().get(path)
+    }
+
+    pub fn get_cached_main(&self, path: &PathBuf, tier: DecodeTier) -> Option<DecodedFrame> {
+        self.main_cache.write().get(&(path.clone(), tier))
+    }
+
+    /// Resets active queues when switching tabs or folders while preserving shared bounded RAM caches.
+    pub fn reset_active_queues(&self) -> u64 {
+        let new_epoch = {
+            let (lock, _) = &*self.thumb_queue;
+            let mut state = lock.lock();
+            state.epoch += 1;
+            state.pending.clear();
+            state.in_flight.clear();
+            state.epoch
+        };
+
+        {
+            let (e_lock, _) = &*self.exif_queue;
+            let mut e_state = e_lock.lock();
+            e_state.epoch += 1;
+            e_state.pending.clear();
+        }
+
+        {
+            let (m_lock, _) = &*self.main_queue;
+            m_lock.lock().pending.clear();
+        }
+
+        if let Some(prev) = self.current_cancel.lock().take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+        self.active_generation.fetch_add(1, Ordering::Relaxed);
+        new_epoch
+    }
+
+    /// Evicts cached references for a trashed or closed-tab file path.
+    pub fn evict_path(&self, path: &PathBuf) {
+        {
+            let mut tc = self.thumb_cache.write();
+            tc.pop(path);
+            self.thumb_bytes_mirror
+                .store(tc.current_bytes(), Ordering::Relaxed);
+        }
+        {
+            let mut mc = self.main_cache.write();
+            mc.pop(&(path.clone(), DecodeTier::Preview));
+            mc.pop(&(path.clone(), DecodeTier::FullRes));
+            mc.pop(&(path.clone(), DecodeTier::FullRaw));
+            self.main_bytes_mirror
+                .store(mc.current_bytes(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn update_visible_thumb_range(&self, start: usize, end: usize) {
+        let (lock, _) = &*self.thumb_queue;
+        let mut state = lock.lock();
+        state.visible_start = start;
+        state.visible_end = end;
+    }
+
+    pub fn enqueue_thumbnails(&self, epoch: u64, items: &[(usize, PathBuf, String)]) {
+        if items.is_empty() {
+            return;
+        }
+        let (lock, cvar) = &*self.thumb_queue;
+        let mut state = lock.lock();
+        if epoch != state.epoch {
+            return;
+        }
+        let cache = self.thumb_cache.read();
+        let mut added = false;
+        for (index, path, fingerprint) in items {
+            if cache.contains(path) || state.in_flight.contains(path) {
+                continue;
+            }
+            if state.pending.iter().any(|t| &t.path == path) {
+                continue;
+            }
+            state.pending.push_back(ThumbTask {
+                index: *index,
+                epoch,
+                path: path.clone(),
+                fingerprint: fingerprint.clone(),
+            });
+            added = true;
+        }
+        if added {
+            cvar.notify_all();
+        }
+    }
+
+    pub fn enqueue_exif_batches(&self, tab_id: u64, items: Vec<(PathBuf, bool)>) {
+        if items.is_empty() {
+            return;
+        }
+        let (lock, cvar) = &*self.exif_queue;
+        let mut state = lock.lock();
+        let epoch = state.epoch;
+        for chunk in items.chunks(40) {
+            state.pending.push_back(ExifBatchTask {
+                tab_id,
+                epoch,
+                items: chunk.to_vec(),
+            });
+        }
+        cvar.notify_one();
+    }
+
+    /// Requests immediate decoding of the current selection plus directional lookahead neighbors.
+    pub fn request_selection(
+        &self,
+        current: PathBuf,
+        lookahead: Vec<PathBuf>,
+        tier: DecodeTier,
+        max_gpu_dim: u32,
+        preview_cap: u32,
+    ) -> u64 {
+        if let Some(prev) = self.current_cancel.lock().take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+        let generation_id = self.active_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        *self.current_cancel.lock() = Some(Arc::clone(&cancel_flag));
+
+        let (lock, cvar) = &*self.main_queue;
+        let mut state = lock.lock();
+        state.pending.clear();
+
+        let mc = self.main_cache.read();
+        if !mc.contains(&(current.clone(), tier))
+            && !state.in_flight.contains(&(current.clone(), tier))
+        {
+            state.pending.push_back(MainTask {
+                generation: generation_id,
+                priority: 0,
+                path: current,
+                tier,
+                max_gpu_dim,
+                preview_cap,
+                cancel_flag: Arc::clone(&cancel_flag),
+            });
+        }
+
+        let prefetch_tier = if tier == DecodeTier::FullRaw {
+            DecodeTier::Preview
+        } else {
+            tier
+        };
+        for (idx, path) in lookahead.into_iter().enumerate() {
+            if mc.contains(&(path.clone(), prefetch_tier))
+                || state.in_flight.contains(&(path.clone(), prefetch_tier))
+            {
+                continue;
+            }
+            state.pending.push_back(MainTask {
+                generation: generation_id,
+                priority: (idx + 1).min(255) as u8,
+                path,
+                tier: prefetch_tier,
+                max_gpu_dim,
+                preview_cap,
+                cancel_flag: Arc::new(AtomicBool::new(false)),
+            });
+        }
+
+        cvar.notify_all();
+        generation_id
+    }
+
+    fn thumb_worker_loop(
+        queue: Arc<(Mutex<ThumbQueueState>, Condvar)>,
+        tx: Sender<PipelineEvent>,
+        cache: Arc<RwLock<ByteLruCache<PathBuf>>>,
+        mirror: Arc<AtomicUsize>,
+        ctx: eframe::egui::Context,
+        disk_dir: Option<PathBuf>,
+        max_edge: u32,
+    ) {
+        loop {
+            let task = {
+                let (lock, cvar) = &*queue;
+                let mut state = lock.lock();
+                loop {
+                    if state.shutdown {
+                        return;
+                    }
+                    let cur_epoch = state.epoch;
+                    state.pending.retain(|t| t.epoch == cur_epoch);
+                    if !state.pending.is_empty() {
+                        let vis_mid = (state.visible_start + state.visible_end) / 2;
+                        let best_pos = state
+                            .pending
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, t)| {
+                                let in_view =
+                                    t.index >= state.visible_start && t.index <= state.visible_end;
+                                let dist = t.index.abs_diff(vis_mid);
+                                (if in_view { 0usize } else { 1usize }, dist)
+                            })
+                            .map(|(i, _)| i)
+                            .unwrap_or(0);
+                        let task = state.pending.remove(best_pos).expect("valid index");
+                        state.in_flight.insert(task.path.clone());
+                        break task;
+                    }
+                    cvar.wait(&mut state);
+                }
+            };
+
+            let current_epoch = {
+                let (lock, _) = &*queue;
+                lock.lock().epoch
+            };
+            if task.epoch == current_epoch {
+                if let Ok(frame) = decode_thumbnail(
+                    &task.path,
+                    &task.fingerprint,
+                    max_edge,
+                    disk_dir.as_deref(),
+                    None,
+                ) {
+                    {
+                        let mut guard = cache.write();
+                        guard.put(task.path.clone(), frame.clone());
+                        mirror.store(guard.current_bytes(), Ordering::Relaxed);
+                    }
+                    let _ = tx.send(PipelineEvent::ThumbnailReady(frame));
+                    ctx.request_repaint();
+                }
+            }
+
+            let (lock, _) = &*queue;
+            lock.lock().in_flight.remove(&task.path);
+        }
+    }
+
+    fn main_worker_loop(
+        queue: Arc<(Mutex<MainQueueState>, Condvar)>,
+        heavy_gate: Arc<(Mutex<usize>, Condvar)>,
+        tx: Sender<PipelineEvent>,
+        cache: Arc<RwLock<ByteLruCache<(PathBuf, DecodeTier)>>>,
+        mirror: Arc<AtomicUsize>,
+        ctx: eframe::egui::Context,
+        active_generation: Arc<AtomicU64>,
+    ) {
+        loop {
+            let task = {
+                let (lock, cvar) = &*queue;
+                let mut state = lock.lock();
+                loop {
+                    if state.shutdown {
+                        return;
+                    }
+                    if !state.pending.is_empty() {
+                        let best_pos = state
+                            .pending
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, t)| t.priority)
+                            .map(|(i, _)| i)
+                            .unwrap_or(0);
+                        let task = state.pending.remove(best_pos).expect("valid index");
+                        state.in_flight.insert((task.path.clone(), task.tier));
+                        break task;
+                    }
+                    cvar.wait(&mut state);
+                }
+            };
+
+            let live_gen = active_generation.load(Ordering::Relaxed);
+            let stale_current = task.priority == 0 && task.generation + 1 < live_gen;
+            if !stale_current && !task.cancel_flag.load(Ordering::Relaxed) {
+                let _heavy_permit = if matches!(task.tier, DecodeTier::FullRes | DecodeTier::FullRaw) {
+                    Some(HeavyPermit::acquire(&heavy_gate))
+                } else {
+                    None
+                };
+
+                match decode_main_image(
+                    &task.path,
+                    task.tier,
+                    task.max_gpu_dim,
+                    task.preview_cap,
+                    Some(&task.cancel_flag),
+                ) {
+                    Ok(frame) => {
+                        {
+                            let mut guard = cache.write();
+                            guard.put((task.path.clone(), task.tier), frame.clone());
+                            mirror.store(guard.current_bytes(), Ordering::Relaxed);
+                        }
+                        let _ = tx.send(PipelineEvent::MainFrameReady {
+                            generation: task.generation,
+                            frame,
+                        });
+                        ctx.request_repaint();
+                    }
+                    Err(err) if err != "Cancelled" => {
+                        let _ = tx.send(PipelineEvent::MainFrameError {
+                            generation: task.generation,
+                            path: task.path.clone(),
+                            tier: task.tier,
+                            error: err,
+                        });
+                        ctx.request_repaint();
+                    }
+                    Err(_) => {}
+                }
+            }
+
+            let (lock, _) = &*queue;
+            lock.lock().in_flight.remove(&(task.path, task.tier));
+        }
+    }
+
+    fn exif_worker_loop(
+        queue: Arc<(Mutex<ExifQueueState>, Condvar)>,
+        tx: Sender<PipelineEvent>,
+        ctx: eframe::egui::Context,
+    ) {
+        loop {
+            let task = {
+                let (lock, cvar) = &*queue;
+                let mut state = lock.lock();
+                loop {
+                    if state.shutdown {
+                        return;
+                    }
+                    let cur_epoch = state.epoch;
+                    state.pending.retain(|t| t.epoch == cur_epoch);
+                    if let Some(batch) = state.pending.pop_front() {
+                        break batch;
+                    }
+                    cvar.wait(&mut state);
+                }
+            };
+
+            let updates: Vec<(PathBuf, ExifSummary)> = task
+                .items
+                .into_iter()
+                .map(|(path, is_raw)| {
+                    let exif = extract_exif_summary(&path, is_raw);
+                    (path, exif)
+                })
+                .collect();
+
+            if !updates.is_empty() {
+                let _ = tx.send(PipelineEvent::ExifReady {
+                    tab_id: task.tab_id,
+                    updates,
+                });
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+
+impl Drop for ImagePipeline {
+    fn drop(&mut self) {
+        {
+            let (lock, cvar) = &*self.thumb_queue;
+            lock.lock().shutdown = true;
+            cvar.notify_all();
+        }
+        {
+            let (lock, cvar) = &*self.main_queue;
+            lock.lock().shutdown = true;
+            cvar.notify_all();
+        }
+        {
+            let (lock, cvar) = &*self.exif_queue;
+            lock.lock().shutdown = true;
+            cvar.notify_all();
+        }
+    }
+}

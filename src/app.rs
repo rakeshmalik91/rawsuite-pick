@@ -1,0 +1,2776 @@
+//! SmartCull main GUI application: splash screen, multi-tab folder workspace, single-instance
+//! IPC handling, GPU darkroom viewport, virtualized filmstrip/grid, large Flag/Reject/Star
+//! controls, and Recycle-Bin-safe trash modal.
+
+use crate::gpu_canvas::{
+    GpuImageKey, GpuUploaderHandle, GpuViewportState, InspectionSettings, ViewportPaintCallback,
+    MAX_MAIN_VRAM_BYTES,
+};
+use crate::model::{
+    CullFlag, DecodeTier, DecodedFrame, FilterMode, ImageEntry, ImageStats, MemoryBudgetStats,
+    SortMode, TrashBatchKind, TrashLogEntry, ViewMode,
+};
+use crate::persistence::{
+    apply_session_to_entries, export_xmp_sidecars, load_folder_session, save_folder_session,
+    AppPaths,
+};
+use crate::pipeline::{ImagePipeline, PipelineEvent, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES};
+use crate::scanner::{scan_folder_fast, sort_entries};
+use crate::single_instance::{IpcCommand, SingleInstanceGuard};
+use crate::trash_ops::{collect_trash_targets, move_paths_to_trash};
+use crossbeam_channel::{unbounded, Receiver};
+use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use lru::LruCache;
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const APP_ICON_512: &[u8] = include_bytes!("../resources/icons/smart-cull-512.png");
+const SPLASH_MIN_DURATION: Duration = Duration::from_millis(1250);
+const PREVIEW_MAX_EDGE: u32 = 3200;
+const THUMB_MAX_EDGE: u32 = 320;
+const MAX_GPU_THUMB_UPLOADS_PER_FRAME: usize = 6;
+const UI_THUMB_TEX_CAP: usize = 450;
+
+struct PendingTrashModal {
+    kind: TrashBatchKind,
+    targets: Vec<PathBuf>,
+}
+
+struct ToastNotice {
+    message: String,
+    is_error: bool,
+    expires_at: Instant,
+}
+
+enum ScanResultMsg {
+    Finished {
+        tab_id: u64,
+        folder: PathBuf,
+        entries: Vec<ImageEntry>,
+        elapsed_ms: f32,
+    },
+}
+
+struct FolderTab {
+    id: u64,
+    title: String,
+    folder: Option<PathBuf>,
+    recursive_scan: bool,
+    is_scanning: bool,
+    all_entries: Vec<ImageEntry>,
+    visible_indices: Vec<usize>,
+    selected_visible_pos: usize,
+    pinned_compare_path: Option<PathBuf>,
+    nav_direction: isize,
+    filter_mode: FilterMode,
+    sort_mode: SortMode,
+    search_query: String,
+    trash_history: Vec<TrashLogEntry>,
+    session_dirty: bool,
+    last_session_save: Instant,
+}
+
+impl FolderTab {
+    fn new(id: u64, folder: Option<PathBuf>) -> Self {
+        let title = folder
+            .as_ref()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Empty Tab".to_string());
+        Self {
+            id,
+            title,
+            folder,
+            recursive_scan: false,
+            is_scanning: false,
+            all_entries: Vec::new(),
+            visible_indices: Vec::new(),
+            selected_visible_pos: 0,
+            pinned_compare_path: None,
+            nav_direction: 1,
+            filter_mode: FilterMode::All,
+            sort_mode: SortMode::FileName,
+            search_query: String::new(),
+            trash_history: Vec::new(),
+            session_dirty: false,
+            last_session_save: Instant::now(),
+        }
+    }
+
+    fn selected_entry(&self) -> Option<&ImageEntry> {
+        let idx = *self.visible_indices.get(self.selected_visible_pos)?;
+        self.all_entries.get(idx)
+    }
+
+    fn selected_all_index(&self) -> Option<usize> {
+        self.visible_indices.get(self.selected_visible_pos).copied()
+    }
+
+    fn counts(&self) -> (usize, usize, usize) {
+        let mut picked = 0usize;
+        let mut unmarked = 0usize;
+        let mut rejected = 0usize;
+        for e in &self.all_entries {
+            match e.flag {
+                CullFlag::Picked => picked += 1,
+                CullFlag::Unmarked => unmarked += 1,
+                CullFlag::Rejected => rejected += 1,
+            }
+        }
+        (picked, unmarked, rejected)
+    }
+
+    fn rebuild_visible_list(&mut self, prefer_file_name: Option<&str>) {
+        let prev_name = prefer_file_name
+            .map(str::to_string)
+            .or_else(|| self.selected_entry().map(|e| e.file_name.clone()));
+
+        let q = self.search_query.trim().to_ascii_lowercase();
+        self.visible_indices = self
+            .all_entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| self.filter_mode.matches(e.flag, e.rating))
+            .filter(|(_, e)| q.is_empty() || e.file_name.to_ascii_lowercase().contains(&q))
+            .map(|(idx, _)| idx)
+            .collect();
+
+        if self.visible_indices.is_empty() {
+            self.selected_visible_pos = 0;
+            return;
+        }
+
+        if let Some(name) = prev_name {
+            if let Some(pos) = self
+                .visible_indices
+                .iter()
+                .position(|&idx| self.all_entries[idx].file_name == name)
+            {
+                self.selected_visible_pos = pos;
+                return;
+            }
+        }
+        self.selected_visible_pos = self.selected_visible_pos.min(self.visible_indices.len() - 1);
+    }
+}
+
+pub struct SmartCullApp {
+    app_paths: AppPaths,
+    pipeline: ImagePipeline,
+    gpu_uploader: Option<GpuUploaderHandle>,
+    gpu_summary: String,
+    max_gpu_dim: u32,
+    _instance_guard: Option<SingleInstanceGuard>,
+    ipc_rx: Option<Receiver<IpcCommand>>,
+
+    // Splash screen state
+    show_splash: bool,
+    splash_started_at: Instant,
+    splash_logo: Option<egui::TextureHandle>,
+
+    // Multi-tab folder workspaces
+    tabs: Vec<FolderTab>,
+    active_tab_idx: usize,
+    next_tab_id: u64,
+    thumb_epoch: u64,
+    scan_tx: crossbeam_channel::Sender<ScanResultMsg>,
+    scan_rx: Receiver<ScanResultMsg>,
+
+    // Global UI preferences
+    view_mode: ViewMode,
+    auto_advance: bool,
+    show_inspector: bool,
+    show_help_modal: bool,
+
+    // Viewport zoom / pan / GPU shader controls
+    zoom: f32,
+    pan_norm: Vec2,
+    fit_mode: bool,
+    full_raw_demosaic: bool,
+    inspection: InspectionSettings,
+
+    // Bounded UI thumbnail texture cache & active frames
+    thumb_textures: LruCache<PathBuf, egui::TextureHandle>,
+    pending_thumb_frames: HashMap<PathBuf, DecodedFrame>,
+    current_frame: Option<DecodedFrame>,
+    compare_frame: Option<DecodedFrame>,
+    active_decode_error: Option<(PathBuf, String)>,
+    scroll_filmstrip_to_selected: bool,
+
+    // Confirmation & Notifications
+    pending_trash_modal: Option<PendingTrashModal>,
+    toast: Option<ToastNotice>,
+}
+
+impl SmartCullApp {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        initial_folders: Vec<PathBuf>,
+        skip_splash: bool,
+        ipc_rx: Option<Receiver<IpcCommand>>,
+        instance_guard: Option<SingleInstanceGuard>,
+    ) -> Self {
+        apply_darkroom_theme(&cc.egui_ctx);
+
+        let mut gpu_summary = "Software / Default GPU".to_string();
+        let mut max_gpu_dim = 8192u32;
+        let mut gpu_uploader = None;
+        if let Some(render_state) = &cc.wgpu_render_state {
+            GpuViewportState::init(render_state, cc.egui_ctx.clone());
+            let renderer = render_state.renderer.read();
+            if let Some(gpu_state) = renderer.callback_resources.get::<GpuViewportState>() {
+                gpu_summary = gpu_state.gpu_summary();
+                max_gpu_dim = gpu_state.max_texture_dim();
+                gpu_uploader = Some(gpu_state.uploader_handle());
+            }
+        }
+
+        let app_paths = AppPaths::resolve();
+        let pipeline = ImagePipeline::new(
+            cc.egui_ctx.clone(),
+            Some(app_paths.thumb_cache_dir.clone()),
+            THUMB_MAX_EDGE,
+        );
+
+        let splash_logo = load_rgba_texture(&cc.egui_ctx, "smart_cull_logo", APP_ICON_512);
+        let (scan_tx, scan_rx) = unbounded();
+
+        let mut app = Self {
+            app_paths,
+            pipeline,
+            gpu_uploader,
+            gpu_summary,
+            max_gpu_dim,
+            _instance_guard: instance_guard,
+            ipc_rx,
+            show_splash: !skip_splash,
+            splash_started_at: Instant::now(),
+            splash_logo,
+            tabs: Vec::new(),
+            active_tab_idx: 0,
+            next_tab_id: 1,
+            thumb_epoch: 1,
+            scan_tx,
+            scan_rx,
+            view_mode: ViewMode::Loupe,
+            auto_advance: true,
+            show_inspector: true,
+            show_help_modal: false,
+            zoom: 1.0,
+            pan_norm: Vec2::ZERO,
+            fit_mode: true,
+            full_raw_demosaic: false,
+            inspection: InspectionSettings {
+                checkerboard_alpha: true,
+                ..Default::default()
+            },
+            thumb_textures: LruCache::new(NonZeroUsize::new(UI_THUMB_TEX_CAP).expect("non-zero")),
+            pending_thumb_frames: HashMap::new(),
+            current_frame: None,
+            compare_frame: None,
+            active_decode_error: None,
+            scroll_filmstrip_to_selected: false,
+            pending_trash_modal: None,
+            toast: None,
+        };
+
+        let folders_to_open = if !initial_folders.is_empty() {
+            initial_folders
+        } else if let Some(def) = default_test_images_folder() {
+            vec![def]
+        } else {
+            Vec::new()
+        };
+
+        if folders_to_open.is_empty() {
+            let id = app.alloc_tab_id();
+            app.tabs.push(FolderTab::new(id, None));
+        } else {
+            for folder in folders_to_open {
+                app.open_folder_tab(folder, false, cc.egui_ctx.clone());
+            }
+            app.activate_tab(0);
+        }
+
+        app
+    }
+
+    fn alloc_tab_id(&mut self) -> u64 {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        id
+    }
+
+    fn tab(&self) -> &FolderTab {
+        &self.tabs[self.active_tab_idx]
+    }
+
+    fn tab_mut(&mut self) -> &mut FolderTab {
+        &mut self.tabs[self.active_tab_idx]
+    }
+
+    fn desired_main_tier(&self) -> DecodeTier {
+        if self.full_raw_demosaic {
+            DecodeTier::FullRaw
+        } else if !self.fit_mode && self.zoom >= 1.15 {
+            DecodeTier::FullRes
+        } else {
+            DecodeTier::Preview
+        }
+    }
+
+    fn memory_stats(&self) -> MemoryBudgetStats {
+        MemoryBudgetStats {
+            thumb_ram_bytes: self.pipeline.thumb_ram_bytes(),
+            thumb_ram_cap_bytes: MAX_THUMB_RAM_BYTES,
+            main_ram_bytes: self.pipeline.main_ram_bytes(),
+            main_ram_cap_bytes: MAX_MAIN_RAM_BYTES,
+            vram_main_bytes: self
+                .gpu_uploader
+                .as_ref()
+                .map(|u| u.current_vram_bytes())
+                .unwrap_or(0),
+            vram_main_cap_bytes: MAX_MAIN_VRAM_BYTES,
+            ui_thumb_tex_count: self.thumb_textures.len(),
+            ui_thumb_tex_cap: UI_THUMB_TEX_CAP,
+        }
+    }
+
+    fn open_folder_tab(&mut self, folder: PathBuf, activate: bool, ctx: egui::Context) {
+        let canonical = folder.canonicalize().unwrap_or_else(|_| folder.clone());
+        if let Some(existing_idx) = self.tabs.iter().position(|t| {
+            t.folder
+                .as_ref()
+                .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()) == canonical)
+                .unwrap_or(false)
+        }) {
+            if activate {
+                self.activate_tab(existing_idx);
+            }
+            return;
+        }
+
+        // Reuse empty initial placeholder tab if present.
+        let target_idx = if self.tabs.len() == 1
+            && self.tabs[0].folder.is_none()
+            && self.tabs[0].all_entries.is_empty()
+        {
+            0
+        } else {
+            let id = self.alloc_tab_id();
+            self.tabs.push(FolderTab::new(id, Some(folder.clone())));
+            self.tabs.len() - 1
+        };
+
+        self.start_scan_in_tab(target_idx, folder, ctx);
+        if activate {
+            self.activate_tab(target_idx);
+        }
+    }
+
+    fn open_folder_in_active_tab(&mut self, folder: PathBuf, ctx: egui::Context) {
+        let idx = self.active_tab_idx;
+        self.flush_tab_session(idx);
+        self.start_scan_in_tab(idx, folder, ctx);
+        self.activate_tab(idx);
+    }
+
+    fn start_scan_in_tab(&mut self, tab_idx: usize, folder: PathBuf, ctx: egui::Context) {
+        let recursive = self.tabs[tab_idx].recursive_scan;
+        let tab_id = self.tabs[tab_idx].id;
+        let title = folder
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| folder.to_string_lossy().to_string());
+
+        let tab = &mut self.tabs[tab_idx];
+        tab.title = title;
+        tab.folder = Some(folder.clone());
+        tab.is_scanning = true;
+        tab.all_entries.clear();
+        tab.visible_indices.clear();
+        tab.selected_visible_pos = 0;
+        tab.pinned_compare_path = None;
+
+        let tx = self.scan_tx.clone();
+        std::thread::Builder::new()
+            .name(format!("sc-folder-scan-{tab_id}"))
+            .spawn(move || {
+                let t0 = Instant::now();
+                let entries = scan_folder_fast(&folder, recursive);
+                let _ = tx.send(ScanResultMsg::Finished {
+                    tab_id,
+                    folder,
+                    entries,
+                    elapsed_ms: t0.elapsed().as_secs_f32() * 1000.0,
+                });
+                ctx.request_repaint();
+            })
+            .ok();
+    }
+
+    fn activate_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        self.flush_tab_session(self.active_tab_idx);
+        self.active_tab_idx = idx;
+        self.pending_thumb_frames.clear();
+        self.current_frame = None;
+        self.compare_frame = None;
+        self.active_decode_error = None;
+        self.reset_viewport_zoom();
+        self.scroll_filmstrip_to_selected = true;
+        self.thumb_epoch = self.pipeline.reset_active_queues();
+
+        let thumb_items: Vec<(usize, PathBuf, String)> = self.tabs[idx]
+            .visible_indices
+            .iter()
+            .enumerate()
+            .filter_map(|(vis_idx, &entry_idx)| {
+                let e = self.tabs[idx].all_entries.get(entry_idx)?;
+                Some((vis_idx, e.path.clone(), e.fingerprint()))
+            })
+            .collect();
+        self.pipeline.enqueue_thumbnails(self.thumb_epoch, &thumb_items);
+
+        let tab_id = self.tabs[idx].id;
+        let missing_exif: Vec<(PathBuf, bool)> = self.tabs[idx]
+            .all_entries
+            .iter()
+            .filter(|e| !e.exif_loaded)
+            .map(|e| (e.path.clone(), e.is_raw))
+            .collect();
+        self.pipeline.enqueue_exif_batches(tab_id, missing_exif);
+
+        self.trigger_current_decode();
+    }
+
+    fn close_tab(&mut self, idx: usize) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        self.flush_tab_session(idx);
+        self.tabs.remove(idx);
+        let next_idx = self.active_tab_idx.min(self.tabs.len() - 1);
+        self.activate_tab(next_idx);
+    }
+
+    fn poll_background(&mut self, ctx: &egui::Context) {
+        // Handle IPC commands from secondary launches (single-instance forwarding).
+        if let Some(rx) = &self.ipc_rx {
+            let cmds: Vec<IpcCommand> = rx.try_iter().collect();
+            for cmd in cmds {
+                match cmd {
+                    IpcCommand::Focus => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    IpcCommand::OpenFolders(folders) => {
+                        self.show_splash = false;
+                        for f in folders {
+                            if f.is_dir() {
+                                self.open_folder_tab(f, true, ctx.clone());
+                            } else if let Some(parent) = f.parent() {
+                                self.open_folder_tab(parent.to_path_buf(), true, ctx.clone());
+                            }
+                        }
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                }
+            }
+        }
+
+        // Handle drag-and-drop folders onto window.
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|df| df.path().to_path_buf())
+                .collect()
+        });
+        for path in dropped {
+            if path.is_dir() {
+                self.open_folder_tab(path, true, ctx.clone());
+            } else if let Some(parent) = path.parent() {
+                self.open_folder_tab(parent.to_path_buf(), true, ctx.clone());
+            }
+        }
+
+        // Folder scan completions
+        while let Ok(msg) = self.scan_rx.try_recv() {
+            match msg {
+                ScanResultMsg::Finished {
+                    tab_id,
+                    folder,
+                    mut entries,
+                    elapsed_ms,
+                } => {
+                    let Some(tab_pos) = self.tabs.iter().position(|t| t.id == tab_id) else {
+                        continue;
+                    };
+                    if self.tabs[tab_pos].folder.as_ref() != Some(&folder) {
+                        continue;
+                    }
+                    self.tabs[tab_pos].is_scanning = false;
+                    let session = load_folder_session(&self.app_paths, &folder);
+                    apply_session_to_entries(&session, &mut entries);
+                    self.tabs[tab_pos].trash_history = session.trash_history;
+                    if tab_pos == self.active_tab_idx && self.tabs.len() == 1 {
+                        self.auto_advance = session.auto_advance || entries.is_empty();
+                    }
+                    sort_entries(&mut entries, self.tabs[tab_pos].sort_mode);
+
+                    let restore_name = session.last_selected_file;
+                    self.tabs[tab_pos].all_entries = entries;
+                    self.tabs[tab_pos].rebuild_visible_list(restore_name.as_deref());
+
+                    if tab_pos == self.active_tab_idx {
+                        self.thumb_epoch = self.pipeline.reset_active_queues();
+                        let thumb_items: Vec<(usize, PathBuf, String)> = self.tabs[tab_pos]
+                            .visible_indices
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(vis_idx, &entry_idx)| {
+                                let e = self.tabs[tab_pos].all_entries.get(entry_idx)?;
+                                Some((vis_idx, e.path.clone(), e.fingerprint()))
+                            })
+                            .collect();
+                        self.pipeline.enqueue_thumbnails(self.thumb_epoch, &thumb_items);
+
+                        let exif_items: Vec<(PathBuf, bool)> = self.tabs[tab_pos]
+                            .all_entries
+                            .iter()
+                            .map(|e| (e.path.clone(), e.is_raw))
+                            .collect();
+                        self.pipeline.enqueue_exif_batches(tab_id, exif_items);
+
+                        self.trigger_current_decode();
+                        self.set_toast(
+                            format!(
+                                "Indexed {} images in {:.0} ms",
+                                self.tabs[tab_pos].all_entries.len(),
+                                elapsed_ms
+                            ),
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+
+        for event in self.pipeline.poll_events() {
+            match event {
+                PipelineEvent::ThumbnailReady(frame) => {
+                    self.pending_thumb_frames.insert(frame.path.clone(), frame);
+                }
+                PipelineEvent::MainFrameReady { generation: _, frame } => {
+                    if let Some(uploader) = &self.gpu_uploader {
+                        if frame.tier != DecodeTier::Thumbnail {
+                            uploader.enqueue_upload(
+                                GpuImageKey {
+                                    path: frame.path.clone(),
+                                    width: frame.width,
+                                    height: frame.height,
+                                    is_preview_fallback: false,
+                                },
+                                Arc::clone(&frame.rgba),
+                            );
+                        }
+                    }
+                    if let Some(sel) = self.tab().selected_entry() {
+                        if sel.path == frame.path {
+                            let should_replace = self.current_frame.as_ref().map_or(true, |cur| {
+                                cur.path != frame.path || frame.tier >= cur.tier
+                            });
+                            if should_replace {
+                                self.current_frame = Some(frame.clone());
+                                self.active_decode_error = None;
+                            }
+                        }
+                    }
+                    if let Some(pin) = &self.tab().pinned_compare_path {
+                        if *pin == frame.path {
+                            self.compare_frame = Some(frame);
+                        }
+                    }
+                }
+                PipelineEvent::MainFrameError {
+                    generation: _,
+                    path,
+                    tier: _,
+                    error,
+                } => {
+                    if self.tab().selected_entry().is_some_and(|e| e.path == path) {
+                        self.active_decode_error = Some((path, error));
+                    }
+                }
+                PipelineEvent::ExifReady { tab_id, updates } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        let map: HashMap<PathBuf, crate::model::ExifSummary> =
+                            updates.into_iter().collect();
+                        for entry in &mut tab.all_entries {
+                            if let Some(exif) = map.get(&entry.path) {
+                                entry.exif = exif.clone();
+                                entry.exif_loaded = true;
+                            }
+                        }
+                        if tab.sort_mode == SortMode::CaptureTime {
+                            sort_entries(&mut tab.all_entries, tab.sort_mode);
+                            tab.rebuild_visible_list(None);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Upload a bounded budget of thumbnails to GPU per frame.
+        if !self.pending_thumb_frames.is_empty() {
+            let mut uploaded = 0usize;
+            let keys: Vec<PathBuf> = self
+                .pending_thumb_frames
+                .keys()
+                .take(MAX_GPU_THUMB_UPLOADS_PER_FRAME)
+                .cloned()
+                .collect();
+            for key in keys {
+                if let Some(frame) = self.pending_thumb_frames.remove(&key) {
+                    let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                        [frame.width as usize, frame.height as usize],
+                        &frame.rgba,
+                    );
+                    let handle = ctx.load_texture(
+                        format!("thumb:{}", key.display()),
+                        color_img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.thumb_textures.put(key, handle);
+                    uploaded += 1;
+                }
+            }
+            if uploaded > 0 && !self.pending_thumb_frames.is_empty() {
+                ctx.request_repaint();
+            }
+        }
+
+        if self.tab().session_dirty && self.tab().last_session_save.elapsed() > Duration::from_secs(2)
+        {
+            self.flush_tab_session(self.active_tab_idx);
+        }
+    }
+
+    fn flush_tab_session(&mut self, tab_idx: usize) {
+        let Some(tab) = self.tabs.get_mut(tab_idx) else {
+            return;
+        };
+        if let Some(folder) = &tab.folder {
+            let last_name = tab.selected_entry().map(|e| e.file_name.clone());
+            let _ = save_folder_session(
+                &self.app_paths,
+                folder,
+                &tab.all_entries,
+                &tab.trash_history,
+                self.auto_advance,
+                last_name,
+            );
+            tab.session_dirty = false;
+            tab.last_session_save = Instant::now();
+        }
+    }
+
+    fn flush_all_sessions(&mut self) {
+        for i in 0..self.tabs.len() {
+            self.flush_tab_session(i);
+        }
+    }
+
+    fn trigger_current_decode(&mut self) {
+        let Some(entry) = self.tab().selected_entry().cloned() else {
+            self.current_frame = None;
+            return;
+        };
+
+        let tier = self.desired_main_tier();
+        self.active_decode_error = None;
+
+        if let Some(cached) = self.pipeline.get_cached_main(&entry.path, tier) {
+            self.current_frame = Some(cached);
+        } else if let Some(preview) = self.pipeline.get_cached_main(&entry.path, DecodeTier::Preview)
+        {
+            self.current_frame = Some(preview);
+        } else if let Some(thumb) = self.pipeline.get_cached_thumbnail(&entry.path) {
+            self.current_frame = Some(thumb);
+        } else {
+            self.current_frame = None;
+        }
+
+        let mut lookahead = Vec::new();
+        let tab = self.tab();
+        let len = tab.visible_indices.len();
+        if len > 1 {
+            let offsets: [isize; 5] = if tab.nav_direction >= 0 {
+                [1, 2, -1, 3, 4]
+            } else {
+                [-1, -2, 1, -3, -4]
+            };
+            for off in offsets {
+                let target = tab.selected_visible_pos as isize + off;
+                if target >= 0 && (target as usize) < len {
+                    let idx = tab.visible_indices[target as usize];
+                    lookahead.push(tab.all_entries[idx].path.clone());
+                }
+            }
+        }
+
+        self.pipeline.request_selection(
+            entry.path,
+            lookahead,
+            tier,
+            self.max_gpu_dim,
+            PREVIEW_MAX_EDGE,
+        );
+    }
+
+    fn select_pos(&mut self, new_pos: usize, reset_zoom: bool) {
+        if self.tab().visible_indices.is_empty() {
+            return;
+        }
+        let clamped = new_pos.min(self.tab().visible_indices.len() - 1);
+        if clamped != self.tab().selected_visible_pos {
+            let tab = self.tab_mut();
+            tab.nav_direction = if clamped > tab.selected_visible_pos { 1 } else { -1 };
+            tab.selected_visible_pos = clamped;
+            tab.session_dirty = true;
+            self.scroll_filmstrip_to_selected = true;
+            if reset_zoom {
+                self.reset_viewport_zoom();
+            }
+            self.trigger_current_decode();
+        }
+    }
+
+    fn step_selection(&mut self, delta: isize) {
+        let len = self.tab().visible_indices.len();
+        if len == 0 {
+            return;
+        }
+        let next = (self.tab().selected_visible_pos as isize + delta).clamp(0, len as isize - 1)
+            as usize;
+        self.select_pos(next, true);
+    }
+
+    fn reset_viewport_zoom(&mut self) {
+        self.zoom = 1.0;
+        self.pan_norm = Vec2::ZERO;
+        self.fit_mode = true;
+    }
+
+    fn toggle_100_percent_zoom(&mut self, viewport_size: Vec2) {
+        if !self.fit_mode && self.zoom > 1.05 {
+            self.reset_viewport_zoom();
+            return;
+        }
+        if let Some(frame) = &self.current_frame {
+            let img_w = frame.source_width.max(frame.width).max(1) as f32;
+            let img_h = frame.source_height.max(frame.height).max(1) as f32;
+            let fit_scale = (viewport_size.x / img_w)
+                .min(viewport_size.y / img_h)
+                .max(0.01);
+            let target_zoom = (1.0 / fit_scale).clamp(1.0, 12.0);
+            self.zoom = target_zoom;
+            self.pan_norm = Vec2::ZERO;
+            self.fit_mode = false;
+            self.trigger_current_decode();
+        }
+    }
+
+    fn set_current_flag(&mut self, flag: CullFlag) {
+        let Some(all_idx) = self.tab().selected_all_index() else {
+            return;
+        };
+        let tab = self.tab_mut();
+        if let Some(entry) = tab.all_entries.get_mut(all_idx) {
+            entry.flag = flag;
+            tab.session_dirty = true;
+        }
+        if tab.filter_mode != FilterMode::All {
+            tab.rebuild_visible_list(None);
+            self.trigger_current_decode();
+        } else if self.auto_advance {
+            self.step_selection(1);
+        }
+    }
+
+    fn set_current_rating(&mut self, rating: u8) {
+        let Some(all_idx) = self.tab().selected_all_index() else {
+            return;
+        };
+        let tab = self.tab_mut();
+        if let Some(entry) = tab.all_entries.get_mut(all_idx) {
+            entry.rating = rating.min(5);
+            tab.session_dirty = true;
+        }
+        if matches!(tab.filter_mode, FilterMode::MinStars(_)) {
+            tab.rebuild_visible_list(None);
+            self.trigger_current_decode();
+        } else if self.auto_advance && rating > 0 {
+            self.step_selection(1);
+        }
+    }
+
+    fn request_trash_modal(&mut self, kind: TrashBatchKind) {
+        let current_idx = self.tab().selected_all_index();
+        let targets = collect_trash_targets(&self.tab().all_entries, current_idx, kind);
+        if targets.is_empty() {
+            self.set_toast("No matching files to move to Recycle Bin.", false);
+            return;
+        }
+        self.pending_trash_modal = Some(PendingTrashModal { kind, targets });
+    }
+
+    fn execute_pending_trash(&mut self, frame_render_state: Option<&eframe::egui_wgpu::RenderState>) {
+        let Some(modal) = self.pending_trash_modal.take() else {
+            return;
+        };
+        let outcome = move_paths_to_trash(&modal.targets, modal.kind.title());
+        let moved_set: HashSet<PathBuf> = outcome.moved_paths.iter().cloned().collect();
+
+        for p in &moved_set {
+            self.pipeline.evict_path(p);
+            self.thumb_textures.pop(p);
+            self.pending_thumb_frames.remove(p);
+            if self.tab().pinned_compare_path.as_ref() == Some(p) {
+                self.tab_mut().pinned_compare_path = None;
+                self.compare_frame = None;
+            }
+            if let Some(rs) = frame_render_state {
+                if let Some(gpu_state) =
+                    rs.renderer.read().callback_resources.get::<GpuViewportState>()
+                {
+                    gpu_state.evict_path(p);
+                }
+            }
+        }
+
+        let tab_idx = self.active_tab_idx;
+        {
+            let tab = &mut self.tabs[tab_idx];
+            tab.all_entries.retain(|e| !moved_set.contains(&e.path));
+            tab.trash_history.insert(0, outcome.log_entry.clone());
+            tab.trash_history.truncate(20);
+            tab.session_dirty = true;
+            tab.rebuild_visible_list(None);
+        }
+        self.trigger_current_decode();
+        self.flush_tab_session(tab_idx);
+
+        if outcome.failed.is_empty() {
+            self.set_toast(
+                format!(
+                    "Moved {} file(s) safely to Windows Recycle Bin.",
+                    outcome.moved_paths.len()
+                ),
+                false,
+            );
+        } else {
+            self.set_toast(
+                format!(
+                    "Moved {} to Recycle Bin; {} failed.",
+                    outcome.moved_paths.len(),
+                    outcome.failed.len()
+                ),
+                true,
+            );
+        }
+    }
+
+    fn set_toast(&mut self, msg: impl Into<String>, is_error: bool) {
+        self.toast = Some(ToastNotice {
+            message: msg.into(),
+            is_error,
+            expires_at: Instant::now() + Duration::from_secs(4),
+        });
+    }
+
+    fn handle_keyboard(&mut self, ctx: &egui::Context, viewport_size: Vec2) {
+        if self.show_splash {
+            let dismiss = ctx.input(|i| {
+                i.key_pressed(egui::Key::Space)
+                    || i.key_pressed(egui::Key::Enter)
+                    || i.key_pressed(egui::Key::Escape)
+                    || i.pointer.any_click()
+            });
+            if dismiss {
+                self.show_splash = false;
+            }
+            return;
+        }
+
+        if self.pending_trash_modal.is_some() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.pending_trash_modal = None;
+            }
+            return;
+        }
+
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+
+        let input = ctx.input(|i| i.clone());
+
+        if input.modifiers.ctrl && input.key_pressed(egui::Key::O) {
+            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                self.open_folder_in_active_tab(folder, ctx.clone());
+            }
+            return;
+        }
+        if input.modifiers.ctrl && input.key_pressed(egui::Key::T) {
+            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                self.open_folder_tab(folder, true, ctx.clone());
+            }
+            return;
+        }
+        if input.modifiers.ctrl && input.key_pressed(egui::Key::W) {
+            self.close_tab(self.active_tab_idx);
+            return;
+        }
+        if input.modifiers.ctrl && input.key_pressed(egui::Key::Tab) && self.tabs.len() > 1 {
+            let next = if input.modifiers.shift {
+                (self.active_tab_idx + self.tabs.len() - 1) % self.tabs.len()
+            } else {
+                (self.active_tab_idx + 1) % self.tabs.len()
+            };
+            self.activate_tab(next);
+            return;
+        }
+
+        if input.key_pressed(egui::Key::F1)
+            || (input.key_pressed(egui::Key::Slash) && input.modifiers.shift)
+        {
+            self.show_help_modal = !self.show_help_modal;
+        }
+        if input.key_pressed(egui::Key::Escape) {
+            self.show_help_modal = false;
+            if !self.fit_mode {
+                self.reset_viewport_zoom();
+            }
+        }
+
+        if input.key_pressed(egui::Key::ArrowRight) || input.key_pressed(egui::Key::Space) {
+            self.step_selection(1);
+        } else if input.key_pressed(egui::Key::ArrowLeft) {
+            self.step_selection(-1);
+        } else if input.key_pressed(egui::Key::Home) {
+            self.select_pos(0, true);
+        } else if input.key_pressed(egui::Key::End) && !self.tab().visible_indices.is_empty() {
+            let last = self.tab().visible_indices.len() - 1;
+            self.select_pos(last, true);
+        } else if input.key_pressed(egui::Key::PageDown) {
+            self.step_selection(10);
+        } else if input.key_pressed(egui::Key::PageUp) {
+            self.step_selection(-10);
+        }
+
+        if input.key_pressed(egui::Key::P) {
+            self.set_current_flag(CullFlag::Picked);
+        } else if input.key_pressed(egui::Key::X) {
+            self.set_current_flag(CullFlag::Rejected);
+        } else if input.key_pressed(egui::Key::U) {
+            self.set_current_flag(CullFlag::Unmarked);
+        }
+
+        if input.key_pressed(egui::Key::Num0) {
+            self.set_current_rating(0);
+        } else if input.key_pressed(egui::Key::Num1) {
+            self.set_current_rating(1);
+        } else if input.key_pressed(egui::Key::Num2) {
+            self.set_current_rating(2);
+        } else if input.key_pressed(egui::Key::Num3) {
+            self.set_current_rating(3);
+        } else if input.key_pressed(egui::Key::Num4) {
+            self.set_current_rating(4);
+        } else if input.key_pressed(egui::Key::Num5) {
+            self.set_current_rating(5);
+        }
+
+        if input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace) {
+            self.request_trash_modal(TrashBatchKind::CurrentOnly);
+        }
+
+        if input.key_pressed(egui::Key::G) {
+            self.view_mode = if self.view_mode == ViewMode::Grid {
+                ViewMode::Loupe
+            } else {
+                ViewMode::Grid
+            };
+        } else if input.key_pressed(egui::Key::E) {
+            self.view_mode = ViewMode::Loupe;
+        } else if input.key_pressed(egui::Key::C) {
+            if input.modifiers.shift {
+                if let Some(sel) = self.tab().selected_entry().cloned() {
+                    self.tab_mut().pinned_compare_path = Some(sel.path);
+                    self.compare_frame = self.current_frame.clone();
+                    self.set_toast(format!("Pinned {} for Compare", sel.file_name), false);
+                }
+            } else {
+                if self.tab().pinned_compare_path.is_none() {
+                    if let Some(sel) = self.tab().selected_entry().cloned() {
+                        self.tab_mut().pinned_compare_path = Some(sel.path);
+                        self.compare_frame = self.current_frame.clone();
+                    }
+                }
+                self.view_mode = if self.view_mode == ViewMode::Compare {
+                    ViewMode::Loupe
+                } else {
+                    ViewMode::Compare
+                };
+            }
+        } else if input.key_pressed(egui::Key::Z) {
+            self.toggle_100_percent_zoom(viewport_size);
+        } else if input.key_pressed(egui::Key::F) {
+            self.reset_viewport_zoom();
+            self.trigger_current_decode();
+        } else if input.key_pressed(egui::Key::R) {
+            self.full_raw_demosaic = !self.full_raw_demosaic;
+            self.trigger_current_decode();
+        } else if input.key_pressed(egui::Key::K) {
+            self.inspection.focus_peaking = !self.inspection.focus_peaking;
+        } else if input.key_pressed(egui::Key::J) {
+            self.inspection.show_clipping = !self.inspection.show_clipping;
+        } else if input.key_pressed(egui::Key::I) {
+            self.show_inspector = !self.show_inspector;
+        } else if input.key_pressed(egui::Key::A) {
+            self.auto_advance = !self.auto_advance;
+        }
+    }
+
+    fn render_splash_overlay(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let elapsed = self.splash_started_at.elapsed();
+        ctx.request_repaint_after(Duration::from_millis(16));
+
+        let progress = (elapsed.as_secs_f32() / SPLASH_MIN_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+        let scanning = self.tab().is_scanning;
+        let stage = if progress < 0.35 {
+            "Initializing wgpu hardware acceleration..."
+        } else if progress < 0.7 {
+            "Warming multicore RAW & SIMD image worker pools..."
+        } else if scanning {
+            "Scanning folder & indexing files..."
+        } else {
+            "Ready — launching culling workspace"
+        };
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(Color32::from_rgb(10, 13, 20)))
+            .show(ui, |ui| {
+                let avail = ui.available_rect_before_wrap();
+                let center = avail.center();
+
+                ui.painter().circle_filled(
+                    center - Vec2::new(0.0, 46.0),
+                    150.0,
+                    Color32::from_rgba_unmultiplied(56, 189, 248, 18),
+                );
+
+                let card_rect = Rect::from_center_size(center, Vec2::new(470.0, 350.0));
+                ui.painter().rect_filled(
+                    card_rect,
+                    CornerRadius::same(18),
+                    Color32::from_rgb(16, 21, 32),
+                );
+                ui.painter().rect_stroke(
+                    card_rect,
+                    CornerRadius::same(18),
+                    Stroke::new(1.2, Color32::from_rgb(45, 58, 82)),
+                    egui::StrokeKind::Inside,
+                );
+
+                ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect.shrink(26.0)), |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(4.0);
+                        if let Some(tex) = &self.splash_logo {
+                            ui.image((tex.id(), Vec2::splat(104.0)));
+                        }
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new("SmartCull")
+                                .size(30.0)
+                                .strong()
+                                .color(Color32::from_rgb(241, 245, 249)),
+                        );
+                        ui.label(
+                            RichText::new("High-Performance GPU RAW & Photo Culling")
+                                .size(13.5)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.add_space(16.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "GPU: {}   ·   Workers: {} threads",
+                                self.gpu_summary,
+                                self.pipeline.worker_count()
+                            ))
+                            .size(11.5)
+                            .color(Color32::from_rgb(56, 189, 248)),
+                        );
+                        ui.add_space(18.0);
+                        let bar = egui::ProgressBar::new(if scanning {
+                            progress.min(0.88)
+                        } else {
+                            progress
+                        })
+                        .desired_width(360.0)
+                        .fill(Color32::from_rgb(14, 165, 233));
+                        ui.add(bar);
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(stage)
+                                .size(12.0)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("Click or press Space to continue immediately")
+                                .size(11.0)
+                                .color(Color32::from_rgb(100, 116, 139)),
+                        );
+                    });
+                });
+            });
+    }
+
+    fn render_tab_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut activate_req = None;
+        let mut close_req = None;
+        let mut add_tab_req = false;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (idx, tab) in self.tabs.iter().enumerate() {
+                let is_active = idx == self.active_tab_idx;
+                let count_label = if tab.is_scanning {
+                    "...".to_string()
+                } else {
+                    format!("{}", tab.all_entries.len())
+                };
+                let label = format!("📁 {} ({count_label})", tab.title);
+                let fill = if is_active {
+                    Color32::from_rgb(27, 39, 58)
+                } else {
+                    Color32::from_rgb(18, 24, 36)
+                };
+                let stroke_col = if is_active {
+                    Color32::from_rgb(56, 189, 248)
+                } else {
+                    Color32::from_rgb(42, 54, 74)
+                };
+
+                egui::Frame::new()
+                    .fill(fill)
+                    .stroke(Stroke::new(1.0, stroke_col))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let tab_resp = ui.selectable_label(
+                                is_active,
+                                RichText::new(label).size(12.0).color(if is_active {
+                                    Color32::WHITE
+                                } else {
+                                    Color32::from_rgb(148, 163, 184)
+                                }),
+                            );
+                            if tab_resp.clicked() {
+                                activate_req = Some(idx);
+                            }
+                            if tab_resp.middle_clicked() && self.tabs.len() > 1 {
+                                close_req = Some(idx);
+                            }
+                            if self.tabs.len() > 1
+                                && ui
+                                    .small_button("×")
+                                    .on_hover_text("Close tab (Ctrl+W)")
+                                    .clicked()
+                            {
+                                close_req = Some(idx);
+                            }
+                        });
+                    });
+            }
+
+            if ui
+                .small_button("+ Tab")
+                .on_hover_text("Open folder in new tab (Ctrl+T)")
+                .clicked()
+            {
+                add_tab_req = true;
+            }
+        });
+
+        if let Some(idx) = activate_req {
+            self.activate_tab(idx);
+        }
+        if let Some(idx) = close_req {
+            self.close_tab(idx);
+        }
+        if add_tab_req {
+            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                self.open_folder_tab(folder, true, ctx.clone());
+            }
+        }
+    }
+
+    fn render_top_toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let (picked, unmarked, rejected) = self.tab().counts();
+        let total_count = self.tab().all_entries.len();
+
+        let mut open_folder_clicked = false;
+        let mut rescan_folder: Option<PathBuf> = None;
+        let mut filter_changed = false;
+        let mut sort_changed = false;
+        let mut raw_toggled = false;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+
+            if let Some(logo) = &self.splash_logo {
+                ui.image((logo.id(), Vec2::splat(22.0)));
+            }
+            ui.label(
+                RichText::new("SmartCull")
+                    .strong()
+                    .size(15.0)
+                    .color(Color32::from_rgb(241, 245, 249)),
+            );
+
+            ui.separator();
+
+            if ui
+                .button(RichText::new("📂 Open Folder").strong())
+                .on_hover_text("Open folder in active tab (Ctrl+O)")
+                .clicked()
+            {
+                open_folder_clicked = true;
+            }
+
+            {
+                let tab = self.tab_mut();
+                if ui
+                    .checkbox(&mut tab.recursive_scan, "Subfolders")
+                    .on_hover_text("Include subfolders on folder scan")
+                    .changed()
+                {
+                    rescan_folder = tab.folder.clone();
+                }
+            }
+
+            ui.separator();
+
+            ui.selectable_value(&mut self.view_mode, ViewMode::Loupe, "Loupe [E]");
+            ui.selectable_value(&mut self.view_mode, ViewMode::Grid, "Grid [G]");
+            if ui
+                .selectable_value(&mut self.view_mode, ViewMode::Compare, "2-Up [C]")
+                .clicked()
+                && self.tab().pinned_compare_path.is_none()
+            {
+                if let Some(sel) = self.tab().selected_entry().cloned() {
+                    self.tab_mut().pinned_compare_path = Some(sel.path);
+                    self.compare_frame = self.current_frame.clone();
+                }
+            }
+
+            ui.separator();
+
+            {
+                let tab = self.tab_mut();
+                let prev_filter = tab.filter_mode;
+                ui.selectable_value(
+                    &mut tab.filter_mode,
+                    FilterMode::All,
+                    format!("All ({total_count})"),
+                );
+                ui.selectable_value(
+                    &mut tab.filter_mode,
+                    FilterMode::Picked,
+                    RichText::new(format!("✓ Picks ({picked})"))
+                        .color(Color32::from_rgb(52, 211, 153)),
+                );
+                ui.selectable_value(
+                    &mut tab.filter_mode,
+                    FilterMode::Unmarked,
+                    format!("○ Unmarked ({unmarked})"),
+                );
+                ui.selectable_value(
+                    &mut tab.filter_mode,
+                    FilterMode::Rejected,
+                    RichText::new(format!("✕ Rejected ({rejected})"))
+                        .color(Color32::from_rgb(248, 113, 113)),
+                );
+
+                egui::ComboBox::from_id_salt("star_filter_combo")
+                    .width(78.0)
+                    .selected_text(match tab.filter_mode {
+                        FilterMode::MinStars(n) => format!("{n}+ ★"),
+                        _ => "★ Filter".to_string(),
+                    })
+                    .show_ui(ui, |ui| {
+                        for s in 1..=5 {
+                            ui.selectable_value(
+                                &mut tab.filter_mode,
+                                FilterMode::MinStars(s),
+                                format!("{s}+ ★"),
+                            );
+                        }
+                    });
+                filter_changed = tab.filter_mode != prev_filter;
+            }
+
+            ui.separator();
+
+            {
+                let tab = self.tab_mut();
+                let prev_sort = tab.sort_mode;
+                egui::ComboBox::from_id_salt("sort_combo")
+                    .width(120.0)
+                    .selected_text(format!("Sort: {}", tab.sort_mode.label()))
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            SortMode::FileName,
+                            SortMode::CaptureTime,
+                            SortMode::FileSizeDesc,
+                            SortMode::RatingDesc,
+                            SortMode::FlagStatus,
+                        ] {
+                            ui.selectable_value(&mut tab.sort_mode, mode, mode.label());
+                        }
+                    });
+                sort_changed = tab.sort_mode != prev_sort;
+
+                ui.add(
+                    egui::TextEdit::singleline(&mut tab.search_query)
+                        .hint_text("Search filename...")
+                        .desired_width(115.0),
+                );
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("?").on_hover_text("Keyboard shortcuts (F1)").clicked() {
+                    self.show_help_modal = !self.show_help_modal;
+                }
+                ui.toggle_value(&mut self.show_inspector, "Inspector [I]");
+                ui.toggle_value(&mut self.inspection.show_clipping, "Clip [J]")
+                    .on_hover_text("Highlight & Shadow clipping overlay");
+                ui.toggle_value(&mut self.inspection.focus_peaking, "Peak [K]")
+                    .on_hover_text("GPU Sobel Focus Peaking overlay");
+                if ui
+                    .toggle_value(&mut self.full_raw_demosaic, "Full RAW [R]")
+                    .on_hover_text("Decode full 16-bit RAW sensor data instead of embedded JPEG")
+                    .changed()
+                {
+                    raw_toggled = true;
+                }
+            });
+        });
+
+        if open_folder_clicked {
+            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                self.open_folder_in_active_tab(folder, ctx.clone());
+            }
+            return;
+        }
+        if let Some(folder) = rescan_folder {
+            self.open_folder_in_active_tab(folder, ctx.clone());
+            return;
+        }
+        if sort_changed {
+            let mode = self.tab().sort_mode;
+            sort_entries(&mut self.tab_mut().all_entries, mode);
+            self.tab_mut().rebuild_visible_list(None);
+            self.trigger_current_decode();
+        } else if filter_changed {
+            self.tab_mut().rebuild_visible_list(None);
+            self.trigger_current_decode();
+        } else if raw_toggled {
+            self.trigger_current_decode();
+        }
+    }
+
+    fn render_right_inspector(&mut self, ui: &mut egui::Ui) {
+        let (picked, unmarked, rejected) = self.tab().counts();
+        let mem = self.memory_stats();
+        let selected_entry = self.tab().selected_entry().cloned();
+        let trash_history = self.tab().trash_history.clone();
+
+        let mut req_trash: Option<TrashBatchKind> = None;
+        let mut copy_dest: Option<PathBuf> = None;
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading(RichText::new("Inspector").size(15.0));
+            ui.add_space(6.0);
+
+            ui.label(RichText::new("Histogram & Focus").strong().size(12.5));
+            if let Some(frame) = &self.current_frame {
+                if let Some(stats) = &frame.stats {
+                    draw_histogram(ui, stats);
+                    ui.add_space(6.0);
+
+                    let sharp = stats.sharpness_score;
+                    let sharp_color = if sharp >= 35.0 {
+                        Color32::from_rgb(52, 211, 153)
+                    } else if sharp >= 18.0 {
+                        Color32::from_rgb(251, 191, 36)
+                    } else {
+                        Color32::from_rgb(248, 113, 113)
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label("Sharpness:");
+                        ui.label(
+                            RichText::new(format!("{sharp:.1} / 100"))
+                                .strong()
+                                .color(sharp_color),
+                        );
+                    });
+                    ui.add(
+                        egui::ProgressBar::new((sharp / 100.0).clamp(0.0, 1.0))
+                            .fill(sharp_color)
+                            .desired_height(6.0),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Hi Clip: {:.1}%", stats.highlight_clip_pct))
+                                .size(11.5)
+                                .color(Color32::from_rgb(248, 113, 113)),
+                        );
+                        ui.label(" · ");
+                        ui.label(
+                            RichText::new(format!("Lo Clip: {:.1}%", stats.shadow_clip_pct))
+                                .size(11.5)
+                                .color(Color32::from_rgb(96, 165, 250)),
+                        );
+                    });
+                } else {
+                    ui.label(
+                        RichText::new("Computing full-frame metrics...")
+                            .size(11.5)
+                            .color(Color32::from_rgb(148, 163, 184)),
+                    );
+                }
+            } else {
+                ui.label(
+                    RichText::new("No active frame")
+                        .size(11.5)
+                        .color(Color32::from_rgb(148, 163, 184)),
+                );
+            }
+
+            ui.separator();
+
+            ui.label(RichText::new("GPU Quick Inspect").strong().size(12.5));
+            ui.add(
+                egui::Slider::new(&mut self.inspection.exposure_ev, -2.5..=2.5)
+                    .text("EV")
+                    .step_by(0.1),
+            );
+            ui.horizontal(|ui| {
+                if ui.small_button("Reset EV").clicked() {
+                    self.inspection.exposure_ev = 0.0;
+                }
+                ui.checkbox(&mut self.inspection.checkerboard_alpha, "Alpha Grid");
+            });
+
+            ui.separator();
+
+            ui.label(RichText::new("File & EXIF").strong().size(12.5));
+            if let Some(entry) = &selected_entry {
+                egui::Grid::new("exif_meta_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        kv_row(ui, "File", &entry.file_name);
+                        kv_row(
+                            ui,
+                            "Type",
+                            if entry.is_raw { "RAW Camera" } else { "Standard Image" },
+                        );
+                        kv_row(
+                            ui,
+                            "Size",
+                            &format!("{:.2} MB", entry.file_size as f64 / (1024.0 * 1024.0)),
+                        );
+                        if let Some(frame) = &self.current_frame {
+                            if frame.path == entry.path {
+                                kv_row(
+                                    ui,
+                                    "Dims",
+                                    &format!("{} × {} px", frame.source_width, frame.source_height),
+                                );
+                                kv_row(
+                                    ui,
+                                    "Pipeline",
+                                    &format!("{} ({:.0} ms)", frame.source_kind, frame.decode_ms),
+                                );
+                            }
+                        }
+                        if let Some(cam) = &entry.exif.camera_model {
+                            kv_row(ui, "Camera", cam);
+                        }
+                        if let Some(lens) = &entry.exif.lens_model {
+                            kv_row(ui, "Lens", lens);
+                        }
+                        if let Some(fl) = entry.exif.focal_length_mm {
+                            kv_row(ui, "Focal", &format!("{fl:.0} mm"));
+                        }
+                        if let Some(fnum) = entry.exif.aperture_f {
+                            kv_row(ui, "Aperture", &format!("f/{fnum:.1}"));
+                        }
+                        if let Some(shutter) = &entry.exif.shutter_speed {
+                            kv_row(ui, "Shutter", shutter);
+                        }
+                        if let Some(iso) = entry.exif.iso {
+                            kv_row(ui, "ISO", &format!("{iso}"));
+                        }
+                        if let Some(dt) = &entry.exif.capture_time {
+                            kv_row(ui, "Captured", dt);
+                        }
+                    });
+            }
+
+            ui.separator();
+
+            ui.label(RichText::new("Cull & Safe Trash Actions").strong().size(12.5));
+            ui.label(
+                RichText::new("Files are ALWAYS moved to Recycle Bin — never permanently deleted.")
+                    .size(11.0)
+                    .color(Color32::from_rgb(52, 211, 153)),
+            );
+            ui.add_space(4.0);
+
+            if ui
+                .add_enabled(
+                    rejected > 0,
+                    egui::Button::new(format!("🗑 Move Rejected to Trash ({rejected})"))
+                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                )
+                .clicked()
+            {
+                req_trash = Some(TrashBatchKind::Rejected);
+            }
+
+            if ui
+                .add_enabled(
+                    picked > 0,
+                    egui::Button::new(format!("🗑 Move Flagged to Trash ({picked})"))
+                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                )
+                .clicked()
+            {
+                req_trash = Some(TrashBatchKind::PickedFlagged);
+            }
+
+            if ui
+                .add_enabled(
+                    unmarked > 0,
+                    egui::Button::new(format!("🗑 Move Unmarked to Trash ({unmarked})"))
+                        .min_size(Vec2::new(ui.available_width(), 28.0)),
+                )
+                .clicked()
+            {
+                req_trash = Some(TrashBatchKind::Unmarked);
+            }
+
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(picked > 0, egui::Button::new("📤 Copy Picks..."))
+                    .on_hover_text("Copy all Picked/Flagged photos to a destination folder")
+                    .clicked()
+                {
+                    copy_dest = rfd::FileDialog::new().pick_folder();
+                }
+                if ui
+                    .button("🏷 Export XMP")
+                    .on_hover_text("Write Lightroom-compatible .xmp sidecars for flagged/rated photos")
+                    .clicked()
+                {
+                    match export_xmp_sidecars(&self.tab().all_entries) {
+                        Ok(n) => self.set_toast(format!("Exported {n} XMP sidecar file(s)."), false),
+                        Err(e) => self.set_toast(e, true),
+                    }
+                }
+            });
+
+            if !trash_history.is_empty() {
+                ui.separator();
+                ui.label(RichText::new("Recent Recycle Bin Log").strong().size(12.0));
+                for item in trash_history.iter().take(5) {
+                    ui.label(
+                        RichText::new(format!(
+                            "• {} ({} moved): {}",
+                            item.reason,
+                            item.moved_count,
+                            item.sample_names.join(", ")
+                        ))
+                        .size(11.0)
+                        .color(Color32::from_rgb(148, 163, 184)),
+                    );
+                }
+            }
+
+            ui.separator();
+            ui.label(
+                RichText::new(format!(
+                    "RAM: {:.0}/{:.0} MB main · {:.0}/{:.0} MB thumb | VRAM: {:.0}/{:.0} MB · {}/{} UI tex",
+                    mem.main_ram_bytes as f64 / (1024.0 * 1024.0),
+                    mem.main_ram_cap_bytes as f64 / (1024.0 * 1024.0),
+                    mem.thumb_ram_bytes as f64 / (1024.0 * 1024.0),
+                    mem.thumb_ram_cap_bytes as f64 / (1024.0 * 1024.0),
+                    mem.vram_main_bytes as f64 / (1024.0 * 1024.0),
+                    mem.vram_main_cap_bytes as f64 / (1024.0 * 1024.0),
+                    mem.ui_thumb_tex_count,
+                    mem.ui_thumb_tex_cap,
+                ))
+                .size(10.5)
+                .color(Color32::from_rgb(148, 163, 184)),
+            );
+            ui.label(
+                RichText::new(&self.gpu_summary)
+                    .size(10.5)
+                    .color(Color32::from_rgb(100, 116, 139)),
+            );
+        });
+
+        if let Some(kind) = req_trash {
+            self.request_trash_modal(kind);
+        }
+        if let Some(dest) = copy_dest {
+            self.copy_picked_to_folder(&dest);
+        }
+    }
+
+    fn copy_picked_to_folder(&mut self, dest: &Path) {
+        let picks: Vec<PathBuf> = self
+            .tab()
+            .all_entries
+            .iter()
+            .filter(|e| e.flag == CullFlag::Picked)
+            .map(|e| e.path.clone())
+            .collect();
+        let mut copied = 0usize;
+        for src in picks {
+            if let Some(name) = src.file_name() {
+                let target = dest.join(name);
+                if std::fs::copy(&src, &target).is_ok() {
+                    copied += 1;
+                }
+            }
+        }
+        self.set_toast(
+            format!("Copied {copied} picked file(s) to {}", dest.display()),
+            false,
+        );
+    }
+
+    fn render_action_dock(&mut self, ui: &mut egui::Ui, viewport_size: Vec2) {
+        let (picked_count, _, rejected_count) = self.tab().counts();
+        let selected = self.tab().selected_entry();
+        let current_flag = selected.map(|e| e.flag).unwrap_or(CullFlag::Unmarked);
+        let current_rating = selected.map(|e| e.rating).unwrap_or(0);
+        let has_selection = selected.is_some();
+        let selected_pos = self.tab().selected_visible_pos;
+        let visible_len = self.tab().visible_indices.len();
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+
+            if ui
+                .add_enabled(
+                    selected_pos > 0,
+                    egui::Button::new(RichText::new("◀ Prev").size(14.0).strong())
+                        .min_size(Vec2::new(78.0, 44.0)),
+                )
+                .clicked()
+            {
+                self.step_selection(-1);
+            }
+
+            let pick_selected = current_flag == CullFlag::Picked;
+            let pick_btn = egui::Button::new(
+                RichText::new("✓ FLAG / PICK  [P]")
+                    .size(15.0)
+                    .strong()
+                    .color(if pick_selected {
+                        Color32::from_rgb(6, 24, 16)
+                    } else {
+                        Color32::from_rgb(167, 243, 208)
+                    }),
+            )
+            .fill(if pick_selected {
+                Color32::from_rgb(16, 185, 129)
+            } else {
+                Color32::from_rgb(18, 52, 39)
+            })
+            .stroke(Stroke::new(
+                if pick_selected { 2.0 } else { 1.0 },
+                Color32::from_rgb(16, 185, 129),
+            ))
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(160.0, 44.0));
+            if ui.add_enabled(has_selection, pick_btn).clicked() {
+                self.set_current_flag(CullFlag::Picked);
+            }
+
+            let unmark_selected = current_flag == CullFlag::Unmarked;
+            let unmark_btn = egui::Button::new(
+                RichText::new("○ UNMARK  [U]")
+                    .size(14.0)
+                    .strong()
+                    .color(Color32::from_rgb(226, 232, 240)),
+            )
+            .fill(if unmark_selected {
+                Color32::from_rgb(71, 85, 105)
+            } else {
+                Color32::from_rgb(30, 41, 59)
+            })
+            .stroke(Stroke::new(1.0, Color32::from_rgb(100, 116, 139)))
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(130.0, 44.0));
+            if ui.add_enabled(has_selection, unmark_btn).clicked() {
+                self.set_current_flag(CullFlag::Unmarked);
+            }
+
+            let rej_selected = current_flag == CullFlag::Rejected;
+            let rej_btn = egui::Button::new(
+                RichText::new("✕ REJECT  [X]")
+                    .size(15.0)
+                    .strong()
+                    .color(if rej_selected {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgb(254, 202, 202)
+                    }),
+            )
+            .fill(if rej_selected {
+                Color32::from_rgb(220, 38, 38)
+            } else {
+                Color32::from_rgb(68, 22, 26)
+            })
+            .stroke(Stroke::new(
+                if rej_selected { 2.0 } else { 1.0 },
+                Color32::from_rgb(239, 68, 68),
+            ))
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(150.0, 44.0));
+            if ui.add_enabled(has_selection, rej_btn).clicked() {
+                self.set_current_flag(CullFlag::Rejected);
+            }
+
+            ui.separator();
+
+            egui::Frame::new()
+                .fill(Color32::from_rgb(20, 26, 38))
+                .stroke(Stroke::new(1.0, Color32::from_rgb(45, 58, 82)))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for star in 1..=5u8 {
+                            let lit = star <= current_rating;
+                            let btn = egui::Button::new(
+                                RichText::new("★")
+                                    .size(22.0)
+                                    .color(if lit {
+                                        Color32::from_rgb(251, 191, 36)
+                                    } else {
+                                        Color32::from_rgb(71, 85, 105)
+                                    }),
+                            )
+                            .frame(false)
+                            .min_size(Vec2::new(34.0, 36.0));
+                            if ui
+                                .add_enabled(has_selection, btn)
+                                .on_hover_text(format!("Set {star} star(s) [key {star}]"))
+                                .clicked()
+                            {
+                                let next_rating = if current_rating == star { 0 } else { star };
+                                self.set_current_rating(next_rating);
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                has_selection && current_rating > 0,
+                                egui::Button::new(RichText::new("0★").size(12.0)),
+                            )
+                            .on_hover_text("Clear star rating [0]")
+                            .clicked()
+                        {
+                            self.set_current_rating(0);
+                        }
+                    });
+                });
+
+            ui.separator();
+
+            let trash_cur_btn = egui::Button::new(
+                RichText::new("🗑 Trash Current [Del]")
+                    .size(13.5)
+                    .strong()
+                    .color(Color32::from_rgb(254, 215, 170)),
+            )
+            .fill(Color32::from_rgb(74, 37, 20))
+            .stroke(Stroke::new(1.0, Color32::from_rgb(234, 88, 12)))
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(158.0, 44.0));
+            if ui
+                .add_enabled(has_selection, trash_cur_btn)
+                .on_hover_text("Move current photo to OS Recycle Bin (never permanently deleted)")
+                .clicked()
+            {
+                self.request_trash_modal(TrashBatchKind::CurrentOnly);
+            }
+
+            let trash_rej_btn = egui::Button::new(
+                RichText::new(format!("🗑 Trash Rejected ({rejected_count})"))
+                    .size(13.5)
+                    .strong()
+                    .color(Color32::WHITE),
+            )
+            .fill(Color32::from_rgb(153, 27, 27))
+            .stroke(Stroke::new(1.0, Color32::from_rgb(248, 113, 113)))
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(165.0, 44.0));
+            if ui
+                .add_enabled(rejected_count > 0, trash_rej_btn)
+                .on_hover_text("Move all Rejected photos to Windows Recycle Bin")
+                .clicked()
+            {
+                self.request_trash_modal(TrashBatchKind::Rejected);
+            }
+
+            let trash_flagged_btn = egui::Button::new(
+                RichText::new(format!("🗑 Trash Flagged ({picked_count})"))
+                    .size(13.5)
+                    .strong()
+                    .color(Color32::from_rgb(254, 243, 199)),
+            )
+            .fill(Color32::from_rgb(92, 54, 16))
+            .stroke(Stroke::new(1.0, Color32::from_rgb(245, 158, 11)))
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(155.0, 44.0));
+            if ui
+                .add_enabled(picked_count > 0, trash_flagged_btn)
+                .on_hover_text("Move all Flagged photos to Windows Recycle Bin (asks confirmation)")
+                .clicked()
+            {
+                self.request_trash_modal(TrashBatchKind::PickedFlagged);
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        selected_pos + 1 < visible_len,
+                        egui::Button::new(RichText::new("Next ▶").size(14.0).strong())
+                            .min_size(Vec2::new(78.0, 44.0)),
+                    )
+                    .clicked()
+                {
+                    self.step_selection(1);
+                }
+
+                ui.toggle_value(&mut self.auto_advance, "Auto-Next [A]")
+                    .on_hover_text("Automatically advance after flagging or rating");
+
+                if ui.button("1:1 [Z]").clicked() {
+                    self.toggle_100_percent_zoom(viewport_size);
+                }
+                if ui.button("Fit [F]").clicked() {
+                    self.reset_viewport_zoom();
+                    self.trigger_current_decode();
+                }
+                ui.label(
+                    RichText::new(format!("{:.0}%", self.zoom * 100.0))
+                        .monospace()
+                        .color(Color32::from_rgb(148, 163, 184)),
+                );
+            });
+        });
+    }
+
+    fn render_filmstrip(&mut self, ui: &mut egui::Ui) {
+        let total = self.tab().visible_indices.len();
+        if total == 0 {
+            ui.centered_and_justified(|ui| {
+                ui.label("No images match the current filter.");
+            });
+            return;
+        }
+
+        let card_w = 114.0f32;
+        let card_h = 98.0f32;
+        let spacing = 8.0f32;
+        let step_w = card_w + spacing;
+
+        let mut clicked_pos = None;
+        let mut missing_enqueue: Vec<(usize, PathBuf, String)> = Vec::new();
+        let selected_pos = self.tab().selected_visible_pos;
+
+        egui::ScrollArea::horizontal()
+            .id_salt(("filmstrip_scroll", self.tab().id))
+            .auto_shrink([false, false])
+            .show_viewport(ui, |ui, viewport| {
+                if ui.rect_contains_pointer(ui.max_rect()) {
+                    let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+                    if scroll_y.abs() > 0.1 {
+                        ui.scroll_with_delta(Vec2::new(scroll_y * 1.5, 0.0));
+                    }
+                }
+
+                let total_w = total as f32 * step_w;
+                let (strip_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(total_w, card_h + 6.0), Sense::hover());
+
+                let first_vis = ((viewport.min.x / step_w).floor() as isize - 3).max(0) as usize;
+                let last_vis =
+                    ((viewport.max.x / step_w).ceil() as usize + 4).min(total.saturating_sub(1));
+                self.pipeline.update_visible_thumb_range(first_vis, last_vis);
+
+                for vis_pos in first_vis..=last_vis {
+                    let entry_idx = self.tabs[self.active_tab_idx].visible_indices[vis_pos];
+                    let entry = &self.tabs[self.active_tab_idx].all_entries[entry_idx];
+                    let x = strip_rect.min.x + vis_pos as f32 * step_w;
+                    let card_rect = Rect::from_min_size(
+                        Pos2::new(x, strip_rect.min.y + 3.0),
+                        Vec2::new(card_w, card_h),
+                    );
+
+                    let is_selected = vis_pos == selected_pos;
+                    let resp = ui.interact(
+                        card_rect,
+                        egui::Id::unique(("film_card", self.tabs[self.active_tab_idx].id, entry.id)),
+                        Sense::click(),
+                    );
+                    if resp.clicked() {
+                        clicked_pos = Some(vis_pos);
+                    }
+
+                    let border_color = if is_selected {
+                        Color32::from_rgb(56, 189, 248)
+                    } else {
+                        match entry.flag {
+                            CullFlag::Picked => Color32::from_rgb(16, 185, 129),
+                            CullFlag::Rejected => Color32::from_rgb(239, 68, 68),
+                            CullFlag::Unmarked => Color32::from_rgb(40, 50, 68),
+                        }
+                    };
+
+                    ui.painter().rect_filled(
+                        card_rect,
+                        CornerRadius::same(6),
+                        if is_selected {
+                            Color32::from_rgb(24, 36, 56)
+                        } else {
+                            Color32::from_rgb(16, 21, 32)
+                        },
+                    );
+
+                    let thumb_area = Rect::from_min_max(
+                        card_rect.min + Vec2::new(4.0, 4.0),
+                        Pos2::new(card_rect.max.x - 4.0, card_rect.max.y - 22.0),
+                    );
+                    if let Some(tex) = self.thumb_textures.get(&entry.path) {
+                        paint_fit_texture(ui.painter(), thumb_area, tex);
+                    } else {
+                        if let Some(cached_frame) = self.pipeline.get_cached_thumbnail(&entry.path) {
+                            self.pending_thumb_frames
+                                .entry(entry.path.clone())
+                                .or_insert(cached_frame);
+                        } else {
+                            missing_enqueue.push((
+                                vis_pos,
+                                entry.path.clone(),
+                                entry.fingerprint(),
+                            ));
+                        }
+                        ui.painter().rect_filled(
+                            thumb_area,
+                            CornerRadius::same(4),
+                            Color32::from_rgb(25, 32, 46),
+                        );
+                    }
+
+                    if entry.flag != CullFlag::Unmarked {
+                        let (badge_txt, badge_bg) = match entry.flag {
+                            CullFlag::Picked => ("✓", Color32::from_rgb(16, 185, 129)),
+                            CullFlag::Rejected => ("✕", Color32::from_rgb(239, 68, 68)),
+                            CullFlag::Unmarked => ("", Color32::TRANSPARENT),
+                        };
+                        let badge_rect = Rect::from_min_size(
+                            thumb_area.min + Vec2::splat(3.0),
+                            Vec2::splat(16.0),
+                        );
+                        ui.painter()
+                            .rect_filled(badge_rect, CornerRadius::same(4), badge_bg);
+                        ui.painter().text(
+                            badge_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            badge_txt,
+                            FontId::proportional(11.0),
+                            Color32::WHITE,
+                        );
+                    }
+
+                    if entry.is_raw {
+                        let raw_rect = Rect::from_min_size(
+                            Pos2::new(thumb_area.max.x - 32.0, thumb_area.min.y + 3.0),
+                            Vec2::new(29.0, 14.0),
+                        );
+                        ui.painter().rect_filled(
+                            raw_rect,
+                            CornerRadius::same(3),
+                            Color32::from_rgba_unmultiplied(14, 165, 233, 210),
+                        );
+                        ui.painter().text(
+                            raw_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "RAW",
+                            FontId::proportional(9.5),
+                            Color32::WHITE,
+                        );
+                    }
+
+                    let stars_txt = if entry.rating > 0 {
+                        "★".repeat(entry.rating as usize)
+                    } else {
+                        String::new()
+                    };
+                    ui.painter().text(
+                        Pos2::new(card_rect.min.x + 5.0, card_rect.max.y - 11.0),
+                        egui::Align2::LEFT_CENTER,
+                        truncate_middle(&entry.file_name, 14),
+                        FontId::proportional(10.5),
+                        Color32::from_rgb(203, 213, 225),
+                    );
+                    if !stars_txt.is_empty() {
+                        ui.painter().text(
+                            Pos2::new(card_rect.max.x - 5.0, card_rect.max.y - 11.0),
+                            egui::Align2::RIGHT_CENTER,
+                            stars_txt,
+                            FontId::proportional(10.0),
+                            Color32::from_rgb(251, 191, 36),
+                        );
+                    }
+
+                    ui.painter().rect_stroke(
+                        card_rect,
+                        CornerRadius::same(6),
+                        Stroke::new(if is_selected { 2.5 } else { 1.0 }, border_color),
+                        egui::StrokeKind::Inside,
+                    );
+
+                    if is_selected && self.scroll_filmstrip_to_selected {
+                        ui.scroll_to_rect(card_rect.expand(36.0), Some(egui::Align::Center));
+                    }
+                }
+
+                self.scroll_filmstrip_to_selected = false;
+            });
+
+        if !missing_enqueue.is_empty() {
+            self.pipeline
+                .enqueue_thumbnails(self.thumb_epoch, &missing_enqueue);
+        }
+        if let Some(pos) = clicked_pos {
+            self.select_pos(pos, true);
+        }
+    }
+
+    fn render_loupe_or_compare(&mut self, ui: &mut egui::Ui) -> Vec2 {
+        let avail_rect = ui.available_rect_before_wrap();
+        if self.tab().all_entries.is_empty() && !self.tab().is_scanning {
+            ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(avail_rect.height() * 0.25);
+                    if let Some(logo) = &self.splash_logo {
+                        ui.image((logo.id(), Vec2::splat(72.0)));
+                    }
+                    ui.add_space(10.0);
+                    ui.heading("Open or Drag-and-Drop a Photo / RAW Folder to Begin Culling");
+                    ui.label(
+                        RichText::new("Supports Sony ARW, Canon CR2/CR3, Nikon NEF, Fuji RAF, DNG, JPEG, PNG, WebP, TIFF")
+                            .color(Color32::from_rgb(148, 163, 184)),
+                    );
+                });
+            });
+            return avail_rect.size();
+        }
+
+        if self.view_mode == ViewMode::Compare {
+            let pinned_banner = self.tab().pinned_compare_path.as_ref().and_then(|p| {
+                p.file_name()
+                    .map(|n| format!("PINNED A · {}", n.to_string_lossy()))
+            });
+            let right_title = self
+                .tab()
+                .selected_entry()
+                .map(|e| format!("LIVE B · {}", e.file_name));
+
+            ui.columns(2, |cols| {
+                let left_rect = cols[0].available_rect_before_wrap();
+                self.render_single_gpu_canvas(
+                    &mut cols[0],
+                    0,
+                    left_rect,
+                    self.compare_frame.clone(),
+                    pinned_banner,
+                );
+
+                let right_rect = cols[1].available_rect_before_wrap();
+                self.render_single_gpu_canvas(
+                    &mut cols[1],
+                    1,
+                    right_rect,
+                    self.current_frame.clone(),
+                    right_title,
+                );
+            });
+            return avail_rect.size();
+        }
+
+        let vis_len = self.tab().visible_indices.len().max(1);
+        let sel_pos = self.tab().selected_visible_pos;
+        let current_title = self.tab().selected_entry().map(|e| {
+            format!(
+                "{} / {}  ·  {}  [{}]",
+                sel_pos + 1,
+                vis_len,
+                e.file_name,
+                e.flag.label()
+            )
+        });
+        self.render_single_gpu_canvas(
+            ui,
+            0,
+            avail_rect,
+            self.current_frame.clone(),
+            current_title,
+        );
+        avail_rect.size()
+    }
+
+    fn render_single_gpu_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        slot_id: usize,
+        rect: Rect,
+        frame_opt: Option<DecodedFrame>,
+        banner: Option<String>,
+    ) {
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 {
+                let factor = (1.0 + scroll * 0.0025).clamp(0.75, 1.35);
+                let old_zoom = self.zoom;
+                let new_zoom = (old_zoom * factor).clamp(0.25, 16.0);
+                if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
+                    let rel = (pointer - rect.center()) / rect.size().max(Vec2::splat(1.0));
+                    let ratio = new_zoom / old_zoom;
+                    self.pan_norm = (self.pan_norm - rel) * ratio + rel;
+                }
+                self.zoom = new_zoom;
+                self.fit_mode = (self.zoom - 1.0).abs() < 0.02;
+                if self.zoom >= 1.15 {
+                    self.trigger_current_decode();
+                }
+            }
+        }
+        if resp.dragged() {
+            let delta = resp.drag_delta() / rect.size().max(Vec2::splat(1.0));
+            self.pan_norm += delta;
+            self.fit_mode = false;
+        }
+        if resp.double_clicked() {
+            self.toggle_100_percent_zoom(rect.size());
+        }
+
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(12, 15, 22));
+
+        if let Some(frame) = frame_opt {
+            let is_preview_fallback = frame.tier == DecodeTier::Thumbnail;
+            let key = GpuImageKey {
+                path: frame.path.clone(),
+                width: frame.width,
+                height: frame.height,
+                is_preview_fallback,
+            };
+            let cb = ViewportPaintCallback::into_paint_callback(
+                rect,
+                ViewportPaintCallback {
+                    slot_id,
+                    viewport_size: rect.size(),
+                    key,
+                    rgba: frame.rgba,
+                    zoom: self.zoom,
+                    pan_norm: self.pan_norm,
+                    inspection: self.inspection,
+                },
+            );
+            ui.painter().add(cb);
+
+            if is_preview_fallback {
+                draw_pill(
+                    ui.painter(),
+                    rect.right_top() + Vec2::new(-16.0, 14.0),
+                    egui::Align2::RIGHT_TOP,
+                    "Upgrading full preview...",
+                    Color32::from_rgba_unmultiplied(15, 23, 42, 220),
+                    Color32::from_rgb(56, 189, 248),
+                );
+            }
+        } else if let Some((_, err)) = &self.active_decode_error {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                format!("Decode error: {err}"),
+                FontId::proportional(14.0),
+                Color32::from_rgb(248, 113, 113),
+            );
+        } else {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Decoding image...",
+                FontId::proportional(14.0),
+                Color32::from_rgb(148, 163, 184),
+            );
+        }
+
+        if let Some(title) = banner {
+            draw_pill(
+                ui.painter(),
+                rect.left_top() + Vec2::new(14.0, 14.0),
+                egui::Align2::LEFT_TOP,
+                &title,
+                Color32::from_rgba_unmultiplied(11, 15, 24, 210),
+                Color32::from_rgb(226, 232, 240),
+            );
+        }
+    }
+
+    fn render_grid_view(&mut self, ui: &mut egui::Ui) {
+        let total = self.tab().visible_indices.len();
+        if total == 0 {
+            ui.centered_and_justified(|ui| {
+                ui.label("No images match the current filter.");
+            });
+            return;
+        }
+
+        let card_w = 210.0f32;
+        let card_h = 188.0f32;
+        let spacing = 12.0f32;
+        let avail_w = ui.available_width().max(card_w);
+        let cols = ((avail_w / (card_w + spacing)).floor() as usize).max(1);
+        let rows = total.div_ceil(cols);
+
+        let mut clicked_pos = None;
+        let mut double_clicked = false;
+        let mut quick_flag: Option<(usize, CullFlag)> = None;
+        let mut missing_enqueue: Vec<(usize, PathBuf, String)> = Vec::new();
+        let selected_pos = self.tab().selected_visible_pos;
+
+        egui::ScrollArea::vertical()
+            .id_salt(("grid_scroll", self.tab().id))
+            .show_rows(ui, card_h + spacing, rows, |ui, row_range| {
+                let vis_start = row_range.start * cols;
+                let vis_end = (row_range.end * cols).min(total.saturating_sub(1));
+                self.pipeline.update_visible_thumb_range(vis_start, vis_end);
+
+                for r in row_range {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        for c in 0..cols {
+                            let vis_pos = r * cols + c;
+                            if vis_pos >= total {
+                                break;
+                            }
+                            let entry_idx = self.tabs[self.active_tab_idx].visible_indices[vis_pos];
+                            let entry = &self.tabs[self.active_tab_idx].all_entries[entry_idx];
+                            let is_sel = vis_pos == selected_pos;
+
+                            let (card_rect, resp) =
+                                ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+                            if resp.clicked() {
+                                clicked_pos = Some(vis_pos);
+                            }
+                            if resp.double_clicked() {
+                                clicked_pos = Some(vis_pos);
+                                double_clicked = true;
+                            }
+
+                            let border = if is_sel {
+                                Color32::from_rgb(56, 189, 248)
+                            } else {
+                                match entry.flag {
+                                    CullFlag::Picked => Color32::from_rgb(16, 185, 129),
+                                    CullFlag::Rejected => Color32::from_rgb(239, 68, 68),
+                                    CullFlag::Unmarked => Color32::from_rgb(42, 54, 74),
+                                }
+                            };
+
+                            ui.painter().rect_filled(
+                                card_rect,
+                                CornerRadius::same(8),
+                                Color32::from_rgb(18, 24, 36),
+                            );
+
+                            let img_rect = Rect::from_min_max(
+                                card_rect.min + Vec2::new(6.0, 6.0),
+                                Pos2::new(card_rect.max.x - 6.0, card_rect.max.y - 34.0),
+                            );
+                            if let Some(tex) = self.thumb_textures.get(&entry.path) {
+                                paint_fit_texture(ui.painter(), img_rect, tex);
+                            } else {
+                                if let Some(cached_frame) =
+                                    self.pipeline.get_cached_thumbnail(&entry.path)
+                                {
+                                    self.pending_thumb_frames
+                                        .entry(entry.path.clone())
+                                        .or_insert(cached_frame);
+                                } else {
+                                    missing_enqueue.push((
+                                        vis_pos,
+                                        entry.path.clone(),
+                                        entry.fingerprint(),
+                                    ));
+                                }
+                                ui.painter().rect_filled(
+                                    img_rect,
+                                    CornerRadius::same(4),
+                                    Color32::from_rgb(25, 32, 46),
+                                );
+                            }
+
+                            let footer_rect = Rect::from_min_max(
+                                Pos2::new(card_rect.min.x + 8.0, card_rect.max.y - 30.0),
+                                card_rect.max - Vec2::new(8.0, 4.0),
+                            );
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(truncate_middle(&entry.file_name, 14))
+                                            .size(11.5),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("✕").clicked() {
+                                                quick_flag = Some((entry_idx, CullFlag::Rejected));
+                                            }
+                                            if ui.small_button("✓").clicked() {
+                                                quick_flag = Some((entry_idx, CullFlag::Picked));
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+
+                            ui.painter().rect_stroke(
+                                card_rect,
+                                CornerRadius::same(8),
+                                Stroke::new(if is_sel { 2.5 } else { 1.0 }, border),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                    });
+                    ui.add_space(spacing);
+                }
+            });
+
+        if !missing_enqueue.is_empty() {
+            self.pipeline
+                .enqueue_thumbnails(self.thumb_epoch, &missing_enqueue);
+        }
+
+        if let Some((idx, flag)) = quick_flag {
+            let tab = self.tab_mut();
+            if let Some(e) = tab.all_entries.get_mut(idx) {
+                e.flag = flag;
+                tab.session_dirty = true;
+            }
+            if tab.filter_mode != FilterMode::All {
+                tab.rebuild_visible_list(None);
+            }
+        }
+        if let Some(pos) = clicked_pos {
+            self.select_pos(pos, true);
+            if double_clicked {
+                self.view_mode = ViewMode::Loupe;
+            }
+        }
+    }
+
+    fn render_modals(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if let Some(modal) = &self.pending_trash_modal {
+            let count = modal.targets.len();
+            let title = modal.kind.title().to_string();
+            let preview_names: Vec<String> = modal
+                .targets
+                .iter()
+                .take(18)
+                .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                .collect();
+
+            let mut confirm = false;
+            let mut cancel = false;
+
+            egui::Window::new(format!("🗑 {title}"))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size(Vec2::new(470.0, 320.0))
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Move {count} file(s) to the Windows Recycle Bin?"
+                        ))
+                        .size(16.0)
+                        .strong(),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Safety Guarantee: SmartCull NEVER permanently deletes files. You can restore any trashed photo from the Recycle Bin.",
+                        )
+                        .size(12.0)
+                        .color(Color32::from_rgb(52, 211, 153)),
+                    );
+                    ui.add_space(8.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            for name in &preview_names {
+                                ui.label(RichText::new(format!("• {name}")).monospace().size(12.0));
+                            }
+                            if count > preview_names.len() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "... and {} more file(s)",
+                                        count - preview_names.len()
+                                    ))
+                                    .italics(),
+                                );
+                            }
+                        });
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        let ok_btn = egui::Button::new(
+                            RichText::new(format!("Move {count} to Recycle Bin"))
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(Color32::from_rgb(185, 28, 28))
+                        .min_size(Vec2::new(190.0, 36.0));
+                        if ui.add(ok_btn).clicked() {
+                            confirm = true;
+                        }
+                        if ui
+                            .add(egui::Button::new("Cancel [Esc]").min_size(Vec2::new(110.0, 36.0)))
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                });
+
+            if confirm {
+                self.execute_pending_trash(frame.wgpu_render_state());
+            } else if cancel {
+                self.pending_trash_modal = None;
+            }
+        }
+
+        if self.show_help_modal {
+            let mut open = self.show_help_modal;
+            egui::Window::new("SmartCull Keyboard Shortcuts")
+                .open(&mut open)
+                .collapsible(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    egui::Grid::new("help_keys_grid")
+                        .num_columns(2)
+                        .spacing([18.0, 6.0])
+                        .show(ui, |ui| {
+                            for (k, d) in [
+                                ("← / → / Space", "Previous / Next image"),
+                                ("PageUp / PageDown / Home / End", "Jump 10 images or start/end"),
+                                ("P / X / U", "Flag (Pick) / Reject / Unmark"),
+                                ("1 .. 5 / 0", "Set 1–5 star rating / Clear rating"),
+                                ("Delete / Backspace", "Move current image to Recycle Bin"),
+                                ("E / G / C", "Loupe / Grid / 2-Up Compare mode"),
+                                ("Shift + C", "Pin current photo as Compare A"),
+                                ("Z / Double-click / F", "Toggle 1:1 (100%) zoom / Fit screen"),
+                                ("R", "Toggle Full RAW sensor demosaicing"),
+                                ("K / J", "Toggle GPU Focus Peaking / Clip Warning"),
+                                ("I / A", "Toggle Inspector / Auto-Advance"),
+                                ("Ctrl + O / Ctrl + T / Ctrl + W", "Open in tab / New tab / Close tab"),
+                            ] {
+                                ui.label(RichText::new(k).monospace().strong());
+                                ui.label(d);
+                                ui.end_row();
+                            }
+                        });
+                });
+            self.show_help_modal = open;
+        }
+    }
+}
+
+impl eframe::App for SmartCullApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll_background(&ctx);
+
+        if self.show_splash {
+            self.handle_keyboard(&ctx, ctx.content_rect().size());
+            if self.show_splash
+                && (self.splash_started_at.elapsed() < SPLASH_MIN_DURATION || self.tab().is_scanning)
+            {
+                self.render_splash_overlay(ui);
+                return;
+            }
+            self.show_splash = false;
+        }
+
+        let prev_search = self.tab().search_query.clone();
+
+        egui::Panel::top("tab_strip")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(11, 15, 24))
+                    .inner_margin(egui::Margin::symmetric(10, 4)),
+            )
+            .show(ui, |ui| {
+                self.render_tab_bar(ui, &ctx);
+            });
+
+        egui::Panel::top("top_toolbar")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(15, 20, 30))
+                    .inner_margin(egui::Margin::symmetric(10, 7)),
+            )
+            .show(ui, |ui| {
+                self.render_top_toolbar(ui, &ctx);
+            });
+
+        if self.tab().search_query != prev_search {
+            self.tab_mut().rebuild_visible_list(None);
+            self.trigger_current_decode();
+        }
+
+        if self.show_inspector {
+            egui::Panel::right("right_inspector")
+                .resizable(true)
+                .default_size(275.0)
+                .min_size(230.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(14, 19, 29))
+                        .inner_margin(egui::Margin::symmetric(10, 10)),
+                )
+                .show(ui, |ui| {
+                    self.render_right_inspector(ui);
+                });
+        }
+
+        egui::Panel::bottom("bottom_filmstrip")
+            .exact_size(116.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(12, 16, 25))
+                    .inner_margin(egui::Margin::symmetric(8, 4)),
+            )
+            .show(ui, |ui| {
+                self.render_filmstrip(ui);
+            });
+
+        let approx_vp = Vec2::new(
+            (ctx.content_rect().width() - if self.show_inspector { 280.0 } else { 0.0 }).max(320.0),
+            (ctx.content_rect().height() - 250.0).max(240.0),
+        );
+
+        egui::Panel::bottom("action_dock")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(15, 20, 31))
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
+            .show(ui, |ui| {
+                self.render_action_dock(ui, approx_vp);
+            });
+
+        let mut actual_vp = approx_vp;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(Color32::from_rgb(10, 13, 20)))
+            .show(ui, |ui| match self.view_mode {
+                ViewMode::Loupe | ViewMode::Compare => {
+                    actual_vp = self.render_loupe_or_compare(ui);
+                }
+                ViewMode::Grid => {
+                    actual_vp = ui.available_size();
+                    self.render_grid_view(ui);
+                }
+            });
+
+        self.handle_keyboard(&ctx, actual_vp);
+        self.render_modals(&ctx, frame);
+
+        if let Some(toast) = &self.toast {
+            if Instant::now() < toast.expires_at {
+                egui::Area::new(egui::Id::unique("toast_banner"))
+                    .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 76.0))
+                    .show(&ctx, |ui| {
+                        let bg = if toast.is_error {
+                            Color32::from_rgb(127, 29, 29)
+                        } else {
+                            Color32::from_rgb(15, 45, 65)
+                        };
+                        egui::Frame::new()
+                            .fill(bg)
+                            .corner_radius(CornerRadius::same(8))
+                            .stroke(Stroke::new(1.0, Color32::from_rgb(56, 189, 248)))
+                            .inner_margin(egui::Margin::symmetric(14, 7))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(&toast.message).color(Color32::WHITE));
+                            });
+                    });
+                ctx.request_repaint_after(Duration::from_millis(120));
+            } else {
+                self.toast = None;
+            }
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.flush_all_sessions();
+    }
+}
+
+fn default_test_images_folder() -> Option<PathBuf> {
+    let local = PathBuf::from("resources/test-images");
+    if local.is_dir() {
+        return Some(local);
+    }
+    None
+}
+
+fn apply_darkroom_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.window_fill = Color32::from_rgb(16, 21, 32);
+    visuals.panel_fill = Color32::from_rgb(14, 18, 28);
+    visuals.faint_bg_color = Color32::from_rgb(20, 27, 40);
+    visuals.extreme_bg_color = Color32::from_rgb(9, 12, 18);
+    visuals.selection.bg_fill = Color32::from_rgb(14, 116, 144);
+    ctx.set_visuals(visuals);
+}
+
+fn load_rgba_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    Some(ctx.load_texture(name, color, egui::TextureOptions::LINEAR))
+}
+
+fn paint_fit_texture(painter: &egui::Painter, rect: Rect, tex: &egui::TextureHandle) {
+    let sz = tex.size_vec2();
+    if sz.x <= 0.0 || sz.y <= 0.0 {
+        return;
+    }
+    let scale = (rect.width() / sz.x).min(rect.height() / sz.y);
+    let draw_sz = sz * scale;
+    let draw_rect = Rect::from_center_size(rect.center(), draw_sz);
+    painter.image(
+        tex.id(),
+        draw_rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
+
+fn draw_pill(
+    painter: &egui::Painter,
+    anchor_pos: Pos2,
+    align: egui::Align2,
+    text: &str,
+    bg: Color32,
+    fg: Color32,
+) {
+    let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(12.0), fg);
+    let pad = Vec2::new(10.0, 5.0);
+    let size = galley.size() + pad * 2.0;
+    let rect = align.anchor_size(anchor_pos, size);
+    painter.rect_filled(rect, CornerRadius::same(7), bg);
+    painter.galley(rect.min + pad, galley, fg);
+}
+
+fn draw_histogram(ui: &mut egui::Ui, stats: &ImageStats) {
+    let height = 74.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(9, 12, 18));
+
+    let max_val = (stats.max_bin as f32).ln_1p().max(1.0);
+    let dx = rect.width() / 256.0;
+
+    let draw_channel = |bins: &[u32; 256], color: Color32| {
+        let mut pts = Vec::with_capacity(256);
+        for (i, &cnt) in bins.iter().enumerate() {
+            let norm = (cnt as f32).ln_1p() / max_val;
+            let x = rect.min.x + i as f32 * dx;
+            let y = rect.max.y - 4.0 - norm * (rect.height() - 8.0);
+            pts.push(Pos2::new(x, y));
+        }
+        ui.painter().add(egui::Shape::line(pts, Stroke::new(1.15, color)));
+    };
+
+    draw_channel(&stats.r, Color32::from_rgba_unmultiplied(248, 113, 113, 175));
+    draw_channel(&stats.g, Color32::from_rgba_unmultiplied(74, 222, 128, 175));
+    draw_channel(&stats.b, Color32::from_rgba_unmultiplied(96, 165, 250, 175));
+    draw_channel(&stats.luma, Color32::from_rgba_unmultiplied(226, 232, 240, 200));
+}
+
+fn kv_row(ui: &mut egui::Ui, k: &str, v: &str) {
+    ui.label(
+        RichText::new(k)
+            .size(11.5)
+            .color(Color32::from_rgb(148, 163, 184)),
+    );
+    ui.label(
+        RichText::new(v)
+            .size(11.5)
+            .color(Color32::from_rgb(226, 232, 240)),
+    );
+    ui.end_row();
+}
+
+fn truncate_middle(s: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max_chars || max_chars < 6 {
+        return s.to_string();
+    }
+    let keep = (max_chars - 3) / 2;
+    let tail = max_chars - 3 - keep;
+    let head_s: String = chars[..keep].iter().collect();
+    let tail_s: String = chars[chars.len() - tail..].iter().collect();
+    format!("{head_s}...{tail_s}")
+}
