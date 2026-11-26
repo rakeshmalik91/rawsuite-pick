@@ -17,7 +17,9 @@ use crate::persistence::{
 use crate::pipeline::{ImagePipeline, PipelineEvent, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES};
 use crate::scanner::{scan_folder_fast, sort_entries};
 use crate::single_instance::{IpcCommand, SingleInstanceGuard};
-use crate::trash_ops::{collect_trash_targets, move_paths_to_trash};
+use crate::trash_ops::{
+    collect_trash_targets, move_paths_to_trash_with_progress, TrashOutcome,
+};
 use crossbeam_channel::{unbounded, Receiver};
 use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use lru::LruCache;
@@ -34,9 +36,107 @@ const THUMB_MAX_EDGE: u32 = 320;
 const MAX_GPU_THUMB_UPLOADS_PER_FRAME: usize = 6;
 const UI_THUMB_TEX_CAP: usize = 450;
 
+enum ThumbContextAction {
+    SetFlag(usize, CullFlag),
+    SetRating(usize, u8),
+    PinCompare(PathBuf, String),
+    OpenContainingFolder(PathBuf),
+    TrashSingle(usize, PathBuf),
+}
+
+fn open_containing_folder(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg("/select,")
+            .arg(path)
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(parent) = path.parent() {
+            let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
+        }
+    }
+}
+
+fn render_thumb_context_menu(
+    ui: &mut egui::Ui,
+    entry_idx: usize,
+    entry: &ImageEntry,
+    out: &mut Option<ThumbContextAction>,
+) {
+    ui.label(RichText::new(&entry.file_name).strong().size(12.0));
+    ui.separator();
+    if ui.button("✓ Flag / Pick  [P]").clicked() {
+        *out = Some(ThumbContextAction::SetFlag(entry_idx, CullFlag::Picked));
+        ui.close();
+    }
+    if ui.button("✕ Reject  [X]").clicked() {
+        *out = Some(ThumbContextAction::SetFlag(entry_idx, CullFlag::Rejected));
+        ui.close();
+    }
+    if ui.button("○ Unmark  [U]").clicked() {
+        *out = Some(ThumbContextAction::SetFlag(entry_idx, CullFlag::Unmarked));
+        ui.close();
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label("Stars:");
+        for r in 0..=5u8 {
+            if ui
+                .selectable_label(entry.rating == r, format!("{r}"))
+                .clicked()
+            {
+                *out = Some(ThumbContextAction::SetRating(entry_idx, r));
+                ui.close();
+            }
+        }
+    });
+    ui.separator();
+    if ui.button("Pin as Compare A").clicked() {
+        *out = Some(ThumbContextAction::PinCompare(
+            entry.path.clone(),
+            entry.file_name.clone(),
+        ));
+        ui.close();
+    }
+    if ui.button("📂 Open Containing Folder").clicked() {
+        *out = Some(ThumbContextAction::OpenContainingFolder(entry.path.clone()));
+        ui.close();
+    }
+    ui.separator();
+    if ui
+        .button(
+            RichText::new("🗑 Move to Recycle Bin").color(Color32::from_rgb(248, 113, 113)),
+        )
+        .clicked()
+    {
+        *out = Some(ThumbContextAction::TrashSingle(
+            entry_idx,
+            entry.path.clone(),
+        ));
+        ui.close();
+    }
+}
+
 struct PendingTrashModal {
     kind: TrashBatchKind,
     targets: Vec<PathBuf>,
+}
+
+struct ActiveTrashJob {
+    tab_id: u64,
+    total: usize,
+    done: Arc<std::sync::atomic::AtomicUsize>,
+    rx: Receiver<TrashOutcome>,
 }
 
 struct ToastNotice {
@@ -63,7 +163,6 @@ struct FolderTab {
     all_entries: Vec<ImageEntry>,
     visible_indices: Vec<usize>,
     selected_visible_pos: usize,
-    pinned_compare_path: Option<PathBuf>,
     nav_direction: isize,
     filter_mode: FilterMode,
     sort_mode: SortMode,
@@ -89,7 +188,6 @@ impl FolderTab {
             all_entries: Vec::new(),
             visible_indices: Vec::new(),
             selected_visible_pos: 0,
-            pinned_compare_path: None,
             nav_direction: 1,
             filter_mode: FilterMode::All,
             sort_mode: SortMode::FileName,
@@ -219,11 +317,14 @@ pub struct SmartCullApp {
     pending_thumb_frames: HashMap<PathBuf, DecodedFrame>,
     current_frame: Option<DecodedFrame>,
     compare_frame: Option<DecodedFrame>,
+    pinned_compare_path: Option<PathBuf>,
+    pinned_compare_focus: Option<FocusPoint>,
     active_decode_error: Option<(PathBuf, String)>,
     scroll_filmstrip_to_selected: bool,
 
     // Confirmation & Notifications
     pending_trash_modal: Option<PendingTrashModal>,
+    active_trash_job: Option<ActiveTrashJob>,
     toast: Option<ToastNotice>,
 }
 
@@ -332,9 +433,12 @@ impl SmartCullApp {
             pending_thumb_frames: HashMap::new(),
             current_frame: None,
             compare_frame: None,
+            pinned_compare_path: None,
+            pinned_compare_focus: None,
             active_decode_error: None,
             scroll_filmstrip_to_selected: false,
             pending_trash_modal: None,
+            active_trash_job: None,
             toast: None,
         };
 
@@ -459,7 +563,6 @@ impl SmartCullApp {
         tab.all_entries.clear();
         tab.visible_indices.clear();
         tab.selected_visible_pos = 0;
-        tab.pinned_compare_path = None;
 
         let tx = self.scan_tx.clone();
         std::thread::Builder::new()
@@ -487,7 +590,6 @@ impl SmartCullApp {
         self.pending_thumb_frames.clear();
         self.thumbs_loaded_for_tab.clear();
         self.current_frame = None;
-        self.compare_frame = None;
         self.active_decode_error = None;
         self.main_is_loading = false;
         self.profile_dirty = true;
@@ -675,9 +777,14 @@ impl SmartCullApp {
                             }
                         }
                     }
-                    if let Some(pin) = &self.tab().pinned_compare_path {
+                    if let Some(pin) = &self.pinned_compare_path {
                         if *pin == frame.path {
-                            self.compare_frame = Some(frame);
+                            let should_replace = self.compare_frame.as_ref().map_or(true, |cur| {
+                                cur.path != frame.path || frame.tier >= cur.tier
+                            });
+                            if should_replace {
+                                self.compare_frame = Some(frame);
+                            }
                         }
                     }
                 }
@@ -824,6 +931,24 @@ impl SmartCullApp {
         }
     }
 
+    fn pin_compare_image(&mut self, path: PathBuf, focus: Option<FocusPoint>) {
+        self.pinned_compare_path = Some(path.clone());
+        self.pinned_compare_focus = focus;
+        let tier = self.desired_main_tier();
+        self.compare_frame = self
+            .pipeline
+            .get_cached_main(&path, tier)
+            .or_else(|| self.pipeline.get_cached_main(&path, DecodeTier::Preview))
+            .or_else(|| self.pipeline.get_cached_thumbnail(&path));
+        if self
+            .compare_frame
+            .as_ref()
+            .is_none_or(|f| f.tier < tier)
+        {
+            self.trigger_current_decode();
+        }
+    }
+
     fn trigger_current_decode(&mut self) {
         let Some(entry) = self.tab().selected_entry().cloned() else {
             self.current_frame = None;
@@ -853,6 +978,15 @@ impl SmartCullApp {
         }
 
         let mut lookahead = Vec::new();
+        if let Some(pin) = &self.pinned_compare_path {
+            if self
+                .compare_frame
+                .as_ref()
+                .is_none_or(|f| &f.path != pin || f.tier < tier)
+            {
+                lookahead.push(pin.clone());
+            }
+        }
         let tab = self.tab();
         let len = tab.visible_indices.len();
         if len > 1 {
@@ -976,19 +1110,54 @@ impl SmartCullApp {
         self.pending_trash_modal = Some(PendingTrashModal { kind, targets });
     }
 
-    fn execute_pending_trash(&mut self, frame_render_state: Option<&eframe::egui_wgpu::RenderState>) {
+    fn start_pending_trash(&mut self, ctx: &egui::Context) {
         let Some(modal) = self.pending_trash_modal.take() else {
             return;
         };
-        let outcome = move_paths_to_trash(&modal.targets, modal.kind.title());
+        let tab_id = self.tab().id;
+        let total = modal.targets.len();
+        let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let done_worker = Arc::clone(&done);
+        let (tx, rx) = unbounded();
+        let ctx_worker = ctx.clone();
+        let reason = modal.kind.title().to_string();
+        let targets = modal.targets;
+
+        std::thread::Builder::new()
+            .name("sc-trash-worker".to_string())
+            .spawn(move || {
+                let outcome = move_paths_to_trash_with_progress(&targets, &reason, |cur, _| {
+                    done_worker.store(cur, std::sync::atomic::Ordering::Relaxed);
+                    ctx_worker.request_repaint();
+                });
+                let _ = tx.send(outcome);
+                ctx_worker.request_repaint();
+            })
+            .ok();
+
+        self.active_trash_job = Some(ActiveTrashJob {
+            tab_id,
+            total,
+            done,
+            rx,
+        });
+    }
+
+    fn finish_trash_job(
+        &mut self,
+        tab_id: u64,
+        outcome: TrashOutcome,
+        frame_render_state: Option<&eframe::egui_wgpu::RenderState>,
+    ) {
         let moved_set: HashSet<PathBuf> = outcome.moved_paths.iter().cloned().collect();
 
         for p in &moved_set {
             self.pipeline.evict_path(p);
             self.thumb_textures.pop(p);
             self.pending_thumb_frames.remove(p);
-            if self.tab().pinned_compare_path.as_ref() == Some(p) {
-                self.tab_mut().pinned_compare_path = None;
+            if self.pinned_compare_path.as_ref() == Some(p) {
+                self.pinned_compare_path = None;
+                self.pinned_compare_focus = None;
                 self.compare_frame = None;
             }
             if let Some(rs) = frame_render_state {
@@ -1000,17 +1169,22 @@ impl SmartCullApp {
             }
         }
 
-        let tab_idx = self.active_tab_idx;
-        {
-            let tab = &mut self.tabs[tab_idx];
-            tab.all_entries.retain(|e| !moved_set.contains(&e.path));
-            tab.trash_history.insert(0, outcome.log_entry.clone());
-            tab.trash_history.truncate(20);
-            tab.session_dirty = true;
-            tab.rebuild_visible_list(None);
+        if let Some(tab_pos) = self.tabs.iter().position(|t| t.id == tab_id) {
+            {
+                let tab = &mut self.tabs[tab_pos];
+                let prev_selected_name = tab.selected_entry().map(|e| e.file_name.clone());
+                tab.all_entries.retain(|e| !moved_set.contains(&e.path));
+                tab.trash_history.insert(0, outcome.log_entry.clone());
+                tab.trash_history.truncate(20);
+                tab.session_dirty = true;
+                tab.rebuild_visible_list(prev_selected_name.as_deref());
+            }
+            self.flush_tab_session(tab_pos);
+            if tab_pos == self.active_tab_idx {
+                self.scroll_filmstrip_to_selected = true;
+                self.trigger_current_decode();
+            }
         }
-        self.trigger_current_decode();
-        self.flush_tab_session(tab_idx);
 
         if outcome.failed.is_empty() {
             self.set_toast(
@@ -1093,6 +1267,12 @@ impl SmartCullApp {
             return;
         }
 
+        if input.key_pressed(egui::Key::F5) {
+            if let Some(folder) = self.tab().folder.clone() {
+                self.open_folder_in_active_tab(folder, ctx.clone());
+            }
+            return;
+        }
         if input.key_pressed(egui::Key::F1)
             || (input.key_pressed(egui::Key::Slash) && input.modifiers.shift)
         {
@@ -1126,9 +1306,21 @@ impl SmartCullApp {
         }
 
         if input.key_pressed(egui::Key::P) {
-            self.set_current_flag(CullFlag::Picked);
+            if input.modifiers.shift {
+                if self.tab().selected_entry().is_some_and(|e| e.flag == CullFlag::Picked) {
+                    self.set_current_flag(CullFlag::Unmarked);
+                }
+            } else {
+                self.set_current_flag(CullFlag::Picked);
+            }
         } else if input.key_pressed(egui::Key::X) {
-            self.set_current_flag(CullFlag::Rejected);
+            if input.modifiers.shift {
+                if self.tab().selected_entry().is_some_and(|e| e.flag == CullFlag::Rejected) {
+                    self.set_current_flag(CullFlag::Unmarked);
+                }
+            } else {
+                self.set_current_flag(CullFlag::Rejected);
+            }
         } else if input.key_pressed(egui::Key::U) {
             self.set_current_flag(CullFlag::Unmarked);
         }
@@ -1148,7 +1340,15 @@ impl SmartCullApp {
         }
 
         if input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace) {
-            self.request_trash_modal(TrashBatchKind::CurrentOnly);
+            if input.modifiers.ctrl && input.modifiers.shift {
+                self.request_trash_modal(TrashBatchKind::PickedFlagged);
+            } else if input.modifiers.ctrl && input.modifiers.alt {
+                self.request_trash_modal(TrashBatchKind::Unmarked);
+            } else if input.modifiers.ctrl {
+                self.request_trash_modal(TrashBatchKind::Rejected);
+            } else {
+                self.request_trash_modal(TrashBatchKind::CurrentOnly);
+            }
         }
 
         if input.key_pressed(egui::Key::G) {
@@ -1162,15 +1362,13 @@ impl SmartCullApp {
         } else if input.key_pressed(egui::Key::C) {
             if input.modifiers.shift {
                 if let Some(sel) = self.tab().selected_entry().cloned() {
-                    self.tab_mut().pinned_compare_path = Some(sel.path);
-                    self.compare_frame = self.current_frame.clone();
+                    self.pin_compare_image(sel.path, sel.exif.focus_point);
                     self.set_toast(format!("Pinned {} for Compare", sel.file_name), false);
                 }
             } else {
-                if self.tab().pinned_compare_path.is_none() {
+                if self.pinned_compare_path.is_none() {
                     if let Some(sel) = self.tab().selected_entry().cloned() {
-                        self.tab_mut().pinned_compare_path = Some(sel.path);
-                        self.compare_frame = self.current_frame.clone();
+                        self.pin_compare_image(sel.path, sel.exif.focus_point);
                     }
                 }
                 self.view_mode = if self.view_mode == ViewMode::Compare {
@@ -1428,11 +1626,10 @@ impl SmartCullApp {
             if ui
                 .selectable_value(&mut self.view_mode, ViewMode::Compare, "2-Up [C]")
                 .clicked()
-                && self.tab().pinned_compare_path.is_none()
+                && self.pinned_compare_path.is_none()
             {
                 if let Some(sel) = self.tab().selected_entry().cloned() {
-                    self.tab_mut().pinned_compare_path = Some(sel.path);
-                    self.compare_frame = self.current_frame.clone();
+                    self.pin_compare_image(sel.path, sel.exif.focus_point);
                 }
             }
 
@@ -1889,8 +2086,8 @@ impl SmartCullApp {
             .id_salt("action_dock_scroll")
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
 
                     if ui
                         .add_enabled(
@@ -1990,68 +2187,86 @@ impl SmartCullApp {
 
                     ui.separator();
 
-                    egui::Frame::new()
-                        .fill(Color32::from_rgb(20, 26, 38))
-                        .stroke(Stroke::new(1.0, Color32::from_rgb(45, 58, 82)))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(egui::Margin::symmetric(8, 2))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                for star in 1..=5u8 {
-                                    let lit = star <= current_rating;
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        Vec2::new(38.0, 44.0),
-                                        if has_selection {
-                                            Sense::click()
-                                        } else {
-                                            Sense::hover()
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(244.0, 48.0),
+                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        |ui| {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(20, 26, 38))
+                                .stroke(Stroke::new(1.0, Color32::from_rgb(45, 58, 82)))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(egui::Margin::symmetric(8, 4))
+                                .show(ui, |ui| {
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            for star in 1..=5u8 {
+                                                let lit = star <= current_rating;
+                                                let (rect, resp) = ui.allocate_exact_size(
+                                                    Vec2::new(36.0, 38.0),
+                                                    if has_selection {
+                                                        Sense::click()
+                                                    } else {
+                                                        Sense::hover()
+                                                    },
+                                                );
+                                                let hovered = has_selection && resp.hovered();
+                                                let fill = if lit {
+                                                    Some(Color32::from_rgb(251, 191, 36))
+                                                } else if hovered {
+                                                    Some(Color32::from_rgba_unmultiplied(
+                                                        251, 191, 36, 90,
+                                                    ))
+                                                } else {
+                                                    None
+                                                };
+                                                let stroke_col = if lit || hovered {
+                                                    Color32::from_rgb(251, 191, 36)
+                                                } else {
+                                                    Color32::from_rgb(100, 116, 139)
+                                                };
+                                                paint_star(
+                                                    ui.painter(),
+                                                    rect.center(),
+                                                    12.0,
+                                                    fill,
+                                                    Stroke::new(1.5, stroke_col),
+                                                );
+                                                if resp
+                                                    .on_hover_text(format!(
+                                                        "Set {star} star(s) [key {star}]"
+                                                    ))
+                                                    .clicked()
+                                                    && has_selection
+                                                {
+                                                    let next_rating = if current_rating == star {
+                                                        0
+                                                    } else {
+                                                        star
+                                                    };
+                                                    self.set_current_rating(next_rating);
+                                                }
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    has_selection && current_rating > 0,
+                                                    egui::Button::new(
+                                                        RichText::new("0").size(14.0).strong(),
+                                                    )
+                                                    .corner_radius(CornerRadius::same(8))
+                                                    .min_size(Vec2::new(34.0, 38.0)),
+                                                )
+                                                .on_hover_text("Clear star rating [0]")
+                                                .clicked()
+                                            {
+                                                self.set_current_rating(0);
+                                            }
                                         },
                                     );
-                                    let hovered = has_selection && resp.hovered();
-                                    let fill = if lit {
-                                        Some(Color32::from_rgb(251, 191, 36))
-                                    } else if hovered {
-                                        Some(Color32::from_rgba_unmultiplied(251, 191, 36, 90))
-                                    } else {
-                                        None
-                                    };
-                                    let stroke_col = if lit || hovered {
-                                        Color32::from_rgb(251, 191, 36)
-                                    } else {
-                                        Color32::from_rgb(100, 116, 139)
-                                    };
-                                    paint_star(
-                                        ui.painter(),
-                                        rect.center(),
-                                        12.5,
-                                        fill,
-                                        Stroke::new(1.5, stroke_col),
-                                    );
-                                    if resp
-                                        .on_hover_text(format!("Set {star} star(s) [key {star}]"))
-                                        .clicked()
-                                        && has_selection
-                                    {
-                                        let next_rating =
-                                            if current_rating == star { 0 } else { star };
-                                        self.set_current_rating(next_rating);
-                                    }
-                                }
-                                if ui
-                                    .add_enabled(
-                                        has_selection && current_rating > 0,
-                                        egui::Button::new(RichText::new("0").size(14.0).strong())
-                                            .corner_radius(CornerRadius::same(8))
-                                            .min_size(Vec2::new(36.0, 40.0)),
-                                    )
-                                    .on_hover_text("Clear star rating [0]")
-                                    .clicked()
-                                {
-                                    self.set_current_rating(0);
-                                }
-                            });
-                        });
+                                });
+                        },
+                    );
 
                     ui.separator();
 
@@ -2076,37 +2291,37 @@ impl SmartCullApp {
                     }
 
                     let trash_rej_btn = egui::Button::new(
-                        RichText::new(format!("🗑✕ {rejected_count}"))
-                            .size(14.0)
+                        RichText::new(format!("🗑 ✕ {rejected_count}"))
+                            .size(14.5)
                             .strong()
                             .color(Color32::WHITE),
                     )
                     .fill(Color32::from_rgb(153, 27, 27))
                     .stroke(Stroke::new(1.0, Color32::from_rgb(248, 113, 113)))
                     .corner_radius(CornerRadius::same(10))
-                    .min_size(Vec2::new(72.0, 48.0));
+                    .min_size(Vec2::new(82.0, 48.0));
                     if ui
                         .add_enabled(rejected_count > 0, trash_rej_btn)
-                        .on_hover_text("Move all Rejected photos to Windows Recycle Bin")
+                        .on_hover_text("Move all Rejected photos to Windows Recycle Bin [Ctrl+Backspace]")
                         .clicked()
                     {
                         self.request_trash_modal(TrashBatchKind::Rejected);
                     }
 
                     let trash_flagged_btn = egui::Button::new(
-                        RichText::new(format!("🗑✓ {picked_count}"))
-                            .size(14.0)
+                        RichText::new(format!("🗑 ✓ {picked_count}"))
+                            .size(14.5)
                             .strong()
                             .color(Color32::from_rgb(254, 243, 199)),
                     )
                     .fill(Color32::from_rgb(92, 54, 16))
                     .stroke(Stroke::new(1.0, Color32::from_rgb(245, 158, 11)))
                     .corner_radius(CornerRadius::same(10))
-                    .min_size(Vec2::new(72.0, 48.0));
+                    .min_size(Vec2::new(82.0, 48.0));
                     if ui
                         .add_enabled(picked_count > 0, trash_flagged_btn)
                         .on_hover_text(
-                            "Move all Flagged photos to Windows Recycle Bin (asks confirmation)",
+                            "Move all Flagged photos to Windows Recycle Bin [Ctrl+Shift+Backspace]",
                         )
                         .clicked()
                     {
@@ -2115,11 +2330,14 @@ impl SmartCullApp {
 
                     ui.separator();
 
-                    ui.label(
-                        RichText::new(format!("{:.0}%", self.zoom * 100.0))
-                            .monospace()
-                            .size(13.0)
-                            .color(Color32::from_rgb(148, 163, 184)),
+                    ui.add_sized(
+                        Vec2::new(50.0, 48.0),
+                        egui::Label::new(
+                            RichText::new(format!("{:.0}%", self.zoom * 100.0))
+                                .monospace()
+                                .size(13.5)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        ),
                     );
                     if ui
                         .add(
@@ -2188,18 +2406,23 @@ impl SmartCullApp {
         let step_w = card_w + spacing;
 
         let mut clicked_pos = None;
+        let mut context_action: Option<ThumbContextAction> = None;
         let mut missing_enqueue: Vec<(usize, PathBuf, String)> = Vec::new();
         let selected_pos = self.tab().selected_visible_pos;
+
+        let filmstrip_rect = ui.available_rect_before_wrap();
+        let wheel_delta_y = if ui.rect_contains_pointer(filmstrip_rect) {
+            ui.input(|i| i.smooth_scroll_delta.y)
+        } else {
+            0.0
+        };
 
         egui::ScrollArea::horizontal()
             .id_salt(("filmstrip_scroll", self.tab().id))
             .auto_shrink([false, false])
             .show_viewport(ui, |ui, viewport| {
-                if ui.rect_contains_pointer(ui.max_rect()) {
-                    let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-                    if scroll_y.abs() > 0.1 {
-                        ui.scroll_with_delta(Vec2::new(scroll_y * 1.5, 0.0));
-                    }
+                if wheel_delta_y.abs() > 0.1 {
+                    ui.scroll_with_delta(Vec2::new(wheel_delta_y * 8.0, 0.0));
                 }
 
                 let total_w = total as f32 * step_w;
@@ -2229,6 +2452,9 @@ impl SmartCullApp {
                     if resp.clicked() {
                         clicked_pos = Some(vis_pos);
                     }
+                    resp.context_menu(|ui| {
+                        render_thumb_context_menu(ui, entry_idx, entry, &mut context_action);
+                    });
 
                     let border_color = if is_selected {
                         Color32::from_rgb(56, 189, 248)
@@ -2360,6 +2586,9 @@ impl SmartCullApp {
         if let Some(pos) = clicked_pos {
             self.select_pos(pos, true);
         }
+        if let Some(action) = context_action {
+            self.apply_thumb_context_action(action);
+        }
     }
 
     fn render_loupe_or_compare(&mut self, ui: &mut egui::Ui) -> Vec2 {
@@ -2383,18 +2612,12 @@ impl SmartCullApp {
         }
 
         if self.view_mode == ViewMode::Compare {
-            let pinned_path = self.tab().pinned_compare_path.clone();
+            let pinned_path = self.pinned_compare_path.clone();
             let pinned_banner = pinned_path.as_ref().and_then(|p| {
                 p.file_name()
                     .map(|n| format!("PINNED A · {}", n.to_string_lossy()))
             });
-            let pinned_fp = pinned_path.as_ref().and_then(|p| {
-                self.tab()
-                    .all_entries
-                    .iter()
-                    .find(|e| &e.path == p)
-                    .and_then(|e| e.exif.focus_point)
-            });
+            let pinned_fp = self.pinned_compare_focus;
             let right_sel = self.tab().selected_entry();
             let right_title = right_sel.map(|e| format!("LIVE B · {}", e.file_name));
             let right_fp = right_sel.and_then(|e| e.exif.focus_point);
@@ -2609,6 +2832,7 @@ impl SmartCullApp {
         let mut clicked_pos = None;
         let mut double_clicked = false;
         let mut quick_flag: Option<(usize, CullFlag)> = None;
+        let mut context_action: Option<ThumbContextAction> = None;
         let mut missing_enqueue: Vec<(usize, PathBuf, String)> = Vec::new();
         let selected_pos = self.tab().selected_visible_pos;
 
@@ -2640,6 +2864,9 @@ impl SmartCullApp {
                                 clicked_pos = Some(vis_pos);
                                 double_clicked = true;
                             }
+                            resp.context_menu(|ui| {
+                                render_thumb_context_menu(ui, entry_idx, entry, &mut context_action);
+                            });
 
                             let border = if is_sel {
                                 Color32::from_rgb(56, 189, 248)
@@ -2741,6 +2968,63 @@ impl SmartCullApp {
                 self.view_mode = ViewMode::Loupe;
             }
         }
+        if let Some(action) = context_action {
+            self.apply_thumb_context_action(action);
+        }
+    }
+
+    fn apply_thumb_context_action(&mut self, action: ThumbContextAction) {
+        match action {
+            ThumbContextAction::SetFlag(idx, flag) => {
+                let tab = self.tab_mut();
+                if let Some(e) = tab.all_entries.get_mut(idx) {
+                    e.flag = flag;
+                    tab.session_dirty = true;
+                }
+                if tab.filter_mode != FilterMode::All {
+                    tab.rebuild_visible_list(None);
+                    self.trigger_current_decode();
+                }
+            }
+            ThumbContextAction::SetRating(idx, rating) => {
+                let tab = self.tab_mut();
+                if let Some(e) = tab.all_entries.get_mut(idx) {
+                    e.rating = rating.min(5);
+                    tab.session_dirty = true;
+                }
+                if matches!(tab.filter_mode, FilterMode::MinStars(_)) {
+                    tab.rebuild_visible_list(None);
+                    self.trigger_current_decode();
+                }
+            }
+            ThumbContextAction::PinCompare(path, name) => {
+                let focus = self
+                    .tab()
+                    .all_entries
+                    .iter()
+                    .find(|e| e.path == path)
+                    .and_then(|e| e.exif.focus_point);
+                self.pin_compare_image(path, focus);
+                self.set_toast(format!("Pinned {name} for Compare"), false);
+            }
+            ThumbContextAction::OpenContainingFolder(path) => {
+                open_containing_folder(&path);
+            }
+            ThumbContextAction::TrashSingle(idx, path) => {
+                if let Some(vis_pos) = self
+                    .tab()
+                    .visible_indices
+                    .iter()
+                    .position(|&i| i == idx)
+                {
+                    self.select_pos(vis_pos, false);
+                }
+                self.pending_trash_modal = Some(PendingTrashModal {
+                    kind: TrashBatchKind::CurrentOnly,
+                    targets: vec![path],
+                });
+            }
+        }
     }
 
     fn render_modals(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
@@ -2817,9 +3101,45 @@ impl SmartCullApp {
                 });
 
             if confirm {
-                self.execute_pending_trash(frame.wgpu_render_state());
+                self.start_pending_trash(ctx);
             } else if cancel {
                 self.pending_trash_modal = None;
+            }
+        }
+
+        if let Some(job) = &self.active_trash_job {
+            if let Ok(outcome) = job.rx.try_recv() {
+                let tab_id = job.tab_id;
+                self.active_trash_job = None;
+                self.finish_trash_job(tab_id, outcome, frame.wgpu_render_state());
+            } else {
+                let done = job.done.load(std::sync::atomic::Ordering::Relaxed);
+                let total = job.total.max(1);
+                let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+                egui::Window::new("🗑 Moving to Recycle Bin...")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                    .fixed_size(Vec2::new(380.0, 110.0))
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(20.0));
+                            ui.label(
+                                RichText::new(format!(
+                                    "Moving {done} / {total} file(s) to Recycle Bin..."
+                                ))
+                                .size(14.0)
+                                .strong(),
+                            );
+                        });
+                        ui.add_space(10.0);
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .animate(true)
+                                .show_percentage(),
+                        );
+                    });
+                ctx.request_repaint_after(Duration::from_millis(50));
             }
         }
 
@@ -2838,8 +3158,12 @@ impl SmartCullApp {
                                 ("← / → / Space", "Previous / Next image"),
                                 ("PageUp / PageDown / Home / End", "Jump 10 images or start/end"),
                                 ("P / X / U", "Flag (Pick) / Reject / Unmark"),
+                                ("Shift + P / Shift + X", "Unpick / Unreject"),
                                 ("1 .. 5 / 0", "Set 1–5 star rating / Clear rating"),
                                 ("Delete / Backspace", "Move current image to Recycle Bin"),
+                                ("Ctrl + Backspace", "Move all Rejected to Recycle Bin"),
+                                ("Ctrl + Shift + Backspace", "Move all Flagged to Recycle Bin"),
+                                ("Ctrl + Alt + Backspace", "Move all Unmarked to Recycle Bin"),
                                 ("E / G / C", "Loupe / Grid / 2-Up Compare mode"),
                                 ("Shift + C", "Pin current photo as Compare A"),
                                 ("Z / Double-click / F", "Toggle 1:1 (100%) zoom / Fit screen"),
@@ -2847,6 +3171,7 @@ impl SmartCullApp {
                                 ("K / J", "Toggle GPU Focus Peaking / Clip Warning"),
                                 ("I / B / A", "Toggle Inspector / Filmstrip / Auto-Advance"),
                                 ("F11 / Esc", "Toggle Fullscreen / Exit Fullscreen"),
+                                ("F5", "Refresh active folder"),
                                 ("Swipe Left / Right", "Next / Previous image (when Fit)"),
                                 ("Ctrl + O / Ctrl + T / Ctrl + W", "Open in tab / New tab / Close tab"),
                             ] {

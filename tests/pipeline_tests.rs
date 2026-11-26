@@ -19,17 +19,15 @@ fn test_images_dir() -> PathBuf {
 #[test]
 fn scan_test_images_finds_raw_and_standard() {
     let dir = test_images_dir();
-    if !dir.is_dir() {
-        return;
-    }
+    assert!(dir.is_dir(), "expected resources/test-images directory to exist");
     let fast_entries = scan_folder_fast(&dir, false);
-    assert!(fast_entries.len() >= 20, "expected >= 20 test images");
+    assert_eq!(fast_entries.len(), 9, "expected 9 curated test images");
     let entries = scan_folder(&dir, false);
     assert_eq!(entries.len(), fast_entries.len());
     let raw_count = entries.iter().filter(|e| e.is_raw).count();
     let std_count = entries.iter().filter(|e| !e.is_raw).count();
-    assert_eq!(raw_count, 6, "expected 6 Sony ARW files in test-images");
-    assert!(std_count >= 15, "expected >= 15 standard image files");
+    assert_eq!(raw_count, 2, "expected 2 RAW files (ARW + DNG) in test-images");
+    assert_eq!(std_count, 7, "expected 7 standard image files in test-images");
 }
 
 #[test]
@@ -58,16 +56,14 @@ fn raw_embedded_jpeg_seek_extraction_fast_thumb_and_largest() {
 }
 
 #[test]
-fn decode_60mp_raw_and_jpeg_and_png_successfully() {
+fn decode_raw_jpeg_pano_and_png_successfully() {
     let dir = test_images_dir();
-    if !dir.is_dir() {
-        return;
-    }
+    assert!(dir.is_dir(), "expected resources/test-images directory to exist");
 
     let tmp_cache = std::env::temp_dir().join(format!("smart_cull_tcache_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_cache);
 
-    let arw = dir.join("DSC03262.ARW");
+    let arw = dir.join("DSC00706.ARW");
     let thumb = decode_thumbnail(&arw, "test-arw-fp", 320, Some(&tmp_cache), None).expect("arw thumb");
     assert!(thumb.width <= 320 && thumb.height <= 320);
     assert_eq!(thumb.rgba.len(), (thumb.width * thumb.height * 4) as usize);
@@ -83,15 +79,32 @@ fn decode_60mp_raw_and_jpeg_and_png_successfully() {
     let stats = preview.stats.expect("stats computed");
     assert!(stats.sharpness_score > 0.0);
 
-    let jpg = dir.join("DSC01083.JPEG");
-    let jpg_frame = decode_main_image(&jpg, DecodeTier::Preview, 16384, 3200, None).expect("60mp jpeg");
-    assert_eq!(jpg_frame.source_width, 9504);
-    assert_eq!(jpg_frame.source_height, 6336);
+    for name in [
+        "DSC00224.JPEG",
+        "20261121_142930.jpeg",
+        "DSC09830-Enhanced-NR.jpg",
+        "PXL_20250924_070901136.PANO.jpg",
+        "2025.06.15.perf.png",
+        "Screenshot 2026-11-25 213639.png",
+    ] {
+        let path = dir.join(name);
+        let frame = decode_main_image(&path, DecodeTier::Preview, 16384, 3200, None)
+            .unwrap_or_else(|e| panic!("preview decode failed for {name}: {e}"));
+        assert!(frame.width > 0 && frame.height > 0);
+        assert!(frame.width <= 3200 && frame.height <= 3200);
+    }
 
     let png = dir.join("IMG_6961.PNG");
     let png_frame = decode_main_image(&png, DecodeTier::Preview, 16384, 3200, None).expect("png decode");
     assert_eq!(png_frame.width, 2388);
     assert_eq!(png_frame.height, 1668);
+
+    let dng = dir.join("DSC09932-Enhanced-NR.dng");
+    let dng_thumb = decode_thumbnail(&dng, "test-dng-fp", 320, Some(&tmp_cache), None).expect("dng thumb");
+    assert!(dng_thumb.width > 0 && dng_thumb.height > 0);
+    let dng_full = decode_main_image(&dng, DecodeTier::FullRes, 16384, 3200, None).expect("dng fullres");
+    assert_eq!(dng_full.source_width, 9504);
+    assert_eq!(dng_full.source_height, 6336);
 
     let _ = std::fs::remove_dir_all(&tmp_cache);
 }
@@ -308,22 +321,18 @@ fn decode_all_test_images_preview_and_one_full_raw() {
 #[test]
 fn extract_focus_point_from_test_images_and_bounds() {
     let dir = test_images_dir();
-    if !dir.is_dir() {
-        return;
-    }
+    assert!(dir.is_dir(), "expected resources/test-images directory to exist");
     let entries = scan_folder_fast(&dir, false);
-    let mut found_any = 0usize;
+    let mut found_arw = false;
     for entry in &entries {
         let summary = smart_cull::scanner::extract_exif_summary(&entry.path, entry.is_raw);
         if let Some(fp) = summary.focus_point {
-            found_any += 1;
             assert!((0.0..=1.0).contains(&fp.norm_x), "norm_x out of bounds for {}", entry.file_name);
             assert!((0.0..=1.0).contains(&fp.norm_y), "norm_y out of bounds for {}", entry.file_name);
-            println!(
-                "  FocusPoint {}: ({:.3}, {:.3}) make={:?}",
-                entry.file_name, fp.norm_x, fp.norm_y, summary.camera_make
-            );
+            if entry.file_name == "DSC00706.ARW" {
+                found_arw = true;
+            }
         }
     }
-    println!("Extracted focus points from {found_any}/{} test images", entries.len());
+    assert!(found_arw, "expected FocusPoint from Sony DSC00706.ARW");
 }

@@ -53,22 +53,37 @@ pub fn collect_trash_targets(
 ///
 /// Never permanently deletes files.
 pub fn move_paths_to_trash(paths: &[PathBuf], reason: &str) -> TrashOutcome {
+    move_paths_to_trash_with_progress(paths, reason, |_, _| {})
+}
+
+/// Moves `paths` to the OS Recycle Bin / Trash in bounded chunks while reporting `(done, total)` progress.
+pub fn move_paths_to_trash_with_progress<F: FnMut(usize, usize)>(
+    paths: &[PathBuf],
+    reason: &str,
+    mut on_progress: F,
+) -> TrashOutcome {
     let existing: Vec<PathBuf> = paths.iter().filter(|p| p.exists()).cloned().collect();
+    let total = existing.len();
     let mut moved_paths = Vec::new();
     let mut failed = Vec::new();
+    let mut done = 0usize;
 
-    if !existing.is_empty() {
-        match trash::delete_all(&existing) {
+    for chunk in existing.chunks(16) {
+        match trash::delete_all(chunk) {
             Ok(()) => {
-                moved_paths.extend(existing);
+                moved_paths.extend(chunk.iter().cloned());
+                done += chunk.len();
+                on_progress(done, total);
             }
             Err(batch_err) => {
                 // Retry individually so one locked file does not block healthy files.
-                for path in existing {
-                    match trash::delete(&path) {
-                        Ok(()) => moved_paths.push(path),
-                        Err(e) => failed.push((path, format!("{e} (batch: {batch_err})"))),
+                for path in chunk {
+                    match trash::delete(path) {
+                        Ok(()) => moved_paths.push(path.clone()),
+                        Err(e) => failed.push((path.clone(), format!("{e} (batch: {batch_err})"))),
                     }
+                    done += 1;
+                    on_progress(done, total);
                 }
             }
         }

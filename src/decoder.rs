@@ -46,6 +46,7 @@ pub fn decode_thumbnail(
         path,
         max_edge,
         false,
+        false,
         true,
         EmbeddedJpegTarget::FastThumb,
         cancel_flag,
@@ -93,11 +94,13 @@ pub fn decode_main_image(
         DecodeTier::FullRes | DecodeTier::FullRaw => max_gpu_dim,
     };
     let full_raw = tier == DecodeTier::FullRaw;
+    let require_full_res_raw = tier == DecodeTier::FullRes;
 
     let (rgba, src_w, src_h, source_kind) = decode_to_rgba_bounded(
         path,
         target_cap,
         full_raw,
+        require_full_res_raw,
         false,
         EmbeddedJpegTarget::Largest,
         cancel_flag,
@@ -132,6 +135,7 @@ fn decode_to_rgba_bounded(
     path: &Path,
     max_edge: u32,
     full_raw: bool,
+    require_full_res_raw: bool,
     fast_resize: bool,
     raw_target: EmbeddedJpegTarget,
     cancel_flag: Option<&Arc<AtomicBool>>,
@@ -148,12 +152,20 @@ fn decode_to_rgba_bounded(
         if !full_raw {
             if let Some(preview) = extract_embedded_jpeg(path, raw_target) {
                 let (rgba, orig_w, orig_h) = decode_jpeg_bytes_rgba(&preview.jpeg_bytes, cancel_flag)?;
-                let orient = preview.orientation;
-                let note = preview.source_note;
-                drop(preview);
-                let oriented = apply_orientation_rgba(rgba, orient);
-                let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
-                (oriented, ow, oh, note.to_string())
+                if require_full_res_raw && orig_w.max(orig_h) < 2048 {
+                    let (dyn_img, orient, note) = decode_via_rawler(path, true)?;
+                    let (full_w, full_h) = dyn_img.dimensions();
+                    let oriented = apply_orientation_rgba(dyn_img.into_rgba8(), orient);
+                    let (ow, oh) = rotated_dims(full_w, full_h, orient);
+                    (oriented, ow, oh, note.to_string())
+                } else {
+                    let orient = preview.orientation;
+                    let note = preview.source_note;
+                    drop(preview);
+                    let oriented = apply_orientation_rgba(rgba, orient);
+                    let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
+                    (oriented, ow, oh, note.to_string())
+                }
             } else {
                 let (dyn_img, orient, note) = decode_via_rawler(path, false)?;
                 let (orig_w, orig_h) = dyn_img.dimensions();

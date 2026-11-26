@@ -23,11 +23,15 @@ rustc-ice-*.txt
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# Test images and local resources (keep app icons tracked for builds)
+# Test images and local resources (keep app icons & curated test-images tracked)
 resources/*
 !resources/icons/
+!resources/test-images/
 
 # OS & editor junk
 .DS_Store
 Thumbs.db
 *.log
+
+
+*.dng
