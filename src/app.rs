@@ -7,12 +7,12 @@ use crate::gpu_canvas::{
     MAX_MAIN_VRAM_BYTES,
 };
 use crate::model::{
-    CullFlag, DecodeTier, DecodedFrame, FilterMode, ImageEntry, ImageStats, MemoryBudgetStats,
-    SortMode, TrashBatchKind, TrashLogEntry, ViewMode,
+    CullFlag, DecodeTier, DecodedFrame, FilterMode, FocusPoint, ImageEntry, ImageStats,
+    MemoryBudgetStats, SortMode, TrashBatchKind, TrashLogEntry, ViewMode,
 };
 use crate::persistence::{
     apply_session_to_entries, export_xmp_sidecars, load_folder_session, save_folder_session,
-    AppPaths,
+    save_user_profile, AppPaths, UserProfile,
 };
 use crate::pipeline::{ImagePipeline, PipelineEvent, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES};
 use crate::scanner::{scan_folder_fast, sort_entries};
@@ -179,18 +179,40 @@ pub struct SmartCullApp {
     scan_tx: crossbeam_channel::Sender<ScanResultMsg>,
     scan_rx: Receiver<ScanResultMsg>,
 
-    // Global UI preferences
+    // Global UI preferences & user profile
+    profile: UserProfile,
+    profile_dirty: bool,
+    last_profile_save: Instant,
     view_mode: ViewMode,
     auto_advance: bool,
+    show_tab_bar: bool,
+    show_top_toolbar: bool,
+    show_filmstrip: bool,
+    show_action_dock: bool,
     show_inspector: bool,
+    show_focus_point: bool,
+    inspector_width: f32,
+    filmstrip_height: f32,
+    is_fullscreen: bool,
     show_help_modal: bool,
 
-    // Viewport zoom / pan / GPU shader controls
+    // Viewport zoom / pan / swipe / GPU shader controls
     zoom: f32,
     pan_norm: Vec2,
     fit_mode: bool,
+    swipe_accum_x: f32,
+    swipe_triggered: bool,
+    last_wheel_swipe_at: Instant,
     full_raw_demosaic: bool,
     inspection: InspectionSettings,
+
+    // Telemetry for image & thumbnail load times
+    thumbs_loaded_for_tab: HashSet<PathBuf>,
+    last_thumb_load_ms: f32,
+    avg_thumb_load_ms: f32,
+    main_is_loading: bool,
+    main_load_started_at: Instant,
+    last_main_load_ms: f32,
 
     // Bounded UI thumbnail texture cache & active frames
     thumb_textures: LruCache<PathBuf, egui::TextureHandle>,
@@ -212,6 +234,7 @@ impl SmartCullApp {
         skip_splash: bool,
         ipc_rx: Option<Receiver<IpcCommand>>,
         instance_guard: Option<SingleInstanceGuard>,
+        profile: UserProfile,
     ) -> Self {
         apply_darkroom_theme(&cc.egui_ctx);
 
@@ -238,6 +261,24 @@ impl SmartCullApp {
         let splash_logo = load_rgba_texture(&cc.egui_ctx, "smart_cull_logo", APP_ICON_512);
         let (scan_tx, scan_rx) = unbounded();
 
+        let view_mode = profile.view_mode;
+        let auto_advance = profile.auto_advance;
+        let show_tab_bar = profile.show_tab_bar;
+        let show_top_toolbar = profile.show_top_toolbar;
+        let show_filmstrip = profile.show_filmstrip;
+        let show_action_dock = profile.show_action_dock;
+        let show_inspector = profile.show_inspector;
+        let show_focus_point = profile.show_focus_point;
+        let inspector_width = profile.inspector_width.clamp(230.0, 600.0);
+        let filmstrip_height = profile.filmstrip_height.clamp(84.0, 260.0);
+        let saved_folders: Vec<PathBuf> = profile
+            .last_opened_folders
+            .iter()
+            .filter(|p| p.is_dir())
+            .cloned()
+            .collect();
+        let saved_active_idx = profile.active_folder_index;
+
         let mut app = Self {
             app_paths,
             pipeline,
@@ -255,18 +296,38 @@ impl SmartCullApp {
             thumb_epoch: 1,
             scan_tx,
             scan_rx,
-            view_mode: ViewMode::Loupe,
-            auto_advance: true,
-            show_inspector: true,
+            profile,
+            profile_dirty: false,
+            last_profile_save: Instant::now(),
+            view_mode,
+            auto_advance,
+            show_tab_bar,
+            show_top_toolbar,
+            show_filmstrip,
+            show_action_dock,
+            show_inspector,
+            show_focus_point,
+            inspector_width,
+            filmstrip_height,
+            is_fullscreen: false,
             show_help_modal: false,
             zoom: 1.0,
             pan_norm: Vec2::ZERO,
             fit_mode: true,
+            swipe_accum_x: 0.0,
+            swipe_triggered: false,
+            last_wheel_swipe_at: Instant::now(),
             full_raw_demosaic: false,
             inspection: InspectionSettings {
                 checkerboard_alpha: true,
                 ..Default::default()
             },
+            thumbs_loaded_for_tab: HashSet::new(),
+            last_thumb_load_ms: 0.0,
+            avg_thumb_load_ms: 0.0,
+            main_is_loading: false,
+            main_load_started_at: Instant::now(),
+            last_main_load_ms: 0.0,
             thumb_textures: LruCache::new(NonZeroUsize::new(UI_THUMB_TEX_CAP).expect("non-zero")),
             pending_thumb_frames: HashMap::new(),
             current_frame: None,
@@ -277,8 +338,12 @@ impl SmartCullApp {
             toast: None,
         };
 
+        let mut activate_idx = 0usize;
         let folders_to_open = if !initial_folders.is_empty() {
             initial_folders
+        } else if !saved_folders.is_empty() {
+            activate_idx = saved_active_idx.min(saved_folders.len() - 1);
+            saved_folders
         } else if let Some(def) = default_test_images_folder() {
             vec![def]
         } else {
@@ -292,7 +357,7 @@ impl SmartCullApp {
             for folder in folders_to_open {
                 app.open_folder_tab(folder, false, cc.egui_ctx.clone());
             }
-            app.activate_tab(0);
+            app.activate_tab(activate_idx.min(app.tabs.len().saturating_sub(1)));
         }
 
         app
@@ -420,9 +485,12 @@ impl SmartCullApp {
         self.flush_tab_session(self.active_tab_idx);
         self.active_tab_idx = idx;
         self.pending_thumb_frames.clear();
+        self.thumbs_loaded_for_tab.clear();
         self.current_frame = None;
         self.compare_frame = None;
         self.active_decode_error = None;
+        self.main_is_loading = false;
+        self.profile_dirty = true;
         self.reset_viewport_zoom();
         self.scroll_filmstrip_to_selected = true;
         self.thumb_epoch = self.pipeline.reset_active_queues();
@@ -531,6 +599,8 @@ impl SmartCullApp {
                     self.tabs[tab_pos].rebuild_visible_list(restore_name.as_deref());
 
                     if tab_pos == self.active_tab_idx {
+                        self.thumbs_loaded_for_tab.clear();
+                        self.profile_dirty = true;
                         self.thumb_epoch = self.pipeline.reset_active_queues();
                         let thumb_items: Vec<(usize, PathBuf, String)> = self.tabs[tab_pos]
                             .visible_indices
@@ -567,6 +637,13 @@ impl SmartCullApp {
         for event in self.pipeline.poll_events() {
             match event {
                 PipelineEvent::ThumbnailReady(frame) => {
+                    self.thumbs_loaded_for_tab.insert(frame.path.clone());
+                    self.last_thumb_load_ms = frame.decode_ms;
+                    self.avg_thumb_load_ms = if self.avg_thumb_load_ms <= 0.01 {
+                        frame.decode_ms
+                    } else {
+                        self.avg_thumb_load_ms * 0.85 + frame.decode_ms * 0.15
+                    };
                     self.pending_thumb_frames.insert(frame.path.clone(), frame);
                 }
                 PipelineEvent::MainFrameReady { generation: _, frame } => {
@@ -589,6 +666,10 @@ impl SmartCullApp {
                                 cur.path != frame.path || frame.tier >= cur.tier
                             });
                             if should_replace {
+                                self.last_main_load_ms = frame.decode_ms;
+                                if frame.tier >= self.desired_main_tier() {
+                                    self.main_is_loading = false;
+                                }
                                 self.current_frame = Some(frame.clone());
                                 self.active_decode_error = None;
                             }
@@ -607,6 +688,7 @@ impl SmartCullApp {
                     error,
                 } => {
                     if self.tab().selected_entry().is_some_and(|e| e.path == path) {
+                        self.main_is_loading = false;
                         self.active_decode_error = Some((path, error));
                     }
                 }
@@ -689,23 +771,84 @@ impl SmartCullApp {
         }
     }
 
+    fn set_fullscreen(&mut self, ctx: &egui::Context, fullscreen: bool) {
+        self.is_fullscreen = fullscreen;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+    }
+
+    fn sync_user_profile(&mut self, ctx: &egui::Context, force_save: bool) {
+        let mut next = self.profile.clone();
+        if !self.is_fullscreen {
+            ctx.input(|i| {
+                let vp = i.viewport();
+                if let Some(maximized) = vp.maximized {
+                    next.maximized = maximized;
+                }
+                if !next.maximized {
+                    if let Some(inner) = vp.inner_rect {
+                        if inner.width() >= 300.0 && inner.height() >= 200.0 {
+                            next.window_size = [inner.width(), inner.height()];
+                        }
+                    }
+                    if let Some(outer) = vp.outer_rect {
+                        next.window_pos = Some([outer.min.x, outer.min.y]);
+                    }
+                }
+            });
+        }
+        next.show_tab_bar = self.show_tab_bar;
+        next.show_top_toolbar = self.show_top_toolbar;
+        next.show_filmstrip = self.show_filmstrip;
+        next.show_action_dock = self.show_action_dock;
+        next.show_inspector = self.show_inspector;
+        next.show_focus_point = self.show_focus_point;
+        next.inspector_width = self.inspector_width;
+        next.filmstrip_height = self.filmstrip_height;
+        next.auto_advance = self.auto_advance;
+        next.view_mode = self.view_mode;
+        next.last_opened_folders = self
+            .tabs
+            .iter()
+            .filter_map(|t| t.folder.clone())
+            .collect();
+        next.active_folder_index = self.active_tab_idx;
+
+        if next != self.profile {
+            self.profile = next;
+            self.profile_dirty = true;
+        }
+        if force_save || (self.profile_dirty && self.last_profile_save.elapsed() > Duration::from_secs(2)) {
+            let _ = save_user_profile(&self.profile);
+            self.profile_dirty = false;
+            self.last_profile_save = Instant::now();
+        }
+    }
+
     fn trigger_current_decode(&mut self) {
         let Some(entry) = self.tab().selected_entry().cloned() else {
             self.current_frame = None;
+            self.main_is_loading = false;
             return;
         };
 
         let tier = self.desired_main_tier();
         self.active_decode_error = None;
+        self.main_load_started_at = Instant::now();
 
         if let Some(cached) = self.pipeline.get_cached_main(&entry.path, tier) {
+            self.last_main_load_ms = cached.decode_ms;
+            self.main_is_loading = false;
             self.current_frame = Some(cached);
         } else if let Some(preview) = self.pipeline.get_cached_main(&entry.path, DecodeTier::Preview)
         {
+            self.last_main_load_ms = preview.decode_ms;
+            self.main_is_loading = true;
             self.current_frame = Some(preview);
         } else if let Some(thumb) = self.pipeline.get_cached_thumbnail(&entry.path) {
+            self.main_is_loading = true;
             self.current_frame = Some(thumb);
         } else {
+            self.main_is_loading = true;
             self.current_frame = None;
         }
 
@@ -955,9 +1098,14 @@ impl SmartCullApp {
         {
             self.show_help_modal = !self.show_help_modal;
         }
+        if input.key_pressed(egui::Key::F11) {
+            self.set_fullscreen(ctx, !self.is_fullscreen);
+        }
         if input.key_pressed(egui::Key::Escape) {
             self.show_help_modal = false;
-            if !self.fit_mode {
+            if self.is_fullscreen {
+                self.set_fullscreen(ctx, false);
+            } else if !self.fit_mode {
                 self.reset_viewport_zoom();
             }
         }
@@ -1045,6 +1193,8 @@ impl SmartCullApp {
             self.inspection.show_clipping = !self.inspection.show_clipping;
         } else if input.key_pressed(egui::Key::I) {
             self.show_inspector = !self.show_inspector;
+        } else if input.key_pressed(egui::Key::B) {
+            self.show_filmstrip = !self.show_filmstrip;
         } else if input.key_pressed(egui::Key::A) {
             self.auto_advance = !self.auto_advance;
         }
@@ -1315,17 +1465,17 @@ impl SmartCullApp {
                 );
 
                 egui::ComboBox::from_id_salt("star_filter_combo")
-                    .width(78.0)
+                    .width(88.0)
                     .selected_text(match tab.filter_mode {
-                        FilterMode::MinStars(n) => format!("{n}+ ★"),
-                        _ => "★ Filter".to_string(),
+                        FilterMode::MinStars(n) => format!("{n}+ Stars"),
+                        _ => "Stars".to_string(),
                     })
                     .show_ui(ui, |ui| {
                         for s in 1..=5 {
                             ui.selectable_value(
                                 &mut tab.filter_mode,
                                 FilterMode::MinStars(s),
-                                format!("{s}+ ★"),
+                                format!("{s}+ Stars"),
                             );
                         }
                     });
@@ -1355,28 +1505,40 @@ impl SmartCullApp {
 
                 ui.add(
                     egui::TextEdit::singleline(&mut tab.search_query)
-                        .hint_text("Search filename...")
-                        .desired_width(115.0),
+                        .hint_text("Search...")
+                        .desired_width(105.0),
                 );
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("?").on_hover_text("Keyboard shortcuts (F1)").clicked() {
-                    self.show_help_modal = !self.show_help_modal;
-                }
-                ui.toggle_value(&mut self.show_inspector, "Inspector [I]");
-                ui.toggle_value(&mut self.inspection.show_clipping, "Clip [J]")
-                    .on_hover_text("Highlight & Shadow clipping overlay");
-                ui.toggle_value(&mut self.inspection.focus_peaking, "Peak [K]")
-                    .on_hover_text("GPU Sobel Focus Peaking overlay");
-                if ui
-                    .toggle_value(&mut self.full_raw_demosaic, "Full RAW [R]")
-                    .on_hover_text("Decode full 16-bit RAW sensor data instead of embedded JPEG")
-                    .changed()
-                {
-                    raw_toggled = true;
-                }
-            });
+            ui.separator();
+
+            if ui
+                .toggle_value(&mut self.full_raw_demosaic, "RAW")
+                .on_hover_text("Full 16-bit RAW sensor demosaicing [R]")
+                .changed()
+            {
+                raw_toggled = true;
+            }
+            ui.toggle_value(&mut self.inspection.focus_peaking, "Peak")
+                .on_hover_text("GPU Sobel Focus Peaking overlay [K]");
+            ui.toggle_value(&mut self.show_focus_point, "Focus")
+                .on_hover_text("Show camera AF focus point box overlay");
+            ui.toggle_value(&mut self.inspection.show_clipping, "Clip")
+                .on_hover_text("Highlight & Shadow clipping overlay [J]");
+            ui.toggle_value(&mut self.show_filmstrip, "Strip")
+                .on_hover_text("Toggle bottom filmstrip [B]");
+            ui.toggle_value(&mut self.show_inspector, "Info")
+                .on_hover_text("Toggle right inspector panel [I]");
+            if ui
+                .selectable_label(self.is_fullscreen, "⛶")
+                .on_hover_text("Toggle Fullscreen [F11]")
+                .clicked()
+            {
+                self.set_fullscreen(ctx, !self.is_fullscreen);
+            }
+            if ui.button("?").on_hover_text("Keyboard shortcuts (F1)").clicked() {
+                self.show_help_modal = !self.show_help_modal;
+            }
         });
 
         if open_folder_clicked {
@@ -1624,6 +1786,43 @@ impl SmartCullApp {
             }
 
             ui.separator();
+            ui.label(RichText::new("Memory / GPU & Load Stats").strong().size(12.0));
+
+            let total_vis = self.tab().visible_indices.len();
+            let thumbs_done = self.thumbs_loaded_for_tab.len().min(total_vis);
+            let thumb_frac = if total_vis > 0 {
+                thumbs_done as f32 / total_vis as f32
+            } else {
+                0.0
+            };
+            ui.add(
+                egui::ProgressBar::new(thumb_frac)
+                    .desired_height(14.0)
+                    .text(format!(
+                        "Thumbs {thumbs_done}/{total_vis} · {:.1} ms (avg {:.1} ms)",
+                        self.last_thumb_load_ms, self.avg_thumb_load_ms
+                    )),
+            );
+
+            let (main_frac, main_txt) = if self.main_is_loading {
+                let elapsed = self.main_load_started_at.elapsed().as_secs_f32() * 1000.0;
+                let pulse = (0.25 + (elapsed / 600.0).fract() * 0.65).clamp(0.15, 0.95);
+                (pulse, format!("Decoding image... {:.0} ms", elapsed))
+            } else if let Some(frame) = &self.current_frame {
+                (
+                    1.0,
+                    format!("Image: {:.1} ms ({})", self.last_main_load_ms, frame.tier.label()),
+                )
+            } else {
+                (0.0, "Image: idle".to_string())
+            };
+            ui.add(
+                egui::ProgressBar::new(main_frac)
+                    .desired_height(14.0)
+                    .animate(self.main_is_loading)
+                    .text(main_txt),
+            );
+
             ui.label(
                 RichText::new(format!(
                     "RAM: {:.0}/{:.0} MB main · {:.0}/{:.0} MB thumb | VRAM: {:.0}/{:.0} MB · {}/{} UI tex",
@@ -1686,221 +1885,292 @@ impl SmartCullApp {
         let selected_pos = self.tab().selected_visible_pos;
         let visible_len = self.tab().visible_indices.len();
 
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+        egui::ScrollArea::horizontal()
+            .id_salt("action_dock_scroll")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
 
-            if ui
-                .add_enabled(
-                    selected_pos > 0,
-                    egui::Button::new(RichText::new("◀ Prev").size(14.0).strong())
-                        .min_size(Vec2::new(78.0, 44.0)),
-                )
-                .clicked()
-            {
-                self.step_selection(-1);
-            }
+                    if ui
+                        .add_enabled(
+                            selected_pos > 0,
+                            egui::Button::new(RichText::new("◀").size(18.0).strong())
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(Vec2::new(52.0, 48.0)),
+                        )
+                        .on_hover_text("Previous image [←]")
+                        .clicked()
+                    {
+                        self.step_selection(-1);
+                    }
 
-            let pick_selected = current_flag == CullFlag::Picked;
-            let pick_btn = egui::Button::new(
-                RichText::new("✓ FLAG / PICK  [P]")
-                    .size(15.0)
-                    .strong()
-                    .color(if pick_selected {
-                        Color32::from_rgb(6, 24, 16)
+                    let pick_selected = current_flag == CullFlag::Picked;
+                    let pick_btn = egui::Button::new(
+                        RichText::new("✓")
+                            .size(20.0)
+                            .strong()
+                            .color(if pick_selected {
+                                Color32::from_rgb(6, 24, 16)
+                            } else {
+                                Color32::from_rgb(167, 243, 208)
+                            }),
+                    )
+                    .fill(if pick_selected {
+                        Color32::from_rgb(16, 185, 129)
                     } else {
-                        Color32::from_rgb(167, 243, 208)
-                    }),
-            )
-            .fill(if pick_selected {
-                Color32::from_rgb(16, 185, 129)
-            } else {
-                Color32::from_rgb(18, 52, 39)
-            })
-            .stroke(Stroke::new(
-                if pick_selected { 2.0 } else { 1.0 },
-                Color32::from_rgb(16, 185, 129),
-            ))
-            .corner_radius(CornerRadius::same(8))
-            .min_size(Vec2::new(160.0, 44.0));
-            if ui.add_enabled(has_selection, pick_btn).clicked() {
-                self.set_current_flag(CullFlag::Picked);
-            }
+                        Color32::from_rgb(18, 52, 39)
+                    })
+                    .stroke(Stroke::new(
+                        if pick_selected { 2.0 } else { 1.0 },
+                        Color32::from_rgb(16, 185, 129),
+                    ))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(62.0, 48.0));
+                    if ui
+                        .add_enabled(has_selection, pick_btn)
+                        .on_hover_text("Flag / Pick [P]")
+                        .clicked()
+                    {
+                        self.set_current_flag(CullFlag::Picked);
+                    }
 
-            let unmark_selected = current_flag == CullFlag::Unmarked;
-            let unmark_btn = egui::Button::new(
-                RichText::new("○ UNMARK  [U]")
-                    .size(14.0)
-                    .strong()
-                    .color(Color32::from_rgb(226, 232, 240)),
-            )
-            .fill(if unmark_selected {
-                Color32::from_rgb(71, 85, 105)
-            } else {
-                Color32::from_rgb(30, 41, 59)
-            })
-            .stroke(Stroke::new(1.0, Color32::from_rgb(100, 116, 139)))
-            .corner_radius(CornerRadius::same(8))
-            .min_size(Vec2::new(130.0, 44.0));
-            if ui.add_enabled(has_selection, unmark_btn).clicked() {
-                self.set_current_flag(CullFlag::Unmarked);
-            }
-
-            let rej_selected = current_flag == CullFlag::Rejected;
-            let rej_btn = egui::Button::new(
-                RichText::new("✕ REJECT  [X]")
-                    .size(15.0)
-                    .strong()
-                    .color(if rej_selected {
-                        Color32::WHITE
+                    let unmark_selected = current_flag == CullFlag::Unmarked;
+                    let unmark_btn = egui::Button::new(
+                        RichText::new("○")
+                            .size(19.0)
+                            .strong()
+                            .color(Color32::from_rgb(226, 232, 240)),
+                    )
+                    .fill(if unmark_selected {
+                        Color32::from_rgb(71, 85, 105)
                     } else {
-                        Color32::from_rgb(254, 202, 202)
-                    }),
-            )
-            .fill(if rej_selected {
-                Color32::from_rgb(220, 38, 38)
-            } else {
-                Color32::from_rgb(68, 22, 26)
-            })
-            .stroke(Stroke::new(
-                if rej_selected { 2.0 } else { 1.0 },
-                Color32::from_rgb(239, 68, 68),
-            ))
-            .corner_radius(CornerRadius::same(8))
-            .min_size(Vec2::new(150.0, 44.0));
-            if ui.add_enabled(has_selection, rej_btn).clicked() {
-                self.set_current_flag(CullFlag::Rejected);
-            }
+                        Color32::from_rgb(30, 41, 59)
+                    })
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(100, 116, 139)))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(52.0, 48.0));
+                    if ui
+                        .add_enabled(has_selection, unmark_btn)
+                        .on_hover_text("Unmark [U]")
+                        .clicked()
+                    {
+                        self.set_current_flag(CullFlag::Unmarked);
+                    }
 
-            ui.separator();
+                    let rej_selected = current_flag == CullFlag::Rejected;
+                    let rej_btn = egui::Button::new(
+                        RichText::new("✕")
+                            .size(20.0)
+                            .strong()
+                            .color(if rej_selected {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_rgb(254, 202, 202)
+                            }),
+                    )
+                    .fill(if rej_selected {
+                        Color32::from_rgb(220, 38, 38)
+                    } else {
+                        Color32::from_rgb(68, 22, 26)
+                    })
+                    .stroke(Stroke::new(
+                        if rej_selected { 2.0 } else { 1.0 },
+                        Color32::from_rgb(239, 68, 68),
+                    ))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(62.0, 48.0));
+                    if ui
+                        .add_enabled(has_selection, rej_btn)
+                        .on_hover_text("Reject [X]")
+                        .clicked()
+                    {
+                        self.set_current_flag(CullFlag::Rejected);
+                    }
 
-            egui::Frame::new()
-                .fill(Color32::from_rgb(20, 26, 38))
-                .stroke(Stroke::new(1.0, Color32::from_rgb(45, 58, 82)))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(egui::Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        for star in 1..=5u8 {
-                            let lit = star <= current_rating;
-                            let btn = egui::Button::new(
-                                RichText::new("★")
-                                    .size(22.0)
-                                    .color(if lit {
+                    ui.separator();
+
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(20, 26, 38))
+                        .stroke(Stroke::new(1.0, Color32::from_rgb(45, 58, 82)))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(8, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for star in 1..=5u8 {
+                                    let lit = star <= current_rating;
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(38.0, 44.0),
+                                        if has_selection {
+                                            Sense::click()
+                                        } else {
+                                            Sense::hover()
+                                        },
+                                    );
+                                    let hovered = has_selection && resp.hovered();
+                                    let fill = if lit {
+                                        Some(Color32::from_rgb(251, 191, 36))
+                                    } else if hovered {
+                                        Some(Color32::from_rgba_unmultiplied(251, 191, 36, 90))
+                                    } else {
+                                        None
+                                    };
+                                    let stroke_col = if lit || hovered {
                                         Color32::from_rgb(251, 191, 36)
                                     } else {
-                                        Color32::from_rgb(71, 85, 105)
-                                    }),
-                            )
-                            .frame(false)
-                            .min_size(Vec2::new(34.0, 36.0));
-                            if ui
-                                .add_enabled(has_selection, btn)
-                                .on_hover_text(format!("Set {star} star(s) [key {star}]"))
-                                .clicked()
-                            {
-                                let next_rating = if current_rating == star { 0 } else { star };
-                                self.set_current_rating(next_rating);
-                            }
-                        }
-                        if ui
-                            .add_enabled(
-                                has_selection && current_rating > 0,
-                                egui::Button::new(RichText::new("0★").size(12.0)),
-                            )
-                            .on_hover_text("Clear star rating [0]")
-                            .clicked()
-                        {
-                            self.set_current_rating(0);
-                        }
-                    });
-                });
+                                        Color32::from_rgb(100, 116, 139)
+                                    };
+                                    paint_star(
+                                        ui.painter(),
+                                        rect.center(),
+                                        12.5,
+                                        fill,
+                                        Stroke::new(1.5, stroke_col),
+                                    );
+                                    if resp
+                                        .on_hover_text(format!("Set {star} star(s) [key {star}]"))
+                                        .clicked()
+                                        && has_selection
+                                    {
+                                        let next_rating =
+                                            if current_rating == star { 0 } else { star };
+                                        self.set_current_rating(next_rating);
+                                    }
+                                }
+                                if ui
+                                    .add_enabled(
+                                        has_selection && current_rating > 0,
+                                        egui::Button::new(RichText::new("0").size(14.0).strong())
+                                            .corner_radius(CornerRadius::same(8))
+                                            .min_size(Vec2::new(36.0, 40.0)),
+                                    )
+                                    .on_hover_text("Clear star rating [0]")
+                                    .clicked()
+                                {
+                                    self.set_current_rating(0);
+                                }
+                            });
+                        });
 
-            ui.separator();
+                    ui.separator();
 
-            let trash_cur_btn = egui::Button::new(
-                RichText::new("🗑 Trash Current [Del]")
-                    .size(13.5)
-                    .strong()
-                    .color(Color32::from_rgb(254, 215, 170)),
-            )
-            .fill(Color32::from_rgb(74, 37, 20))
-            .stroke(Stroke::new(1.0, Color32::from_rgb(234, 88, 12)))
-            .corner_radius(CornerRadius::same(8))
-            .min_size(Vec2::new(158.0, 44.0));
-            if ui
-                .add_enabled(has_selection, trash_cur_btn)
-                .on_hover_text("Move current photo to OS Recycle Bin (never permanently deleted)")
-                .clicked()
-            {
-                self.request_trash_modal(TrashBatchKind::CurrentOnly);
-            }
-
-            let trash_rej_btn = egui::Button::new(
-                RichText::new(format!("🗑 Trash Rejected ({rejected_count})"))
-                    .size(13.5)
-                    .strong()
-                    .color(Color32::WHITE),
-            )
-            .fill(Color32::from_rgb(153, 27, 27))
-            .stroke(Stroke::new(1.0, Color32::from_rgb(248, 113, 113)))
-            .corner_radius(CornerRadius::same(8))
-            .min_size(Vec2::new(165.0, 44.0));
-            if ui
-                .add_enabled(rejected_count > 0, trash_rej_btn)
-                .on_hover_text("Move all Rejected photos to Windows Recycle Bin")
-                .clicked()
-            {
-                self.request_trash_modal(TrashBatchKind::Rejected);
-            }
-
-            let trash_flagged_btn = egui::Button::new(
-                RichText::new(format!("🗑 Trash Flagged ({picked_count})"))
-                    .size(13.5)
-                    .strong()
-                    .color(Color32::from_rgb(254, 243, 199)),
-            )
-            .fill(Color32::from_rgb(92, 54, 16))
-            .stroke(Stroke::new(1.0, Color32::from_rgb(245, 158, 11)))
-            .corner_radius(CornerRadius::same(8))
-            .min_size(Vec2::new(155.0, 44.0));
-            if ui
-                .add_enabled(picked_count > 0, trash_flagged_btn)
-                .on_hover_text("Move all Flagged photos to Windows Recycle Bin (asks confirmation)")
-                .clicked()
-            {
-                self.request_trash_modal(TrashBatchKind::PickedFlagged);
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        selected_pos + 1 < visible_len,
-                        egui::Button::new(RichText::new("Next ▶").size(14.0).strong())
-                            .min_size(Vec2::new(78.0, 44.0)),
+                    let trash_cur_btn = egui::Button::new(
+                        RichText::new("🗑")
+                            .size(18.0)
+                            .strong()
+                            .color(Color32::from_rgb(254, 215, 170)),
                     )
-                    .clicked()
-                {
-                    self.step_selection(1);
-                }
+                    .fill(Color32::from_rgb(74, 37, 20))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(234, 88, 12)))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(52.0, 48.0));
+                    if ui
+                        .add_enabled(has_selection, trash_cur_btn)
+                        .on_hover_text(
+                            "Move current photo to OS Recycle Bin [Del] (never permanently deleted)",
+                        )
+                        .clicked()
+                    {
+                        self.request_trash_modal(TrashBatchKind::CurrentOnly);
+                    }
 
-                ui.toggle_value(&mut self.auto_advance, "Auto-Next [A]")
-                    .on_hover_text("Automatically advance after flagging or rating");
+                    let trash_rej_btn = egui::Button::new(
+                        RichText::new(format!("🗑✕ {rejected_count}"))
+                            .size(14.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(Color32::from_rgb(153, 27, 27))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(248, 113, 113)))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(72.0, 48.0));
+                    if ui
+                        .add_enabled(rejected_count > 0, trash_rej_btn)
+                        .on_hover_text("Move all Rejected photos to Windows Recycle Bin")
+                        .clicked()
+                    {
+                        self.request_trash_modal(TrashBatchKind::Rejected);
+                    }
 
-                if ui.button("1:1 [Z]").clicked() {
-                    self.toggle_100_percent_zoom(viewport_size);
-                }
-                if ui.button("Fit [F]").clicked() {
-                    self.reset_viewport_zoom();
-                    self.trigger_current_decode();
-                }
-                ui.label(
-                    RichText::new(format!("{:.0}%", self.zoom * 100.0))
-                        .monospace()
-                        .color(Color32::from_rgb(148, 163, 184)),
-                );
+                    let trash_flagged_btn = egui::Button::new(
+                        RichText::new(format!("🗑✓ {picked_count}"))
+                            .size(14.0)
+                            .strong()
+                            .color(Color32::from_rgb(254, 243, 199)),
+                    )
+                    .fill(Color32::from_rgb(92, 54, 16))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(245, 158, 11)))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(72.0, 48.0));
+                    if ui
+                        .add_enabled(picked_count > 0, trash_flagged_btn)
+                        .on_hover_text(
+                            "Move all Flagged photos to Windows Recycle Bin (asks confirmation)",
+                        )
+                        .clicked()
+                    {
+                        self.request_trash_modal(TrashBatchKind::PickedFlagged);
+                    }
+
+                    ui.separator();
+
+                    ui.label(
+                        RichText::new(format!("{:.0}%", self.zoom * 100.0))
+                            .monospace()
+                            .size(13.0)
+                            .color(Color32::from_rgb(148, 163, 184)),
+                    );
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Fit").size(13.5).strong())
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(Vec2::new(48.0, 48.0)),
+                        )
+                        .on_hover_text("Fit to screen [F]")
+                        .clicked()
+                    {
+                        self.reset_viewport_zoom();
+                        self.trigger_current_decode();
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("1:1").size(13.5).strong())
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(Vec2::new(48.0, 48.0)),
+                        )
+                        .on_hover_text("Toggle 100% zoom [Z]")
+                        .clicked()
+                    {
+                        self.toggle_100_percent_zoom(viewport_size);
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Auto").size(13.5).strong())
+                                .selected(self.auto_advance)
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(Vec2::new(56.0, 48.0)),
+                        )
+                        .on_hover_text("Auto-advance after flagging or rating [A]")
+                        .clicked()
+                    {
+                        self.auto_advance = !self.auto_advance;
+                    }
+
+                    if ui
+                        .add_enabled(
+                            selected_pos + 1 < visible_len,
+                            egui::Button::new(RichText::new("▶").size(18.0).strong())
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(Vec2::new(52.0, 48.0)),
+                        )
+                        .on_hover_text("Next image [→ / Space]")
+                        .clicked()
+                    {
+                        self.step_selection(1);
+                    }
+                });
             });
-        });
     }
 
     fn render_filmstrip(&mut self, ui: &mut egui::Ui) {
@@ -1912,8 +2182,8 @@ impl SmartCullApp {
             return;
         }
 
-        let card_w = 114.0f32;
-        let card_h = 98.0f32;
+        let card_h = (ui.available_height() - 10.0).clamp(68.0, 220.0);
+        let card_w = (card_h * 1.16).clamp(84.0, 260.0);
         let spacing = 8.0f32;
         let step_w = card_w + spacing;
 
@@ -2045,11 +2315,6 @@ impl SmartCullApp {
                         );
                     }
 
-                    let stars_txt = if entry.rating > 0 {
-                        "★".repeat(entry.rating as usize)
-                    } else {
-                        String::new()
-                    };
                     ui.painter().text(
                         Pos2::new(card_rect.min.x + 5.0, card_rect.max.y - 11.0),
                         egui::Align2::LEFT_CENTER,
@@ -2057,14 +2322,20 @@ impl SmartCullApp {
                         FontId::proportional(10.5),
                         Color32::from_rgb(203, 213, 225),
                     );
-                    if !stars_txt.is_empty() {
-                        ui.painter().text(
-                            Pos2::new(card_rect.max.x - 5.0, card_rect.max.y - 11.0),
-                            egui::Align2::RIGHT_CENTER,
-                            stars_txt,
-                            FontId::proportional(10.0),
-                            Color32::from_rgb(251, 191, 36),
-                        );
+                    if entry.rating > 0 {
+                        let star_r = 4.0;
+                        let step = 9.0;
+                        let y = card_rect.max.y - 11.0;
+                        for s in 0..entry.rating {
+                            let x = card_rect.max.x - 8.0 - (entry.rating - 1 - s) as f32 * step;
+                            paint_star(
+                                ui.painter(),
+                                Pos2::new(x, y),
+                                star_r,
+                                Some(Color32::from_rgb(251, 191, 36)),
+                                Stroke::NONE,
+                            );
+                        }
                     }
 
                     ui.painter().rect_stroke(
@@ -2112,14 +2383,21 @@ impl SmartCullApp {
         }
 
         if self.view_mode == ViewMode::Compare {
-            let pinned_banner = self.tab().pinned_compare_path.as_ref().and_then(|p| {
+            let pinned_path = self.tab().pinned_compare_path.clone();
+            let pinned_banner = pinned_path.as_ref().and_then(|p| {
                 p.file_name()
                     .map(|n| format!("PINNED A · {}", n.to_string_lossy()))
             });
-            let right_title = self
-                .tab()
-                .selected_entry()
-                .map(|e| format!("LIVE B · {}", e.file_name));
+            let pinned_fp = pinned_path.as_ref().and_then(|p| {
+                self.tab()
+                    .all_entries
+                    .iter()
+                    .find(|e| &e.path == p)
+                    .and_then(|e| e.exif.focus_point)
+            });
+            let right_sel = self.tab().selected_entry();
+            let right_title = right_sel.map(|e| format!("LIVE B · {}", e.file_name));
+            let right_fp = right_sel.and_then(|e| e.exif.focus_point);
 
             ui.columns(2, |cols| {
                 let left_rect = cols[0].available_rect_before_wrap();
@@ -2129,6 +2407,7 @@ impl SmartCullApp {
                     left_rect,
                     self.compare_frame.clone(),
                     pinned_banner,
+                    pinned_fp,
                 );
 
                 let right_rect = cols[1].available_rect_before_wrap();
@@ -2138,6 +2417,7 @@ impl SmartCullApp {
                     right_rect,
                     self.current_frame.clone(),
                     right_title,
+                    right_fp,
                 );
             });
             return avail_rect.size();
@@ -2145,7 +2425,8 @@ impl SmartCullApp {
 
         let vis_len = self.tab().visible_indices.len().max(1);
         let sel_pos = self.tab().selected_visible_pos;
-        let current_title = self.tab().selected_entry().map(|e| {
+        let sel_entry = self.tab().selected_entry();
+        let current_title = sel_entry.map(|e| {
             format!(
                 "{} / {}  ·  {}  [{}]",
                 sel_pos + 1,
@@ -2154,12 +2435,14 @@ impl SmartCullApp {
                 e.flag.label()
             )
         });
+        let current_fp = sel_entry.and_then(|e| e.exif.focus_point);
         self.render_single_gpu_canvas(
             ui,
             0,
             avail_rect,
             self.current_frame.clone(),
             current_title,
+            current_fp,
         );
         avail_rect.size()
     }
@@ -2171,13 +2454,15 @@ impl SmartCullApp {
         rect: Rect,
         frame_opt: Option<DecodedFrame>,
         banner: Option<String>,
+        focus_point: Option<FocusPoint>,
     ) {
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
 
         if resp.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.1 {
-                let factor = (1.0 + scroll * 0.0025).clamp(0.75, 1.35);
+            let (scroll_y, scroll_x) =
+                ui.input(|i| (i.smooth_scroll_delta.y, i.smooth_scroll_delta.x));
+            if scroll_y.abs() > 0.1 {
+                let factor = (1.0 + scroll_y * 0.0025).clamp(0.75, 1.35);
                 let old_zoom = self.zoom;
                 let new_zoom = (old_zoom * factor).clamp(0.25, 16.0);
                 if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
@@ -2190,12 +2475,37 @@ impl SmartCullApp {
                 if self.zoom >= 1.15 {
                     self.trigger_current_decode();
                 }
+            } else if self.fit_mode
+                && scroll_x.abs() > 28.0
+                && self.last_wheel_swipe_at.elapsed() > Duration::from_millis(220)
+            {
+                if scroll_x < 0.0 {
+                    self.step_selection(1);
+                } else {
+                    self.step_selection(-1);
+                }
+                self.last_wheel_swipe_at = Instant::now();
             }
         }
+        if resp.drag_started() {
+            self.swipe_accum_x = 0.0;
+            self.swipe_triggered = false;
+        }
         if resp.dragged() {
-            let delta = resp.drag_delta() / rect.size().max(Vec2::splat(1.0));
-            self.pan_norm += delta;
-            self.fit_mode = false;
+            if self.fit_mode {
+                self.swipe_accum_x += resp.drag_delta().x;
+                if !self.swipe_triggered && self.swipe_accum_x.abs() >= 60.0 {
+                    if self.swipe_accum_x < 0.0 {
+                        self.step_selection(1);
+                    } else {
+                        self.step_selection(-1);
+                    }
+                    self.swipe_triggered = true;
+                }
+            } else {
+                let delta = resp.drag_delta() / rect.size().max(Vec2::splat(1.0));
+                self.pan_norm += delta;
+            }
         }
         if resp.double_clicked() {
             self.toggle_100_percent_zoom(rect.size());
@@ -2218,13 +2528,27 @@ impl SmartCullApp {
                     slot_id,
                     viewport_size: rect.size(),
                     key,
-                    rgba: frame.rgba,
+                    rgba: Arc::clone(&frame.rgba),
                     zoom: self.zoom,
                     pan_norm: self.pan_norm,
                     inspection: self.inspection,
                 },
             );
             ui.painter().add(cb);
+
+            if self.show_focus_point {
+                if let Some(fp) = focus_point {
+                    paint_focus_point_box(
+                        &ui.painter().with_clip_rect(rect),
+                        rect,
+                        frame.width,
+                        frame.height,
+                        self.zoom,
+                        self.pan_norm,
+                        fp,
+                    );
+                }
+            }
 
             if is_preview_fallback {
                 draw_pill(
@@ -2521,7 +2845,9 @@ impl SmartCullApp {
                                 ("Z / Double-click / F", "Toggle 1:1 (100%) zoom / Fit screen"),
                                 ("R", "Toggle Full RAW sensor demosaicing"),
                                 ("K / J", "Toggle GPU Focus Peaking / Clip Warning"),
-                                ("I / A", "Toggle Inspector / Auto-Advance"),
+                                ("I / B / A", "Toggle Inspector / Filmstrip / Auto-Advance"),
+                                ("F11 / Esc", "Toggle Fullscreen / Exit Fullscreen"),
+                                ("Swipe Left / Right", "Next / Previous image (when Fit)"),
                                 ("Ctrl + O / Ctrl + T / Ctrl + W", "Open in tab / New tab / Close tab"),
                             ] {
                                 ui.label(RichText::new(k).monospace().strong());
@@ -2553,25 +2879,29 @@ impl eframe::App for SmartCullApp {
 
         let prev_search = self.tab().search_query.clone();
 
-        egui::Panel::top("tab_strip")
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(11, 15, 24))
-                    .inner_margin(egui::Margin::symmetric(10, 4)),
-            )
-            .show(ui, |ui| {
-                self.render_tab_bar(ui, &ctx);
-            });
+        if self.show_tab_bar {
+            egui::Panel::top("tab_strip")
+                .frame(
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(11, 15, 24))
+                        .inner_margin(egui::Margin::symmetric(10, 4)),
+                )
+                .show(ui, |ui| {
+                    self.render_tab_bar(ui, &ctx);
+                });
+        }
 
-        egui::Panel::top("top_toolbar")
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(15, 20, 30))
-                    .inner_margin(egui::Margin::symmetric(10, 7)),
-            )
-            .show(ui, |ui| {
-                self.render_top_toolbar(ui, &ctx);
-            });
+        if self.show_top_toolbar {
+            egui::Panel::top("top_toolbar")
+                .frame(
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(15, 20, 30))
+                        .inner_margin(egui::Margin::symmetric(10, 7)),
+                )
+                .show(ui, |ui| {
+                    self.render_top_toolbar(ui, &ctx);
+                });
+        }
 
         if self.tab().search_query != prev_search {
             self.tab_mut().rebuild_visible_list(None);
@@ -2579,10 +2909,11 @@ impl eframe::App for SmartCullApp {
         }
 
         if self.show_inspector {
-            egui::Panel::right("right_inspector")
+            let resp = egui::Panel::right("right_inspector")
                 .resizable(true)
-                .default_size(275.0)
+                .default_size(self.inspector_width)
                 .min_size(230.0)
+                .max_size(600.0)
                 .frame(
                     egui::Frame::new()
                         .fill(Color32::from_rgb(14, 19, 29))
@@ -2591,33 +2922,60 @@ impl eframe::App for SmartCullApp {
                 .show(ui, |ui| {
                     self.render_right_inspector(ui);
                 });
+            let w = resp.response.rect.width();
+            if w >= 230.0 {
+                self.inspector_width = w.clamp(230.0, 600.0);
+            }
         }
 
-        egui::Panel::bottom("bottom_filmstrip")
-            .exact_size(116.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(12, 16, 25))
-                    .inner_margin(egui::Margin::symmetric(8, 4)),
-            )
-            .show(ui, |ui| {
-                self.render_filmstrip(ui);
-            });
+        if self.show_filmstrip {
+            let resp = egui::Panel::bottom("bottom_filmstrip")
+                .resizable(true)
+                .default_size(self.filmstrip_height)
+                .min_size(84.0)
+                .max_size(260.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(12, 16, 25))
+                        .inner_margin(egui::Margin::symmetric(8, 4)),
+                )
+                .show(ui, |ui| {
+                    self.render_filmstrip(ui);
+                });
+            let h = resp.response.rect.height();
+            if h >= 84.0 {
+                self.filmstrip_height = h.clamp(84.0, 260.0);
+            }
+        }
 
         let approx_vp = Vec2::new(
-            (ctx.content_rect().width() - if self.show_inspector { 280.0 } else { 0.0 }).max(320.0),
-            (ctx.content_rect().height() - 250.0).max(240.0),
+            (ctx.content_rect().width()
+                - if self.show_inspector {
+                    self.inspector_width + 5.0
+                } else {
+                    0.0
+                })
+            .max(320.0),
+            (ctx.content_rect().height()
+                - if self.show_filmstrip {
+                    self.filmstrip_height + 134.0
+                } else {
+                    134.0
+                })
+            .max(240.0),
         );
 
-        egui::Panel::bottom("action_dock")
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(15, 20, 31))
-                    .inner_margin(egui::Margin::symmetric(12, 8)),
-            )
-            .show(ui, |ui| {
-                self.render_action_dock(ui, approx_vp);
-            });
+        if self.show_action_dock {
+            egui::Panel::bottom("action_dock")
+                .frame(
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(15, 20, 31))
+                        .inner_margin(egui::Margin::symmetric(12, 8)),
+                )
+                .show(ui, |ui| {
+                    self.render_action_dock(ui, approx_vp);
+                });
+        }
 
         let mut actual_vp = approx_vp;
         egui::CentralPanel::default()
@@ -2634,6 +2992,7 @@ impl eframe::App for SmartCullApp {
 
         self.handle_keyboard(&ctx, actual_vp);
         self.render_modals(&ctx, frame);
+        self.sync_user_profile(&ctx, false);
 
         if let Some(toast) = &self.toast {
             if Instant::now() < toast.expires_at {
@@ -2663,6 +3022,7 @@ impl eframe::App for SmartCullApp {
 
     fn on_exit(&mut self) {
         self.flush_all_sessions();
+        let _ = save_user_profile(&self.profile);
     }
 }
 
@@ -2761,6 +3121,94 @@ fn kv_row(ui: &mut egui::Ui, k: &str, v: &str) {
             .color(Color32::from_rgb(226, 232, 240)),
     );
     ui.end_row();
+}
+
+fn paint_star(
+    painter: &egui::Painter,
+    center: Pos2,
+    outer_r: f32,
+    fill: Option<Color32>,
+    stroke: Stroke,
+) {
+    let inner_r = outer_r * 0.42;
+    let mut pts = Vec::with_capacity(10);
+    for i in 0..10 {
+        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * (std::f32::consts::PI / 5.0);
+        let r = if i % 2 == 0 { outer_r } else { inner_r };
+        pts.push(Pos2::new(
+            center.x + r * angle.cos(),
+            center.y + r * angle.sin(),
+        ));
+    }
+    if let Some(fill_col) = fill {
+        let mut mesh = egui::epaint::Mesh::default();
+        mesh.colored_vertex(center, fill_col);
+        for &p in &pts {
+            mesh.colored_vertex(p, fill_col);
+        }
+        for i in 0..10u32 {
+            let next = (i + 1) % 10;
+            mesh.add_triangle(0, 1 + i, 1 + next);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+    if stroke.width > 0.0 && stroke.color != Color32::TRANSPARENT {
+        painter.add(egui::Shape::closed_line(pts, stroke));
+    }
+}
+
+fn paint_focus_point_box(
+    painter: &egui::Painter,
+    rect: Rect,
+    img_w: u32,
+    img_h: u32,
+    zoom: f32,
+    pan_norm: Vec2,
+    fp: FocusPoint,
+) {
+    let vp_w = rect.width().max(1.0);
+    let vp_h = rect.height().max(1.0);
+    let iw = img_w.max(1) as f32;
+    let ih = img_h.max(1) as f32;
+
+    let fit_scale = (vp_w / iw).min(vp_h / ih);
+    let draw_w = iw * fit_scale * zoom;
+    let draw_h = ih * fit_scale * zoom;
+
+    let uv_scale_x = draw_w / vp_w;
+    let uv_scale_y = draw_h / vp_h;
+    let uv_off_x = 0.5 - uv_scale_x * 0.5 + pan_norm.x;
+    let uv_off_y = 0.5 - uv_scale_y * 0.5 + pan_norm.y;
+
+    let screen_uv_x = fp.norm_x * uv_scale_x + uv_off_x;
+    let screen_uv_y = fp.norm_y * uv_scale_y + uv_off_y;
+    let center = Pos2::new(
+        rect.min.x + screen_uv_x * vp_w,
+        rect.min.y + screen_uv_y * vp_h,
+    );
+
+    let box_w = fp
+        .box_w
+        .map(|w| w * draw_w)
+        .unwrap_or_else(|| (draw_w.min(draw_h) * 0.045).clamp(22.0, 72.0));
+    let box_h = fp
+        .box_h
+        .map(|h| h * draw_h)
+        .unwrap_or(box_w);
+
+    let af_rect = Rect::from_center_size(center, Vec2::new(box_w, box_h));
+    painter.rect_stroke(
+        af_rect,
+        CornerRadius::same(2),
+        Stroke::new(3.0, Color32::from_rgba_unmultiplied(0, 0, 0, 170)),
+        egui::StrokeKind::Outside,
+    );
+    painter.rect_stroke(
+        af_rect,
+        CornerRadius::same(2),
+        Stroke::new(1.75, Color32::from_rgb(74, 222, 128)),
+        egui::StrokeKind::Outside,
+    );
 }
 
 fn truncate_middle(s: &str, max_chars: usize) -> String {

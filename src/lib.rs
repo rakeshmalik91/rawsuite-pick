@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod decoder;
+pub mod focus_point;
 pub mod gpu_canvas;
 pub mod model;
 pub mod persistence;

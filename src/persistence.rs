@@ -1,12 +1,111 @@
 //! Non-destructive session persistence (flags, star ratings, preferences, and trash history)
 //! stored in OS-standard local app data, plus optional XMP sidecar export.
 
-use crate::model::{CullFlag, ImageEntry, TrashLogEntry};
-use directories::ProjectDirs;
+use crate::model::{CullFlag, ImageEntry, TrashLogEntry, ViewMode};
+use directories::{BaseDirs, ProjectDirs};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_window_size() -> [f32; 2] {
+    [1440.0, 920.0]
+}
+
+fn default_inspector_width() -> f32 {
+    275.0
+}
+
+fn default_filmstrip_height() -> f32 {
+    116.0
+}
+
+/// Global user profile stored in the user's home directory (`~/.smart-cull/profile.json`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UserProfile {
+    #[serde(default = "default_window_size")]
+    pub window_size: [f32; 2],
+    #[serde(default)]
+    pub window_pos: Option<[f32; 2]>,
+    #[serde(default = "default_true")]
+    pub maximized: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_bar: bool,
+    #[serde(default = "default_true")]
+    pub show_top_toolbar: bool,
+    #[serde(default = "default_true")]
+    pub show_filmstrip: bool,
+    #[serde(default = "default_true")]
+    pub show_action_dock: bool,
+    #[serde(default = "default_true")]
+    pub show_inspector: bool,
+    #[serde(default = "default_true")]
+    pub show_focus_point: bool,
+    #[serde(default = "default_inspector_width")]
+    pub inspector_width: f32,
+    #[serde(default = "default_filmstrip_height")]
+    pub filmstrip_height: f32,
+    #[serde(default = "default_true")]
+    pub auto_advance: bool,
+    #[serde(default)]
+    pub view_mode: ViewMode,
+    #[serde(default)]
+    pub last_opened_folders: Vec<PathBuf>,
+    #[serde(default)]
+    pub active_folder_index: usize,
+}
+
+impl Default for UserProfile {
+    fn default() -> Self {
+        Self {
+            window_size: default_window_size(),
+            window_pos: None,
+            maximized: true,
+            show_tab_bar: true,
+            show_top_toolbar: true,
+            show_filmstrip: true,
+            show_action_dock: true,
+            show_inspector: true,
+            show_focus_point: true,
+            inspector_width: default_inspector_width(),
+            filmstrip_height: default_filmstrip_height(),
+            auto_advance: true,
+            view_mode: ViewMode::Loupe,
+            last_opened_folders: Vec::new(),
+            active_folder_index: 0,
+        }
+    }
+}
+
+pub fn user_profile_path() -> PathBuf {
+    if let Some(base) = BaseDirs::new() {
+        return base.home_dir().join(".smart-cull").join("profile.json");
+    }
+    app_data_root().join("profile.json")
+}
+
+pub fn load_user_profile() -> UserProfile {
+    let path = user_profile_path();
+    if let Ok(text) = fs::read_to_string(&path) {
+        if let Ok(profile) = serde_json::from_str::<UserProfile>(&text) {
+            return profile;
+        }
+    }
+    UserProfile::default()
+}
+
+pub fn save_user_profile(profile: &UserProfile) -> std::io::Result<()> {
+    let path = user_profile_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(profile)?;
+    fs::write(path, json)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedItemState {

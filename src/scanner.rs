@@ -169,6 +169,7 @@ pub fn populate_summary_from_kamadak(exif: &exif::Exif, summary: &mut ExifSummar
     {
         summary.capture_time = Some(clean_exif_string(&f.display_value().to_string()));
     }
+    summary.focus_point = crate::focus_point::extract_focus_point(exif, summary.orientation_tag);
 }
 
 fn clean_exif_string(s: &str) -> String {

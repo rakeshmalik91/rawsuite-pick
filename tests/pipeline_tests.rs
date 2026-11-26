@@ -304,3 +304,26 @@ fn decode_all_test_images_preview_and_one_full_raw() {
         );
     }
 }
+
+#[test]
+fn extract_focus_point_from_test_images_and_bounds() {
+    let dir = test_images_dir();
+    if !dir.is_dir() {
+        return;
+    }
+    let entries = scan_folder_fast(&dir, false);
+    let mut found_any = 0usize;
+    for entry in &entries {
+        let summary = smart_cull::scanner::extract_exif_summary(&entry.path, entry.is_raw);
+        if let Some(fp) = summary.focus_point {
+            found_any += 1;
+            assert!((0.0..=1.0).contains(&fp.norm_x), "norm_x out of bounds for {}", entry.file_name);
+            assert!((0.0..=1.0).contains(&fp.norm_y), "norm_y out of bounds for {}", entry.file_name);
+            println!(
+                "  FocusPoint {}: ({:.3}, {:.3}) make={:?}",
+                entry.file_name, fp.norm_x, fp.norm_y, summary.camera_make
+            );
+        }
+    }
+    println!("Extracted focus points from {found_any}/{} test images", entries.len());
+}

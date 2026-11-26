@@ -67,11 +67,11 @@ impl FilterMode {
             Self::Picked => "Flagged / Picks",
             Self::Unmarked => "Unmarked",
             Self::Rejected => "Rejected",
-            Self::MinStars(1) => "1+ ★",
-            Self::MinStars(2) => "2+ ★",
-            Self::MinStars(3) => "3+ ★",
-            Self::MinStars(4) => "4+ ★",
-            Self::MinStars(5) => "5 ★",
+            Self::MinStars(1) => "1+ Stars",
+            Self::MinStars(2) => "2+ Stars",
+            Self::MinStars(3) => "3+ Stars",
+            Self::MinStars(4) => "4+ Stars",
+            Self::MinStars(5) => "5 Stars",
             Self::MinStars(_) => "Rated",
         }
     }
@@ -153,6 +153,15 @@ impl Orientation {
     }
 }
 
+/// Normalized AF / focus point in orientation-corrected image coordinates (`0.0..=1.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FocusPoint {
+    pub norm_x: f32,
+    pub norm_y: f32,
+    pub box_w: Option<f32>,
+    pub box_h: Option<f32>,
+}
+
 /// Lightweight EXIF & file metadata extracted during scan or preview decode.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExifSummary {
@@ -166,6 +175,8 @@ pub struct ExifSummary {
     pub capture_time: Option<String>,
     pub orientation_tag: u16,
     pub raw_dimensions: Option<(u32, u32)>,
+    #[serde(default)]
+    pub focus_point: Option<FocusPoint>,
 }
 
 /// Precomputed RGB + Luminance histogram and sharpness/clipping diagnostics.

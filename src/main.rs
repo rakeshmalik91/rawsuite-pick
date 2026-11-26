@@ -1,12 +1,14 @@
 //! SmartCull executable entry point with OS single-instance forwarding.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use clap::Parser;
 use eframe::egui;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use eframe::wgpu;
 use parking_lot::Mutex;
 use smart_cull::app::SmartCullApp;
-use smart_cull::persistence::app_data_root;
+use smart_cull::persistence::{app_data_root, load_user_profile};
 use smart_cull::single_instance::{acquire_or_forward, InstanceStart};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -67,14 +69,23 @@ fn main() -> eframe::Result {
         }
     });
 
+    let profile = load_user_profile();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("SmartCull — High-Speed RAW & Photo Culler")
+        .with_inner_size(profile.window_size)
+        .with_min_inner_size([960.0, 640.0])
+        .with_maximized(profile.maximized)
+        .with_icon(Arc::new(icon_data));
+    if !profile.maximized {
+        if let Some([x, y]) = profile.window_pos {
+            viewport = viewport.with_position(egui::pos2(x, y));
+        }
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("SmartCull — High-Speed RAW & Photo Culler")
-            .with_inner_size([1440.0, 920.0])
-            .with_min_inner_size([960.0, 640.0])
-            .with_icon(Arc::new(icon_data)),
+        viewport,
         renderer: eframe::Renderer::Wgpu,
-        centered: true,
+        centered: profile.window_pos.is_none(),
         wgpu_options: WgpuConfiguration {
             wgpu_setup: WgpuSetup::CreateNew(wgpu_setup),
             ..Default::default()
@@ -95,6 +106,7 @@ fn main() -> eframe::Result {
                 skip_splash,
                 Some(ipc_rx),
                 Some(instance_guard),
+                profile,
             )))
         }),
     )
