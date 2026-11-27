@@ -3519,6 +3519,69 @@ dependencies = [
 ]
 
 [[package]]
+name = "rawsuite-pick-app"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "crossbeam-channel",
+ "eframe",
+ "image",
+ "lru",
+ "parking_lot",
+ "rawsuite-pick-core",
+ "rawsuite-pick-gpu",
+ "rawsuite-pick-io",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "rawsuite-pick-core"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "serde",
+]
+
+[[package]]
+name = "rawsuite-pick-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "crossbeam-channel",
+ "eframe",
+ "lru",
+ "parking_lot",
+]
+
+[[package]]
+name = "rawsuite-pick-io"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "crossbeam-channel",
+ "directories",
+ "eframe",
+ "fast_image_resize",
+ "image",
+ "kamadak-exif",
+ "lru",
+ "parking_lot",
+ "rawler",
+ "rawsuite-pick-core",
+ "rayon",
+ "serde",
+ "serde_json",
+ "trash",
+ "walkdir",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "rayon"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3908,69 +3971,6 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
-
-[[package]]
-name = "smart-cull-app"
-version = "0.1.0"
-dependencies = [
- "clap",
- "crossbeam-channel",
- "eframe",
- "image",
- "lru",
- "parking_lot",
- "rfd",
- "serde",
- "serde_json",
- "smart-cull-core",
- "smart-cull-gpu",
- "smart-cull-io",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "smart-cull-core"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "serde",
-]
-
-[[package]]
-name = "smart-cull-gpu"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "crossbeam-channel",
- "eframe",
- "lru",
- "parking_lot",
-]
-
-[[package]]
-name = "smart-cull-io"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "crossbeam-channel",
- "directories",
- "eframe",
- "fast_image_resize",
- "image",
- "kamadak-exif",
- "lru",
- "parking_lot",
- "rawler",
- "rayon",
- "serde",
- "serde_json",
- "smart-cull-core",
- "trash",
- "walkdir",
- "zune-core",
- "zune-jpeg",
-]
 
 [[package]]
 name = "smithay-client-toolkit"

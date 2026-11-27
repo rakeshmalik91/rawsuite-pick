@@ -1,0 +1,40 @@
+[package]
+name = "rawsuite-pick-io"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+rawsuite-pick-core = { path = "../rawsuite-pick-core" }
+blake3 = "1.8"
+crossbeam-channel = "0.5"
+directories = "6.0"
+eframe = { version = "0.37.0", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "system_fonts",
+    "wgpu",
+] }
+fast_image_resize = { version = "6.2", features = ["rayon"] }
+image = { version = "0.25.10", default-features = false, features = [
+    "bmp",
+    "gif",
+    "ico",
+    "jpeg",
+    "png",
+    "rayon",
+    "tiff",
+    "webp",
+] }
+kamadak-exif = "0.6.2"
+lru = "0.16"
+parking_lot = "0.12"
+rawler = "0.8.0"
+rayon = "1.12"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+trash = "5.4"
+walkdir = "2.5"
+zune-core = "0.5"
+zune-jpeg = "0.5"

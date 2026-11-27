@@ -1,6 +1,6 @@
 # GPU Rendering & Real-Time Inspection
 
-SmartCull renders its main Loupe and 2-Up Compare viewports directly through `wgpu` using `eframe::egui_wgpu::CallbackTrait` ([src/gpu_canvas.rs](../src/gpu_canvas.rs)) and a custom WGSL shader ([src/shader_viewport.wgsl](../src/shader_viewport.wgsl)).
+RawSuite: Pick renders its main Loupe and 2-Up Compare viewports directly through `wgpu` using `eframe::egui_wgpu::CallbackTrait` ([src/gpu_canvas.rs](../src/gpu_canvas.rs)) and a custom WGSL shader ([src/shader_viewport.wgsl](../src/shader_viewport.wgsl)).
 
 ## Adapter & Device Limits ([src/main.rs](../src/main.rs))
 

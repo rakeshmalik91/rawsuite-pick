@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#12151E"/>
+      <stop offset="100%" stop-color="#1E2331"/>
+    </linearGradient>
+    <linearGradient id="prismFill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#93C5FD" stop-opacity="0.10"/>
+    </linearGradient>
+    <clipPath id="squircle">
+      <rect x="61" y="61" width="902" height="902" rx="225"/>
+    </clipPath>
+  </defs>
+  <rect x="61" y="61" width="902" height="902" rx="225" fill="url(#bg)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="4"/>
+  <g clip-path="url(#squircle)">
+    <path d="M174,286 L174,174 L286,174 M738,850 L850,850 L850,738" fill="none" stroke="#94A3B8" stroke-opacity="0.38" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+    <polygon points="82,592 82,644 374,540 364,494" fill="#FFFAEB" fill-opacity="0.92"/>
+    <polygon points="596,447 942,503 942,581 622,502" fill="#FBBF24" fill-opacity="0.95"/>
+    <polygon points="622,502 942,581 942,670 648,557" fill="#F43F5E" fill-opacity="0.92"/>
+    <polygon points="648,557 942,670 942,768 674,612" fill="#38BDF8" fill-opacity="0.95"/>
+    <polygon points="502,236 748,737 256,737" fill="url(#prismFill)" stroke="#F1F5F9" stroke-width="15" stroke-linejoin="round"/>
+    <text x="502" y="675" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="330" font-weight="800" fill="#EF4444" stroke="#0B0F17" stroke-width="12" paint-order="stroke">P</text>
+  </g>
+</svg>

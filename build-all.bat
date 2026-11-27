@@ -1,9 +1,9 @@
 @echo off
 setlocal enabledelayedexpansion
 
-set "SMARTCULL_DIR=%~dp0"
-if "%SMARTCULL_DIR:~-1%"=="\" set "SMARTCULL_DIR=%SMARTCULL_DIR:~0,-1%"
-for %%I in ("%SMARTCULL_DIR%\..\bright-room") do set "BRIGHTROOM_DIR=%%~fI"
+set "RAWSUITE_PICK_DIR=%~dp0"
+if "%RAWSUITE_PICK_DIR:~-1%"=="\" set "RAWSUITE_PICK_DIR=%RAWSUITE_PICK_DIR:~0,-1%"
+for %%I in ("%RAWSUITE_PICK_DIR%\..\rawsuite-develop") do set "RAWSUITE_DEVELOP_DIR=%%~fI"
 
 where cargo >nul 2>&1
 if %ERRORLEVEL%==0 (
@@ -16,31 +16,31 @@ if %ERRORLEVEL%==0 (
 )
 
 echo ============================================
-echo  Building SmartCull (release)
+echo  Building RawSuite: Pick (release)
 echo ============================================
-pushd "%SMARTCULL_DIR%"
-"%CARGO_BIN%" build --release -p smart-cull-app
+pushd "%RAWSUITE_PICK_DIR%"
+"%CARGO_BIN%" build --release -p rawsuite-pick-app
 if errorlevel 1 (
     popd
-    echo [ERROR] SmartCull build failed.
+    echo [ERROR] RawSuite: Pick build failed.
     exit /b 1
 )
 popd
 
-if not exist "%BRIGHTROOM_DIR%\Cargo.toml" (
-    echo [ERROR] BrightRoom repo not found at "%BRIGHTROOM_DIR%".
+if not exist "%RAWSUITE_DEVELOP_DIR%\Cargo.toml" (
+    echo [ERROR] RawSuite: Develop repo not found at "%RAWSUITE_DEVELOP_DIR%".
     exit /b 1
 )
 
 echo.
 echo ============================================
-echo  Building BrightRoom (release)
+echo  Building RawSuite: Develop (release)
 echo ============================================
-pushd "%BRIGHTROOM_DIR%"
-"%CARGO_BIN%" build --release -p brightroom-app
+pushd "%RAWSUITE_DEVELOP_DIR%"
+"%CARGO_BIN%" build --release -p rawsuite-develop-app
 if errorlevel 1 (
     popd
-    echo [ERROR] BrightRoom build failed.
+    echo [ERROR] RawSuite: Develop build failed.
     exit /b 1
 )
 popd
@@ -48,7 +48,7 @@ popd
 echo.
 echo ============================================
 echo  Both release builds succeeded!
-echo  - "%SMARTCULL_DIR%\target\release\smart-cull.exe"
-echo  - "%BRIGHTROOM_DIR%\target\release\brightroom-app.exe"
+echo  - "%RAWSUITE_PICK_DIR%\target\release\rawsuite-pick.exe"
+echo  - "%RAWSUITE_DEVELOP_DIR%\target\release\rawsuite-develop.exe"
 echo ============================================
 exit /b 0

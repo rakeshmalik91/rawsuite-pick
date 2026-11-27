@@ -1,14 +1,14 @@
-# AI-Based Duplicate / Burst Grouping & Sharpest Selection Plan — SmartCull
+# AI-Based Duplicate / Burst Grouping & Sharpest Selection Plan — RawSuite: Pick
 
 **Date:** 2026-11-27  
 **Status:** Planned  
-**Target Crates:** `smart-cull-core`, `smart-cull-io`, `smart-cull-gpu`, `smart-cull-app`
+**Target Crates:** `rawsuite-pick-core`, `rawsuite-pick-io`, `rawsuite-pick-gpu`, `rawsuite-pick-app`
 
 ---
 
 ## 1. Goals & Scope
 
-Extend SmartCull beyond exact byte-identical duplicate detection (`batch_tools::find_exact_duplicates`) to intelligent **burst / near-duplicate visual grouping** and **automatic sharpest-frame selection**:
+Extend RawSuite: Pick beyond exact byte-identical duplicate detection (`batch_tools::find_exact_duplicates`) to intelligent **burst / near-duplicate visual grouping** and **automatic sharpest-frame selection**:
 - Group similar frames (burst sequences, slightly reframed shots, identical compositions taken seconds apart).
 - Identify the **subject** — with specialized **animal / bird / insect head & eye detection** — and score sharpness where it actually matters (the eye/head, not a sharp branch in the background!).
 - Leverage all available camera signals (**EXIF AF `FocusPoint` / AF area**, **GPU Sobel focus peaking metrics**, **YOLO subject/eye detections**) to rank frames in each group and optionally auto-pick (`CullFlag::Picked`) the sharpest keeper(s).
@@ -43,8 +43,8 @@ A global sharpness score alone fails on wildlife and portraits when a background
    - Run lightweight **YOLO** (e.g., YOLOv8n/YOLO11n ONNX) for general subject bounding boxes (`person`, `bird`, `cat`, `dog`, `horse`, `insect`/custom wildlife classes).
    - Run a secondary lightweight **Animal / Bird / Insect Head & Eye Keypoint/Box detector** on the cropped subject ROI to locate the **eye / head / beak** region.
 2. **Stage B — Camera AF `FocusPoint` & Focus Peaking Integration:**
-   - Read camera AF `FocusPoint` / AF area from `smart-cull-io/src/focus_point.rs` (already supports Sony, Nikon `AFInfo2`, Canon, etc.).
-   - Combine with local **Tenengrad / Laplacian / Sobel focus-peaking energy** (`smart-cull-io/src/decoder.rs` & `smart-cull-gpu`).
+   - Read camera AF `FocusPoint` / AF area from `rawsuite-pick-io/src/focus_point.rs` (already supports Sony, Nikon `AFInfo2`, Canon, etc.).
+   - Combine with local **Tenengrad / Laplacian / Sobel focus-peaking energy** (`rawsuite-pick-io/src/decoder.rs` & `rawsuite-pick-gpu`).
 3. **Composite Sharpness Score (`0.0..=100.0`):**
    - **Priority 1 (Eye/Head ROI detected):** `0.70 * eye_head_sharpness + 0.20 * subject_sharpness + 0.10 * af_point_sharpness`
    - **Priority 2 (Subject ROI + AF Point, no eye detected):** `0.60 * subject_sharpness + 0.40 * af_point_sharpness`
@@ -54,7 +54,7 @@ A global sharpness score alone fails on wildlife and portraits when a background
 
 ---
 
-## 4. UI & Workflow Integration (`smart-cull-app`)
+## 4. UI & Workflow Integration (`rawsuite-pick-app`)
 
 - **Batch Tools → `🧠 Group Similar & Pick Sharpest`:**
   - Configurable sensitivity slider (`Strict` / `Balanced` / `Loose` similarity).
@@ -68,9 +68,9 @@ A global sharpness score alone fails on wildlife and portraits when a background
 
 ## 5. Phased Implementation Plan
 
-1. **Phase 1 — Core Models & Persistence (`smart-cull-core`, `smart-cull-io`):**
+1. **Phase 1 — Core Models & Persistence (`rawsuite-pick-core`, `rawsuite-pick-io`):**
    - Add `GroupId`, `SubjectDetection`, `EyeHeadRoi`, and `SharpnessBreakdown` structs; cache embeddings & detections in `sessions_dir`.
-2. **Phase 2 — ONNX Inference (`smart-cull-io`):**
+2. **Phase 2 — ONNX Inference (`rawsuite-pick-io`):**
    - Integrate `ort` (DirectML/CoreML/CPU) for embedding extraction + YOLO subject/head/eye detection on 320–640 px decoded thumbnails/previews.
 3. **Phase 3 — ROI Sharpness & Grouping Engine:**
    - Combine `focus_point.rs` AF boxes, YOLO subject/eye ROIs, and Sobel/Tenengrad metrics into the composite ranker.

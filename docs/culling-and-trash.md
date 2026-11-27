@@ -1,6 +1,6 @@
 # Culling Workflow, Trash Safety & Persistence
 
-SmartCull is built around high-speed, non-destructive photo triage with strict OS Recycle Bin safety guarantees.
+RawSuite: Pick is built around high-speed, non-destructive photo triage with strict OS Recycle Bin safety guarantees.
 
 ## Culling Model ([src/model.rs](../src/model.rs))
 
@@ -26,7 +26,7 @@ The bottom Action Dock provides oversized, high-contrast buttons directly beneat
 
 ## Recycle-Bin-Only Safety Policy ([src/trash_ops.rs](../src/trash_ops.rs))
 
-> **Hard Safety Invariant**: SmartCull never calls `std::fs::remove_file` or `std::fs::remove_dir_all` on user media.
+> **Hard Safety Invariant**: RawSuite: Pick never calls `std::fs::remove_file` or `std::fs::remove_dir_all` on user media.
 
 1. All trash buttons (`Trash Current`, `Trash Rejected`, `Trash Flagged`, `Trash Unmarked`) first run `collect_trash_targets` and open a **confirmation modal** displaying the exact count, safety guarantee banner, and scrollable list of filenames.
 2. Upon confirmation, `move_paths_to_trash` invokes `trash::delete_all` (falling back per-file to `trash::delete` on partial lock errors), moving files strictly to the OS Recycle Bin / Trash.
@@ -34,6 +34,6 @@ The bottom Action Dock provides oversized, high-contrast buttons directly beneat
 
 ## Persistence & Export ([src/persistence.rs](../src/persistence.rs))
 
-- **Folder Sessions**: Automatically saved in `%LOCALAPPDATA%\smart-cull\data\sessions\<blake3(folder)>.json` (preserving flags, star ratings, `auto_advance`, last selected filename, and `trash_history`) without modifying source folders or RAW files.
+- **Folder Sessions**: Automatically saved in `%LOCALAPPDATA%\rawsuite-pick\data\sessions\<blake3(folder)>.json` (preserving flags, star ratings, `auto_advance`, last selected filename, and `trash_history`) without modifying source folders or RAW files.
 - **Copy Picks**: Copies all `Picked` files to a chosen destination folder.
 - **Export XMP Sidecars**: Writes standard Adobe/Lightroom/Darktable-compatible `.xmp` sidecar files (`xmp:Rating`, `xmp:Label`, `lr:pick`) next to flagged/rated images on demand.

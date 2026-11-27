@@ -2,22 +2,22 @@
 
 ## App Icon Assets ([resources/icons](../resources/icons))
 
-The SmartCull icon combines a darkroom obsidian squircle backdrop, precision camera viewfinder corner brackets, a luminous cyan-indigo 6-blade optical aperture, an emerald culling pick checkmark, and an amber rating star badge:
+The RawSuite: Pick icon combines a darkroom obsidian squircle backdrop, precision camera viewfinder corner brackets, a luminous cyan-indigo 6-blade optical aperture, an emerald culling pick checkmark, and an amber rating star badge:
 
-- `resources/icons/smart-cull.svg` — Master scalable vector source
-- `resources/icons/smart-cull-1024.png`, `512.png`, `256.png`, `128.png`, `64.png` — Anti-aliased RGBA PNG exports (`256.png` embedded in native window/taskbar via `eframe::icon_data::from_png_bytes`, `512.png` displayed on splash & empty state)
-- `resources/icons/smart-cull.ico` — Multi-resolution Windows icon (`16`, `24`, `32`, `48`, `64`, `128`, `256` px), embedded directly into the Windows executable via [build.rs](../build.rs)
+- `resources/icons/rawsuite-pick.svg` — Master scalable vector source
+- `resources/icons/rawsuite-pick-1024.png`, `512.png`, `256.png`, `128.png`, `64.png` — Anti-aliased RGBA PNG exports (`256.png` embedded in native window/taskbar via `eframe::icon_data::from_png_bytes`, `512.png` displayed on splash & empty state)
+- `resources/icons/rawsuite-pick.ico` — Multi-resolution Windows icon (`16`, `24`, `32`, `48`, `64`, `128`, `256` px), embedded directly into the Windows executable via [build.rs](../build.rs)
 
 ## Single-Instance & Multi-Folder Tabs ([src/single_instance.rs](../src/single_instance.rs), [src/app.rs](../src/app.rs))
 
-- **Single-Instance Lock + IPC**: SmartCull holds an OS file lock (`%LOCALAPPDATA%\smart-cull\instance.lock`). Launching `smart-cull <folder>` while an instance is already running forwards the folder path(s) over localhost TCP (`ipc.port`) to the running window, opens them in new tabs (or focuses an already-open tab for that folder), restores/focuses the window, and exits the secondary process immediately.
+- **Single-Instance Lock + IPC**: RawSuite: Pick holds an OS file lock (`%LOCALAPPDATA%\rawsuite-pick\instance.lock`). Launching `rawsuite-pick <folder>` while an instance is already running forwards the folder path(s) over localhost TCP (`ipc.port`) to the running window, opens them in new tabs (or focuses an already-open tab for that folder), restores/focuses the window, and exits the secondary process immediately.
 - **Tab Bar**: Supports opening multiple large shoots side-by-side (`Ctrl+O` / `Ctrl+T` / `+ Folder Tab`), switching via click or `Ctrl+Tab` / `Ctrl+Shift+Tab`, and closing via `×`, middle-click, or `Ctrl+W` (automatically flushing session state and freeing per-tab memory).
 - **Bounded UI Thumbnail Textures**: A shared 450-slot `LruCache<PathBuf, egui::TextureHandle>` bounds filmstrip/grid VRAM under ~120 MB across all open tabs; evicted thumbnails reload on scroll from the `SCJ1` disk cache in `<1 ms`.
 
 ## Splash Screen ([src/app.rs](../src/app.rs))
 
-On launch (unless `--no-splash` is passed), `SmartCullApp::render_splash_overlay` renders a centered darkroom splash card while background folder scanning and decoder thread pools initialize concurrently:
-- Displays the 104×104 px SmartCull emblem, title, active `wgpu` GPU adapter summary, and worker thread count
+On launch (unless `--no-splash` is passed), `RawSuitePickApp::render_splash_overlay` renders a centered darkroom splash card while background folder scanning and decoder thread pools initialize concurrently:
+- Displays the 104×104 px RawSuite: Pick emblem, title, active `wgpu` GPU adapter summary, and worker thread count
 - Shows live boot progress (`Initializing wgpu` → `Warming bounded RAM/VRAM pools` → `Indexing folder`)
 - Dismisses automatically after `1.25s` (once initial scan finishes) or immediately on any click / `Space` / `Enter` / `Esc`.
 

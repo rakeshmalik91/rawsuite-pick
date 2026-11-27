@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "smart-cull-core",
-    "smart-cull-io",
-    "smart-cull-gpu",
-    "smart-cull-app",
+    "rawsuite-pick-core",
+    "rawsuite-pick-io",
+    "rawsuite-pick-gpu",
+    "rawsuite-pick-app",
 ]
 
 [profile.dev.package."*"]

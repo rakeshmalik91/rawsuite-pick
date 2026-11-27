@@ -1,6 +1,6 @@
 # Image & RAW Decoding Pipeline
 
-SmartCull separates thumbnail generation, screen-fit preview decoding, full-resolution zoom decoding, and full RAW sensor demosaicing into distinct tiers (`DecodeTier`) while strictly bounding disk I/O and RAM per frame.
+RawSuite: Pick separates thumbnail generation, screen-fit preview decoding, full-resolution zoom decoding, and full RAW sensor demosaicing into distinct tiers (`DecodeTier`) while strictly bounding disk I/O and RAM per frame.
 
 ## Supported Formats
 
@@ -24,7 +24,7 @@ Reading an entire 70 MB `.ARW` file or decoding a 60 MP `JpgFromRaw` just for a 
 
 ## Compact `SCJ1` Disk Thumbnail Cache
 
-Thumbnails are cached under `%LOCALAPPDATA%\smart-cull\cache\thumbs\` as `<blake3(path + size + mtime)>.scj` containing a 20-byte `SCJ1` header + quality-86 JPEG payload (~18 KB per image instead of 272 KB uncompressed RGBA). Even **25,000 cached thumbnails** occupy only ~450 MB on disk and decode back to RGBA in `<1 ms`.
+Thumbnails are cached under `%LOCALAPPDATA%\rawsuite-pick\cache\thumbs\` as `<blake3(path + size + mtime)>.scj` containing a 20-byte `SCJ1` header + quality-86 JPEG payload (~18 KB per image instead of 272 KB uncompressed RGBA). Even **25,000 cached thumbnails** occupy only ~450 MB on disk and decode back to RGBA in `<1 ms`.
 
 ## Lazy Folder Scanning & EXIF Hydration ([src/scanner.rs](../src/scanner.rs), [src/pipeline.rs](../src/pipeline.rs))
 

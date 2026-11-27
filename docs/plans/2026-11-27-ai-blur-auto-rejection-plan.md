@@ -1,14 +1,14 @@
-# AI-Based Blurry Image Auto-Rejection Plan — SmartCull
+# AI-Based Blurry Image Auto-Rejection Plan — RawSuite: Pick
 
 **Date:** 2026-11-27  
 **Status:** Planned  
-**Target Crates:** `smart-cull-core`, `smart-cull-io`, `smart-cull-gpu`, `smart-cull-app`
+**Target Crates:** `rawsuite-pick-core`, `rawsuite-pick-io`, `rawsuite-pick-gpu`, `rawsuite-pick-app`
 
 ---
 
 ## 1. Goals & Scope
 
-Automatically detect and flag genuinely out-of-focus / motion-blurred images as `CullFlag::Rejected` (never permanently deleted — still protected by SmartCull's Recycle-Bin-safe workflow) while enforcing **strict safeguards** so photographers never lose unique moments or intentional creative shots.
+Automatically detect and flag genuinely out-of-focus / motion-blurred images as `CullFlag::Rejected` (never permanently deleted — still protected by RawSuite: Pick's Recycle-Bin-safe workflow) while enforcing **strict safeguards** so photographers never lose unique moments or intentional creative shots.
 
 ---
 
@@ -48,7 +48,7 @@ To prevent catastrophic false rejections:
 
 ---
 
-## 4. UI & Workflow Integration (`smart-cull-app`)
+## 4. UI & Workflow Integration (`rawsuite-pick-app`)
 
 - **Batch Tools → `🔍 Detect Blurry Images`:**
   - Sensitivity presets: `Conservative` (only obvious misses), `Balanced`, `Aggressive`.
@@ -61,11 +61,11 @@ To prevent catastrophic false rejections:
 
 ## 5. Phased Implementation Plan
 
-1. **Phase 1 — Shared ROI & ONNX Infrastructure (`smart-cull-io`):**
+1. **Phase 1 — Shared ROI & ONNX Infrastructure (`rawsuite-pick-io`):**
    - Share YOLO subject/head/eye detector + visual embedding extractor with the Duplicate Grouping pipeline.
 2. **Phase 2 — Blur Scoring & Safeguard Engine:**
    - Implement ISO-normalized ROI sharpness + AI blur classifier + mandatory group-keeper protection invariant (`protect_best_per_group`).
-3. **Phase 3 — Review Modal & Batch Tool UI (`smart-cull-app`):**
+3. **Phase 3 — Review Modal & Batch Tool UI (`rawsuite-pick-app`):**
    - Add Batch Tools action, sensitivity controls, and review modal with eye/subject crop previews.
 4. **Phase 4 — Hardened Tests:**
    - Unit tests verifying the **never-reject-all-of-same-kind** invariant (e.g., 5 blurry shots of the same bird → at most 4 rejected, sharpest 1 always protected), `Picked`/rated immunity, and backward-compatible session persistence.
