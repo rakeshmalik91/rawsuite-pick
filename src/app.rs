@@ -14,8 +14,9 @@ use crate::model::{
     MemoryBudgetStats, SortMode, TrashBatchKind, TrashLogEntry, ViewMode,
 };
 use crate::persistence::{
-    apply_session_to_entries, autodetect_brightroom_path, export_xmp_sidecars, load_folder_session,
-    save_folder_session, save_user_profile, AppPaths, UserProfile,
+    apply_session_to_entries, autodetect_brightroom_path, autodetect_lightroom_path,
+    export_xmp_sidecars, load_folder_session, save_folder_session, save_user_profile, AppPaths,
+    UserProfile,
 };
 use crate::pipeline::{ImagePipeline, PipelineEvent, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES};
 use crate::scanner::{scan_folder_fast, sort_entries};
@@ -183,7 +184,8 @@ enum ScanResultMsg {
     },
 }
 
-struct BrightRoomLaunchState {
+struct EditorLaunchState {
+    editor_name: String,
     image_name: String,
     started_at: Instant,
     child: Option<std::process::Child>,
@@ -340,6 +342,7 @@ pub struct SmartCullApp {
     show_help_modal: bool,
     show_preferences_modal: bool,
     brightroom_path_buf: String,
+    lightroom_path_buf: String,
 
     // Viewport zoom / pan / swipe / GPU shader controls
     zoom: f32,
@@ -373,7 +376,7 @@ pub struct SmartCullApp {
     pending_trash_modal: Option<PendingTrashModal>,
     active_trash_job: Option<ActiveTrashJob>,
     active_tool_job: Option<ActiveToolJob>,
-    brightroom_launch: Option<BrightRoomLaunchState>,
+    brightroom_launch: Option<EditorLaunchState>,
     last_folder_watch: Instant,
     folder_watch_in_flight: bool,
     toast: Option<ToastNotice>,
@@ -442,6 +445,17 @@ impl SmartCullApp {
         let mut profile = profile;
         profile.brightroom_path = detected_brightroom;
 
+        let detected_lightroom = profile
+            .lightroom_path
+            .clone()
+            .filter(|p| p.is_file())
+            .or_else(autodetect_lightroom_path);
+        let lightroom_path_buf = detected_lightroom
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        profile.lightroom_path = detected_lightroom;
+
         let mut app = Self {
             app_paths,
             pipeline,
@@ -476,6 +490,7 @@ impl SmartCullApp {
             show_help_modal: false,
             show_preferences_modal: false,
             brightroom_path_buf,
+            lightroom_path_buf,
             zoom: 1.0,
             pan_norm: Vec2::ZERO,
             fit_mode: true,
@@ -1134,7 +1149,8 @@ impl SmartCullApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| "image".to_string());
-                self.brightroom_launch = Some(BrightRoomLaunchState {
+                self.brightroom_launch = Some(EditorLaunchState {
+                    editor_name: "BrightRoom".to_string(),
                     image_name: name.clone(),
                     started_at: Instant::now(),
                     child: Some(child),
@@ -1143,6 +1159,47 @@ impl SmartCullApp {
             }
             Err(e) => {
                 self.set_toast(format!("Failed to launch BrightRoom: {e}"), true);
+            }
+        }
+    }
+
+    fn launch_lightroom(&mut self, image_path: &Path) {
+        let candidate = self
+            .profile
+            .lightroom_path
+            .clone()
+            .filter(|p| p.is_file())
+            .or_else(autodetect_lightroom_path);
+
+        let Some(exe) = candidate else {
+            self.show_preferences_modal = true;
+            self.set_toast(
+                "Lightroom not found — select or Auto-Detect Lightroom executable in Preferences.",
+                true,
+            );
+            return;
+        };
+
+        self.profile.lightroom_path = Some(exe.clone());
+        self.lightroom_path_buf = exe.to_string_lossy().to_string();
+        self.profile_dirty = true;
+
+        match std::process::Command::new(&exe).arg(image_path).spawn() {
+            Ok(child) => {
+                let name = image_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "image".to_string());
+                self.brightroom_launch = Some(EditorLaunchState {
+                    editor_name: "Lightroom".to_string(),
+                    image_name: name.clone(),
+                    started_at: Instant::now(),
+                    child: Some(child),
+                });
+                self.set_toast(format!("Opening {name} in Lightroom..."), false);
+            }
+            Err(e) => {
+                self.set_toast(format!("Failed to launch Lightroom: {e}"), true);
             }
         }
     }
@@ -2441,8 +2498,22 @@ impl SmartCullApp {
                         .on_hover_text("Open selected photo in BrightRoom RAW Editor [Ctrl+E]")
                         .clicked()
                     {
-                        if let Some(p) = selected_path_for_edit {
-                            self.launch_brightroom(&p);
+                        if let Some(p) = &selected_path_for_edit {
+                            self.launch_brightroom(p);
+                        }
+                    }
+                    ui.add_space(4.0);
+                    if ui
+                        .add_enabled(
+                            selected_path_for_edit.is_some(),
+                            egui::Button::new("📷 Edit in Lightroom")
+                                .min_size(Vec2::new(ui.available_width(), 30.0)),
+                        )
+                        .on_hover_text("Open selected photo in Adobe Lightroom")
+                        .clicked()
+                    {
+                        if let Some(p) = &selected_path_for_edit {
+                            self.launch_lightroom(p);
                         }
                     }
                 });
@@ -3687,9 +3758,10 @@ impl SmartCullApp {
         }
 
         if let Some(launch) = &self.brightroom_launch {
+            let editor = launch.editor_name.clone();
             let name = launch.image_name.clone();
             let mut dismiss = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-            egui::Window::new("🎨 Opening in BrightRoom")
+            egui::Window::new(format!("Opening in {editor}"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -3699,7 +3771,7 @@ impl SmartCullApp {
                         ui.add(egui::Spinner::new().size(20.0));
                         ui.vertical(|ui| {
                             ui.label(
-                                RichText::new(format!("Opening {name} in BrightRoom..."))
+                                RichText::new(format!("Opening {name} in {editor}..."))
                                     .size(13.5)
                                     .strong(),
                             );
@@ -3864,6 +3936,66 @@ impl SmartCullApp {
                                 self.set_toast("Detected BrightRoom executable.", false);
                             } else {
                                 self.set_toast("Could not auto-detect BrightRoom.", true);
+                            }
+                        }
+                    });
+
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new("External Editor — Adobe Lightroom")
+                            .strong()
+                            .size(14.0),
+                    );
+                    ui.add_space(4.0);
+                    let lr_valid = self
+                        .profile
+                        .lightroom_path
+                        .as_ref()
+                        .is_some_and(|p| p.is_file());
+                    if lr_valid {
+                        ui.label(
+                            RichText::new("● Connected to Lightroom")
+                                .size(12.0)
+                                .color(Color32::from_rgb(52, 211, 153)),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("● Lightroom executable not found")
+                                .size(12.0)
+                                .color(Color32::from_rgb(251, 191, 36)),
+                        );
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut self.lightroom_path_buf)
+                                .hint_text("Path to Lightroom executable...")
+                                .desired_width(290.0),
+                        );
+                        if edit.changed() {
+                            let trimmed = self.lightroom_path_buf.trim();
+                            self.profile.lightroom_path = if trimmed.is_empty() {
+                                None
+                            } else {
+                                Some(PathBuf::from(trimmed))
+                            };
+                            self.profile_dirty = true;
+                        }
+                        if ui.button("Browse...").clicked() {
+                            if let Some(file) = rfd::FileDialog::new().pick_file() {
+                                self.lightroom_path_buf = file.to_string_lossy().to_string();
+                                self.profile.lightroom_path = Some(file);
+                                self.profile_dirty = true;
+                            }
+                        }
+                        if ui.button("Auto-Detect").clicked() {
+                            if let Some(found) = autodetect_lightroom_path() {
+                                self.lightroom_path_buf = found.to_string_lossy().to_string();
+                                self.profile.lightroom_path = Some(found);
+                                self.profile_dirty = true;
+                                self.set_toast("Detected Lightroom executable.", false);
+                            } else {
+                                self.set_toast("Could not auto-detect Lightroom.", true);
                             }
                         }
                     });

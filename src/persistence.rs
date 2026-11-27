@@ -59,6 +59,8 @@ pub struct UserProfile {
     pub active_folder_index: usize,
     #[serde(default)]
     pub brightroom_path: Option<PathBuf>,
+    #[serde(default)]
+    pub lightroom_path: Option<PathBuf>,
 }
 
 impl Default for UserProfile {
@@ -80,6 +82,7 @@ impl Default for UserProfile {
             last_opened_folders: Vec::new(),
             active_folder_index: 0,
             brightroom_path: None,
+            lightroom_path: None,
         }
     }
 }
@@ -153,6 +156,39 @@ pub fn autodetect_brightroom_path() -> Option<PathBuf> {
         }
     }
 
+    None
+}
+
+/// Searches standard Adobe Lightroom Classic / Lightroom install locations.
+pub fn autodetect_lightroom_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Some(base) = std::env::var_os(env_key) {
+                let root = PathBuf::from(base);
+                for candidate in [
+                    root.join("Adobe/Adobe Lightroom Classic/Lightroom.exe"),
+                    root.join("Adobe/Adobe Lightroom/lightroom.exe"),
+                    root.join("Adobe/Adobe Lightroom CC/lightroom.exe"),
+                ] {
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for candidate in [
+            Path::new("/Applications/Adobe Lightroom Classic/Adobe Lightroom Classic.app/Contents/MacOS/Adobe Lightroom Classic"),
+            Path::new("/Applications/Adobe Lightroom CC/Adobe Lightroom.app/Contents/MacOS/Adobe Lightroom"),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate.to_path_buf());
+            }
+        }
+    }
     None
 }
 
