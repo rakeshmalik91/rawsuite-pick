@@ -1164,6 +1164,9 @@ impl SmartCullApp {
         let Some(tab) = self.tabs.get_mut(tab_idx) else {
             return;
         };
+        if tab.is_scanning {
+            return;
+        }
         if let Some(folder) = &tab.folder {
             let last_name = tab.selected_entry().map(|e| e.file_name.clone());
             let _ = save_folder_session(
