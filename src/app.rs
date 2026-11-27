@@ -176,6 +176,17 @@ enum ScanResultMsg {
         entries: Vec<ImageEntry>,
         elapsed_ms: f32,
     },
+    FolderRefresh {
+        tab_id: u64,
+        folder: PathBuf,
+        entries: Vec<ImageEntry>,
+    },
+}
+
+struct BrightRoomLaunchState {
+    image_name: String,
+    started_at: Instant,
+    child: Option<std::process::Child>,
 }
 
 struct FolderTab {
@@ -362,6 +373,9 @@ pub struct SmartCullApp {
     pending_trash_modal: Option<PendingTrashModal>,
     active_trash_job: Option<ActiveTrashJob>,
     active_tool_job: Option<ActiveToolJob>,
+    brightroom_launch: Option<BrightRoomLaunchState>,
+    last_folder_watch: Instant,
+    folder_watch_in_flight: bool,
     toast: Option<ToastNotice>,
 }
 
@@ -490,6 +504,9 @@ impl SmartCullApp {
             pending_trash_modal: None,
             active_trash_job: None,
             active_tool_job: None,
+            brightroom_launch: None,
+            last_folder_watch: Instant::now(),
+            folder_watch_in_flight: false,
             toast: None,
         };
 
@@ -785,6 +802,157 @@ impl SmartCullApp {
                         );
                     }
                 }
+                ScanResultMsg::FolderRefresh {
+                    tab_id,
+                    folder,
+                    entries: scanned_entries,
+                } => {
+                    self.folder_watch_in_flight = false;
+                    let Some(tab_pos) = self.tabs.iter().position(|t| t.id == tab_id) else {
+                        continue;
+                    };
+                    if self.tabs[tab_pos].folder.as_ref() != Some(&folder)
+                        || self.tabs[tab_pos].is_scanning
+                    {
+                        continue;
+                    }
+
+                    let old_paths: HashSet<PathBuf> = self.tabs[tab_pos]
+                        .all_entries
+                        .iter()
+                        .map(|e| e.path.clone())
+                        .collect();
+                    let new_paths: HashSet<PathBuf> =
+                        scanned_entries.iter().map(|e| e.path.clone()).collect();
+
+                    if old_paths == new_paths {
+                        continue;
+                    }
+
+                    let added_count = new_paths.difference(&old_paths).count();
+                    let removed_count = old_paths.difference(&new_paths).count();
+
+                    let prev_selected_name = self.tabs[tab_pos]
+                        .selected_entry()
+                        .map(|e| e.file_name.clone());
+                    let prev_selected_path = self.tabs[tab_pos]
+                        .selected_entry()
+                        .map(|e| e.path.clone());
+
+                    let mut existing_map: HashMap<PathBuf, ImageEntry> = self.tabs[tab_pos]
+                        .all_entries
+                        .drain(..)
+                        .map(|e| (e.path.clone(), e))
+                        .collect();
+
+                    let session = load_folder_session(&self.app_paths, &folder);
+                    let mut new_only: Vec<ImageEntry> = Vec::new();
+                    let mut merged: Vec<ImageEntry> = Vec::with_capacity(scanned_entries.len());
+
+                    for entry in scanned_entries {
+                        if let Some(old_entry) = existing_map.remove(&entry.path) {
+                            merged.push(old_entry);
+                        } else {
+                            new_only.push(entry);
+                        }
+                    }
+
+                    if !new_only.is_empty() {
+                        apply_session_to_entries(&session, &mut new_only);
+                    }
+                    let new_exif: Vec<(PathBuf, bool)> =
+                        new_only.iter().map(|e| (e.path.clone(), e.is_raw)).collect();
+                    merged.extend(new_only);
+
+                    sort_entries(&mut merged, self.tabs[tab_pos].sort_mode);
+                    self.tabs[tab_pos].all_entries = merged;
+                    self.tabs[tab_pos]
+                        .duplicate_paths
+                        .retain(|p| new_paths.contains(p));
+                    self.tabs[tab_pos].rebuild_visible_list(prev_selected_name.as_deref());
+
+                    if tab_pos == self.active_tab_idx {
+                        let thumb_items: Vec<(usize, PathBuf, String)> = self.tabs[tab_pos]
+                            .visible_indices
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(vis_idx, &entry_idx)| {
+                                let e = self.tabs[tab_pos].all_entries.get(entry_idx)?;
+                                if !old_paths.contains(&e.path) {
+                                    Some((vis_idx, e.path.clone(), e.fingerprint()))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                        if !thumb_items.is_empty() {
+                            self.pipeline.enqueue_thumbnails(self.thumb_epoch, &thumb_items);
+                        }
+                        if !new_exif.is_empty() {
+                            self.pipeline.enqueue_exif_batches(tab_id, new_exif);
+                        }
+                        let cur_sel_path = self.tabs[tab_pos]
+                            .selected_entry()
+                            .map(|e| e.path.clone());
+                        if cur_sel_path != prev_selected_path {
+                            self.trigger_current_decode();
+                        }
+                        self.set_toast(
+                            format!(
+                                "Folder updated (+{added_count} added, -{removed_count} removed)"
+                            ),
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Periodic background folder watch for added/deleted files
+        if !self.folder_watch_in_flight
+            && self.active_trash_job.is_none()
+            && self.last_folder_watch.elapsed() >= Duration::from_secs(2)
+        {
+            if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+                if !tab.is_scanning {
+                    if let Some(folder) = tab.folder.clone() {
+                        self.last_folder_watch = Instant::now();
+                        self.folder_watch_in_flight = true;
+                        let tab_id = tab.id;
+                        let recursive = tab.recursive_scan;
+                        let tx = self.scan_tx.clone();
+                        let ctx_clone = ctx.clone();
+                        std::thread::Builder::new()
+                            .name(format!("sc-folder-watch-{tab_id}"))
+                            .spawn(move || {
+                                let entries = scan_folder_fast(&folder, recursive);
+                                let _ = tx.send(ScanResultMsg::FolderRefresh {
+                                    tab_id,
+                                    folder,
+                                    entries,
+                                });
+                                ctx_clone.request_repaint();
+                            })
+                            .ok();
+                    }
+                }
+            }
+        }
+
+        // Update BrightRoom launch loading state
+        if let Some(launch) = &mut self.brightroom_launch {
+            let elapsed = launch.started_at.elapsed();
+            let exited_early = launch
+                .child
+                .as_mut()
+                .and_then(|c| c.try_wait().ok().flatten())
+                .is_some();
+            if (exited_early && elapsed >= Duration::from_millis(600))
+                || elapsed >= Duration::from_secs(3)
+            {
+                self.brightroom_launch = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(50));
             }
         }
 
@@ -961,11 +1129,16 @@ impl SmartCullApp {
         self.profile_dirty = true;
 
         match std::process::Command::new(&exe).arg(image_path).spawn() {
-            Ok(_) => {
+            Ok(child) => {
                 let name = image_path
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| "image".to_string());
+                self.brightroom_launch = Some(BrightRoomLaunchState {
+                    image_name: name.clone(),
+                    started_at: Instant::now(),
+                    child: Some(child),
+                });
                 self.set_toast(format!("Opening {name} in BrightRoom..."), false);
             }
             Err(e) => {
@@ -2218,21 +2391,6 @@ impl SmartCullApp {
                 req_trash = Some(TrashBatchKind::Unmarked);
             }
 
-            let selected_path_for_edit = self.tab().selected_entry().map(|e| e.path.clone());
-            if ui
-                .add_enabled(
-                    selected_path_for_edit.is_some(),
-                    egui::Button::new("🎨 Edit in BrightRoom")
-                        .min_size(Vec2::new(ui.available_width(), 30.0)),
-                )
-                .on_hover_text("Open selected photo in BrightRoom RAW Editor [Ctrl+E]")
-                .clicked()
-            {
-                if let Some(p) = selected_path_for_edit {
-                    self.launch_brightroom(&p);
-                }
-            }
-
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui
@@ -2253,6 +2411,25 @@ impl SmartCullApp {
                     }
                 }
             });
+
+            ui.separator();
+            ui.label(RichText::new("External Editor").strong().size(12.5));
+            ui.add_space(4.0);
+
+            let selected_path_for_edit = self.tab().selected_entry().map(|e| e.path.clone());
+            if ui
+                .add_enabled(
+                    selected_path_for_edit.is_some(),
+                    egui::Button::new("🎨 Edit in BrightRoom")
+                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                )
+                .on_hover_text("Open selected photo in BrightRoom RAW Editor [Ctrl+E]")
+                .clicked()
+            {
+                if let Some(p) = selected_path_for_edit {
+                    self.launch_brightroom(&p);
+                }
+            }
 
             ui.separator();
             let dup_count = self.tab().duplicate_paths.len();
@@ -3490,6 +3667,42 @@ impl SmartCullApp {
                 self.start_pending_trash(ctx);
             } else if cancel {
                 self.pending_trash_modal = None;
+            }
+        }
+
+        if let Some(launch) = &self.brightroom_launch {
+            let name = launch.image_name.clone();
+            let mut dismiss = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            egui::Window::new("🎨 Opening in BrightRoom")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size(Vec2::new(360.0, 96.0))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(20.0));
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(format!("Opening {name} in BrightRoom..."))
+                                    .size(13.5)
+                                    .strong(),
+                            );
+                            ui.label(
+                                RichText::new("Launching external RAW editor...")
+                                    .size(11.5)
+                                    .color(Color32::from_rgb(160, 170, 185)),
+                            );
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Dismiss").clicked() {
+                            dismiss = true;
+                        }
+                    });
+                });
+            if dismiss {
+                self.brightroom_launch = None;
             }
         }
 
