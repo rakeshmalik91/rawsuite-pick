@@ -2204,22 +2204,22 @@ impl SmartCullApp {
         let mut raw_toggled = false;
 
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = 4.0;
 
             if let Some(logo) = &self.splash_logo {
-                ui.image((logo.id(), Vec2::splat(22.0)));
+                ui.image((logo.id(), Vec2::splat(20.0)));
             }
             ui.label(
                 RichText::new("SmartCull")
                     .strong()
-                    .size(15.0)
+                    .size(14.5)
                     .color(Color32::from_rgb(241, 245, 249)),
             );
 
             ui.separator();
 
             if ui
-                .button(RichText::new("📂 Open Folder").strong())
+                .button(RichText::new("📂").strong())
                 .on_hover_text("Open folder in active tab (Ctrl+O)")
                 .clicked()
             {
@@ -2229,7 +2229,7 @@ impl SmartCullApp {
             {
                 let tab = self.tab_mut();
                 if ui
-                    .checkbox(&mut tab.recursive_scan, "Subfolders")
+                    .checkbox(&mut tab.recursive_scan, "Sub")
                     .on_hover_text("Include subfolders on folder scan")
                     .changed()
                 {
@@ -2239,10 +2239,13 @@ impl SmartCullApp {
 
             ui.separator();
 
-            ui.selectable_value(&mut self.view_mode, ViewMode::Loupe, "Loupe [E]");
-            ui.selectable_value(&mut self.view_mode, ViewMode::Grid, "Grid [G]");
+            ui.selectable_value(&mut self.view_mode, ViewMode::Loupe, "▢")
+                .on_hover_text("Loupe view [E]");
+            ui.selectable_value(&mut self.view_mode, ViewMode::Grid, "⊞")
+                .on_hover_text("Grid view [G]");
             if ui
-                .selectable_value(&mut self.view_mode, ViewMode::Compare, "2-Up [C]")
+                .selectable_value(&mut self.view_mode, ViewMode::Compare, "◫")
+                .on_hover_text("2-Up Compare view [C]")
                 .clicked()
                 && self.pinned_compare_path.is_none()
             {
@@ -2260,29 +2263,33 @@ impl SmartCullApp {
                     &mut tab.filter_mode,
                     FilterMode::All,
                     format!("All ({total_count})"),
-                );
+                )
+                .on_hover_text("Show all images");
                 ui.selectable_value(
                     &mut tab.filter_mode,
                     FilterMode::Picked,
-                    RichText::new(format!("✓ Picks ({picked})"))
+                    RichText::new(format!("✓ {picked}"))
                         .color(Color32::from_rgb(52, 211, 153)),
-                );
+                )
+                .on_hover_text(format!("Picked ({picked})"));
                 ui.selectable_value(
                     &mut tab.filter_mode,
                     FilterMode::Unmarked,
-                    format!("○ Unmarked ({unmarked})"),
-                );
+                    format!("○ {unmarked}"),
+                )
+                .on_hover_text(format!("Unmarked ({unmarked})"));
                 ui.selectable_value(
                     &mut tab.filter_mode,
                     FilterMode::Rejected,
-                    RichText::new(format!("✕ Rejected ({rejected})"))
+                    RichText::new(format!("✕ {rejected}"))
                         .color(Color32::from_rgb(248, 113, 113)),
-                );
+                )
+                .on_hover_text(format!("Rejected ({rejected})"));
 
                 egui::ComboBox::from_id_salt("star_filter_combo")
-                    .width(88.0)
+                    .width(68.0)
                     .selected_text(match tab.filter_mode {
-                        FilterMode::MinStars(n) => format!("{n}+ Stars"),
+                        FilterMode::MinStars(n) => format!("{n}+ *"),
                         _ => "Stars".to_string(),
                     })
                     .show_ui(ui, |ui| {
@@ -2303,8 +2310,8 @@ impl SmartCullApp {
                 let tab = self.tab_mut();
                 let prev_sort = tab.sort_mode;
                 egui::ComboBox::from_id_salt("sort_combo")
-                    .width(120.0)
-                    .selected_text(format!("Sort: {}", tab.sort_mode.label()))
+                    .width(96.0)
+                    .selected_text(tab.sort_mode.label())
                     .show_ui(ui, |ui| {
                         for mode in [
                             SortMode::FileName,
@@ -2321,7 +2328,7 @@ impl SmartCullApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut tab.search_query)
                         .hint_text("Search...")
-                        .desired_width(105.0),
+                        .desired_width(88.0),
                 );
             }
 
@@ -2336,13 +2343,13 @@ impl SmartCullApp {
             }
             ui.toggle_value(&mut self.inspection.focus_peaking, "Peak")
                 .on_hover_text("GPU Sobel Focus Peaking overlay [K]");
-            ui.toggle_value(&mut self.show_focus_point, "Focus")
+            ui.toggle_value(&mut self.show_focus_point, "AF")
                 .on_hover_text("Show camera AF focus point box overlay");
-            ui.toggle_value(&mut self.subject_tracking_zoom, "Track Zoom")
+            ui.toggle_value(&mut self.subject_tracking_zoom, "Track")
                 .on_hover_text("Center 1:1 zoom (double-click/Z) & navigation on AF subject focus point");
             ui.toggle_value(&mut self.inspection.show_clipping, "Clip")
                 .on_hover_text("Highlight & Shadow clipping overlay [J]");
-            ui.toggle_value(&mut self.show_folder_tree, "Folders")
+            ui.toggle_value(&mut self.show_folder_tree, "Tree")
                 .on_hover_text("Toggle left folder hierarchy panel");
             ui.toggle_value(&mut self.show_filmstrip, "Strip")
                 .on_hover_text("Toggle bottom filmstrip [B]");
@@ -2366,7 +2373,7 @@ impl SmartCullApp {
                 self.show_help_modal = !self.show_help_modal;
             }
             if ui
-                .selectable_label(self.show_about_modal, "ℹ About")
+                .selectable_label(self.show_about_modal, "ℹ")
                 .on_hover_text("About SmartCull")
                 .clicked()
             {
