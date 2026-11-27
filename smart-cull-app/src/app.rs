@@ -349,6 +349,7 @@ pub struct SmartCullApp {
     inspector_width: f32,
     folder_tree_width: f32,
     dir_tree_cache: HashMap<PathBuf, Vec<PathBuf>>,
+    scroll_folder_tree_to_active: bool,
     filmstrip_height: f32,
     is_fullscreen: bool,
     show_help_modal: bool,
@@ -510,6 +511,7 @@ impl SmartCullApp {
             inspector_width,
             folder_tree_width,
             dir_tree_cache: HashMap::new(),
+            scroll_folder_tree_to_active: true,
             filmstrip_height,
             is_fullscreen: false,
             show_help_modal: false,
@@ -646,6 +648,9 @@ impl SmartCullApp {
         activate: bool,
         ctx: egui::Context,
     ) {
+        if activate {
+            self.scroll_folder_tree_to_active = true;
+        }
         let canonical = folder.canonicalize().unwrap_or_else(|_| folder.clone());
         if let Some(existing_idx) = self.tabs.iter().position(|t| {
             t.folder
@@ -689,6 +694,7 @@ impl SmartCullApp {
     }
 
     fn open_folder_in_active_tab(&mut self, folder: PathBuf, ctx: egui::Context) {
+        self.scroll_folder_tree_to_active = true;
         let canonical = folder.canonicalize().unwrap_or_else(|_| folder.clone());
         if let Some(existing_idx) = self.tabs.iter().position(|t| {
             t.folder
@@ -4373,10 +4379,11 @@ impl SmartCullApp {
         ctx: &egui::Context,
         path: &Path,
         label: &str,
-        current_folder: Option<&PathBuf>,
+        current_canon: Option<&Path>,
     ) {
-        let is_current = current_folder.is_some_and(|cur| cur.as_path() == path);
-        let is_ancestor = current_folder.is_some_and(|cur| cur.starts_with(path) && cur.as_path() != path);
+        let dir_canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let is_current = current_canon == Some(dir_canon.as_path());
+        let is_ancestor = current_canon.is_some_and(|c| c.starts_with(&dir_canon) && c != dir_canon);
         let subdirs = self.cached_subdirs(path);
         let id = ui.make_persistent_id(("sc_dir_tree", path));
 
@@ -4389,6 +4396,9 @@ impl SmartCullApp {
                     RichText::new(label)
                 };
                 let resp = ui.selectable_label(is_current, text);
+                if is_current && self.scroll_folder_tree_to_active {
+                    resp.scroll_to_me(Some(egui::Align::Center));
+                }
                 if resp.clicked() {
                     self.open_folder_in_active_tab(path.to_path_buf(), ctx.clone());
                 } else if resp.middle_clicked() {
@@ -4424,6 +4434,9 @@ impl SmartCullApp {
                 RichText::new(label)
             };
             let resp = ui.selectable_label(is_current, text);
+            if is_current && self.scroll_folder_tree_to_active {
+                resp.scroll_to_me(Some(egui::Align::Center));
+            }
             if resp.clicked() {
                 self.open_folder_in_active_tab(path.to_path_buf(), ctx.clone());
             } else if resp.middle_clicked() {
@@ -4452,13 +4465,16 @@ impl SmartCullApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| child.display().to_string());
-                self.render_dir_node(ui, ctx, &child, &child_label, current_folder);
+                self.render_dir_node(ui, ctx, &child, &child_label, current_canon);
             }
         });
     }
 
     fn render_folder_tree_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let current_folder = self.tab().folder.clone();
+        let current_canon = current_folder
+            .as_ref()
+            .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
         egui::CollapsingHeader::new(RichText::new("Folders").strong())
             .default_open(true)
             .show(ui, |ui| {
@@ -4499,7 +4515,7 @@ impl SmartCullApp {
                                         ctx,
                                         &root,
                                         &label,
-                                        current_folder.as_ref(),
+                                        current_canon.as_deref(),
                                     );
                                 }
                             }
@@ -4507,10 +4523,11 @@ impl SmartCullApp {
                         #[cfg(not(windows))]
                         {
                             let root = PathBuf::from("/");
-                            self.render_dir_node(ui, ctx, &root, "/", current_folder.as_ref());
+                            self.render_dir_node(ui, ctx, &root, "/", current_canon.as_deref());
                         }
                     });
             });
+        self.scroll_folder_tree_to_active = false;
     }
 }
 
