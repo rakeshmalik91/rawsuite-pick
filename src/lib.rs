@@ -3,6 +3,7 @@
 //! and Recycle-Bin-safe trash handling.
 
 pub mod app;
+pub mod batch_tools;
 pub mod decoder;
 pub mod focus_point;
 pub mod gpu_canvas;

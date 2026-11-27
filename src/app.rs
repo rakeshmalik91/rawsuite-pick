@@ -2,6 +2,9 @@
 //! IPC handling, GPU darkroom viewport, virtualized filmstrip/grid, large Flag/Reject/Star
 //! controls, and Recycle-Bin-safe trash modal.
 
+use crate::batch_tools::{
+    execute_rename_plan, find_exact_duplicates, plan_date_taken_renames, DuplicateScanResult,
+};
 use crate::gpu_canvas::{
     GpuImageKey, GpuUploaderHandle, GpuViewportState, InspectionSettings, ViewportPaintCallback,
     MAX_MAIN_VRAM_BYTES,
@@ -139,6 +142,22 @@ struct ActiveTrashJob {
     rx: Receiver<TrashOutcome>,
 }
 
+enum ToolJobResult {
+    Renamed {
+        tab_id: u64,
+        result: Result<Vec<(PathBuf, PathBuf)>, String>,
+    },
+    DuplicatesFound {
+        tab_id: u64,
+        result: DuplicateScanResult,
+    },
+}
+
+struct ActiveToolJob {
+    label: &'static str,
+    rx: Receiver<ToolJobResult>,
+}
+
 struct ToastNotice {
     message: String,
     is_error: bool,
@@ -167,6 +186,7 @@ struct FolderTab {
     filter_mode: FilterMode,
     sort_mode: SortMode,
     search_query: String,
+    duplicate_paths: HashSet<PathBuf>,
     trash_history: Vec<TrashLogEntry>,
     session_dirty: bool,
     last_session_save: Instant,
@@ -192,6 +212,7 @@ impl FolderTab {
             filter_mode: FilterMode::All,
             sort_mode: SortMode::FileName,
             search_query: String::new(),
+            duplicate_paths: HashSet::new(),
             trash_history: Vec::new(),
             session_dirty: false,
             last_session_save: Instant::now(),
@@ -257,6 +278,7 @@ impl FolderTab {
     fn retain_after_trash(&mut self, moved_set: &HashSet<PathBuf>) {
         let prev_selected_name = self.selected_entry().map(|e| e.file_name.clone());
         self.all_entries.retain(|e| !moved_set.contains(&e.path));
+        self.duplicate_paths.retain(|p| !moved_set.contains(p));
         self.session_dirty = true;
         self.rebuild_visible_list(prev_selected_name.as_deref());
     }
@@ -332,6 +354,7 @@ pub struct SmartCullApp {
     // Confirmation & Notifications
     pending_trash_modal: Option<PendingTrashModal>,
     active_trash_job: Option<ActiveTrashJob>,
+    active_tool_job: Option<ActiveToolJob>,
     toast: Option<ToastNotice>,
 }
 
@@ -446,6 +469,7 @@ impl SmartCullApp {
             scroll_filmstrip_to_selected: false,
             pending_trash_modal: None,
             active_trash_job: None,
+            active_tool_job: None,
             toast: None,
         };
 
@@ -569,6 +593,7 @@ impl SmartCullApp {
         tab.is_scanning = true;
         tab.all_entries.clear();
         tab.visible_indices.clear();
+        tab.duplicate_paths.clear();
         tab.selected_visible_pos = 0;
 
         let tx = self.scan_tx.clone();
@@ -858,6 +883,15 @@ impl SmartCullApp {
         {
             self.flush_tab_session(self.active_tab_idx);
         }
+
+        if let Some(job) = &self.active_tool_job {
+            if let Ok(msg) = job.rx.try_recv() {
+                self.active_tool_job = None;
+                self.handle_tool_result(msg);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+        }
     }
 
     fn flush_tab_session(&mut self, tab_idx: usize) {
@@ -1109,12 +1143,175 @@ impl SmartCullApp {
 
     fn request_trash_modal(&mut self, kind: TrashBatchKind) {
         let current_idx = self.tab().selected_all_index();
-        let targets = collect_trash_targets(&self.tab().all_entries, current_idx, kind);
+        let targets = if kind == TrashBatchKind::Duplicates {
+            self.tab()
+                .all_entries
+                .iter()
+                .filter(|e| self.tab().duplicate_paths.contains(&e.path))
+                .map(|e| e.path.clone())
+                .collect()
+        } else {
+            collect_trash_targets(&self.tab().all_entries, current_idx, kind)
+        };
         if targets.is_empty() {
             self.set_toast("No matching files to move to Recycle Bin.", false);
             return;
         }
         self.pending_trash_modal = Some(PendingTrashModal { kind, targets });
+    }
+
+    fn start_rename_by_date_job(&mut self, ctx: &egui::Context) {
+        if self.active_tool_job.is_some() || self.tab().all_entries.is_empty() {
+            return;
+        }
+        let tab_id = self.tab().id;
+        let entries = self.tab().all_entries.clone();
+        let (tx, rx) = unbounded();
+        let ctx_w = ctx.clone();
+
+        std::thread::Builder::new()
+            .name("sc-tools-rename".to_string())
+            .spawn(move || {
+                let plan = plan_date_taken_renames(&entries);
+                let result = execute_rename_plan(&plan);
+                let _ = tx.send(ToolJobResult::Renamed { tab_id, result });
+                ctx_w.request_repaint();
+            })
+            .ok();
+
+        self.active_tool_job = Some(ActiveToolJob {
+            label: "Renaming files by Date Taken...",
+            rx,
+        });
+    }
+
+    fn start_find_duplicates_job(&mut self, ctx: &egui::Context) {
+        if self.active_tool_job.is_some() || self.tab().all_entries.is_empty() {
+            return;
+        }
+        let tab_id = self.tab().id;
+        let entries = self.tab().all_entries.clone();
+        let (tx, rx) = unbounded();
+        let ctx_w = ctx.clone();
+
+        std::thread::Builder::new()
+            .name("sc-tools-dups".to_string())
+            .spawn(move || {
+                let result = find_exact_duplicates(&entries);
+                let _ = tx.send(ToolJobResult::DuplicatesFound { tab_id, result });
+                ctx_w.request_repaint();
+            })
+            .ok();
+
+        self.active_tool_job = Some(ActiveToolJob {
+            label: "Scanning for exact duplicates...",
+            rx,
+        });
+    }
+
+    fn handle_tool_result(&mut self, msg: ToolJobResult) {
+        match msg {
+            ToolJobResult::Renamed { tab_id, result } => match result {
+                Ok(renamed) => {
+                    let count = renamed.len();
+                    if count == 0 {
+                        self.set_toast("All files are already in Date Taken order.", false);
+                        return;
+                    }
+                    let map: HashMap<PathBuf, PathBuf> = renamed.into_iter().collect();
+                    for old_p in map.keys() {
+                        self.pipeline.evict_path(old_p);
+                        self.thumb_textures.pop(old_p);
+                        self.pending_thumb_frames.remove(old_p);
+                    }
+                    if let Some(pin) = &self.pinned_compare_path {
+                        if let Some(new_pin) = map.get(pin) {
+                            self.pinned_compare_path = Some(new_pin.clone());
+                        }
+                    }
+                    if let Some(tab_pos) = self.tabs.iter().position(|t| t.id == tab_id) {
+                        {
+                            let tab = &mut self.tabs[tab_pos];
+                            let prev_sel = tab.selected_entry().map(|e| {
+                                map.get(&e.path)
+                                    .and_then(|np| np.file_name().map(|n| n.to_string_lossy().to_string()))
+                                    .unwrap_or_else(|| e.file_name.clone())
+                            });
+                            let mut updated_dups = HashSet::new();
+                            for dup in &tab.duplicate_paths {
+                                updated_dups.insert(map.get(dup).cloned().unwrap_or_else(|| dup.clone()));
+                            }
+                            tab.duplicate_paths = updated_dups;
+
+                            for entry in &mut tab.all_entries {
+                                if let Some(new_path) = map.get(&entry.path) {
+                                    entry.path = new_path.clone();
+                                    if let Some(name) = new_path.file_name() {
+                                        entry.file_name = name.to_string_lossy().to_string();
+                                    }
+                                }
+                            }
+                            sort_entries(&mut tab.all_entries, tab.sort_mode);
+                            tab.session_dirty = true;
+                            tab.rebuild_visible_list(prev_sel.as_deref());
+                        }
+                        self.flush_tab_session(tab_pos);
+                        if tab_pos == self.active_tab_idx {
+                            self.thumbs_loaded_for_tab.clear();
+                            self.thumb_epoch = self.pipeline.reset_active_queues();
+                            let thumb_items: Vec<(usize, PathBuf, String)> = self.tabs[tab_pos]
+                                .visible_indices
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(vis_idx, &entry_idx)| {
+                                    let e = self.tabs[tab_pos].all_entries.get(entry_idx)?;
+                                    Some((vis_idx, e.path.clone(), e.fingerprint()))
+                                })
+                                .collect();
+                            self.pipeline.enqueue_thumbnails(self.thumb_epoch, &thumb_items);
+                            self.scroll_filmstrip_to_selected = true;
+                            self.trigger_current_decode();
+                        }
+                    }
+                    self.set_toast(format!("Renamed {count} file(s) in Date Taken order."), false);
+                }
+                Err(e) => {
+                    self.set_toast(format!("Rename failed: {e}"), true);
+                }
+            },
+            ToolJobResult::DuplicatesFound { tab_id, result } => {
+                let dup_set: HashSet<PathBuf> = result.duplicate_paths.into_iter().collect();
+                let dup_count = dup_set.len();
+                if let Some(tab_pos) = self.tabs.iter().position(|t| t.id == tab_id) {
+                    {
+                        let tab = &mut self.tabs[tab_pos];
+                        tab.duplicate_paths = dup_set.clone();
+                        for entry in &mut tab.all_entries {
+                            if dup_set.contains(&entry.path) {
+                                entry.flag = CullFlag::Rejected;
+                            }
+                        }
+                        tab.session_dirty = true;
+                        tab.rebuild_visible_list(None);
+                    }
+                    self.flush_tab_session(tab_pos);
+                    if tab_pos == self.active_tab_idx {
+                        self.trigger_current_decode();
+                    }
+                }
+                if dup_count == 0 {
+                    self.set_toast("No exact duplicate images found in this folder.", false);
+                } else {
+                    self.set_toast(
+                        format!(
+                            "Marked {dup_count} exact duplicate(s) across {} group(s) (kept {} original(s)).",
+                            result.group_count, result.kept_originals
+                        ),
+                        false,
+                    );
+                }
+            }
+        }
     }
 
     fn start_pending_trash(&mut self, ctx: &egui::Context) {
@@ -1969,6 +2166,73 @@ impl SmartCullApp {
                 }
             });
 
+            ui.separator();
+            let dup_count = self.tab().duplicate_paths.len();
+            let has_entries = !self.tab().all_entries.is_empty();
+            let tool_busy = self.active_tool_job.is_some();
+            let mut req_rename = false;
+            let mut req_find_dups = false;
+            egui::CollapsingHeader::new(RichText::new("Batch Tools").strong().size(12.5))
+                .default_open(false)
+                .show(ui, |ui| {
+                    if let Some(job) = &self.active_tool_job {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(14.0));
+                            ui.label(
+                                RichText::new(job.label)
+                                    .size(11.5)
+                                    .color(Color32::from_rgb(56, 189, 248)),
+                            );
+                        });
+                        ui.add_space(4.0);
+                    }
+                    if ui
+                        .add_enabled(
+                            has_entries && !tool_busy,
+                            egui::Button::new("📅 Rename by Date Taken")
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .on_hover_text(
+                            "Prefix files (0001_, 0002_...) in EXIF Date Taken order while retaining original names",
+                        )
+                        .clicked()
+                    {
+                        req_rename = true;
+                    }
+                    ui.add_space(3.0);
+                    if ui
+                        .add_enabled(
+                            has_entries && !tool_busy,
+                            egui::Button::new("🧬 Find Exact Duplicates")
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .on_hover_text(
+                            "Detect byte-identical duplicates (keeps 1 original per group and marks extras as Rejected)",
+                        )
+                        .clicked()
+                    {
+                        req_find_dups = true;
+                    }
+                    ui.add_space(3.0);
+                    if ui
+                        .add_enabled(
+                            dup_count > 0 && !tool_busy,
+                            egui::Button::new(format!("🗑 Move Duplicates to Trash ({dup_count})"))
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .on_hover_text("Move marked exact duplicates to Windows Recycle Bin")
+                        .clicked()
+                    {
+                        req_trash = Some(TrashBatchKind::Duplicates);
+                    }
+                });
+            if req_rename {
+                self.start_rename_by_date_job(&ui.ctx().clone());
+            }
+            if req_find_dups {
+                self.start_find_duplicates_job(&ui.ctx().clone());
+            }
+
             if !trash_history.is_empty() {
                 ui.separator();
                 ui.label(RichText::new("Recent Recycle Bin Log").strong().size(12.0));
@@ -2549,6 +2813,28 @@ impl SmartCullApp {
                             raw_rect.center(),
                             egui::Align2::CENTER_CENTER,
                             "RAW",
+                            FontId::proportional(9.5),
+                            Color32::WHITE,
+                        );
+                    }
+
+                    if self.tabs[self.active_tab_idx]
+                        .duplicate_paths
+                        .contains(&entry.path)
+                    {
+                        let dup_rect = Rect::from_min_size(
+                            Pos2::new(thumb_area.min.x + 3.0, thumb_area.min.y + 3.0),
+                            Vec2::new(29.0, 14.0),
+                        );
+                        ui.painter().rect_filled(
+                            dup_rect,
+                            CornerRadius::same(3),
+                            Color32::from_rgba_unmultiplied(220, 38, 38, 225),
+                        );
+                        ui.painter().text(
+                            dup_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "DUP",
                             FontId::proportional(9.5),
                             Color32::WHITE,
                         );

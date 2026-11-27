@@ -46,6 +46,7 @@ pub fn collect_trash_targets(
             .and_then(|idx| entries.get(idx))
             .map(|e| vec![e.path.clone()])
             .unwrap_or_default(),
+        TrashBatchKind::Duplicates => Vec::new(),
     }
 }
 

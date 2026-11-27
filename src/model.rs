@@ -262,6 +262,7 @@ pub enum TrashBatchKind {
     PickedFlagged,
     Unmarked,
     CurrentOnly,
+    Duplicates,
     LowRated(u8),
 }
 
@@ -272,6 +273,7 @@ impl TrashBatchKind {
             Self::PickedFlagged => "Move Flagged (Picked) Images to Trash",
             Self::Unmarked => "Move Unmarked Images to Trash",
             Self::CurrentOnly => "Move Current Image to Trash",
+            Self::Duplicates => "Move Exact Duplicates to Trash",
             Self::LowRated(_) => "Move Low-Rated Images to Trash",
         }
     }
