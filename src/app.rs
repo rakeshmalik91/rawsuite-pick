@@ -3093,10 +3093,10 @@ impl SmartCullApp {
         let selected_pos = self.tab().selected_visible_pos;
 
         let filmstrip_rect = ui.available_rect_before_wrap();
-        let wheel_delta_y = if ui.rect_contains_pointer(filmstrip_rect) {
-            ui.input(|i| i.smooth_scroll_delta.y)
+        let wheel_delta = if ui.rect_contains_pointer(filmstrip_rect) {
+            ui.input(|i| i.smooth_scroll_delta)
         } else {
-            0.0
+            Vec2::ZERO
         };
 
         egui::ScrollArea::horizontal()
@@ -3104,8 +3104,9 @@ impl SmartCullApp {
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show_viewport(ui, |ui, viewport| {
-                if wheel_delta_y.abs() > 0.1 {
-                    ui.scroll_with_delta(Vec2::new(wheel_delta_y * 8.0, 0.0));
+                let horiz_delta = wheel_delta.y * 40.0 + wheel_delta.x * 4.0;
+                if horiz_delta.abs() > 0.1 {
+                    ui.scroll_with_delta(Vec2::new(horiz_delta, 0.0));
                 }
 
                 let total_w = total as f32 * step_w;
