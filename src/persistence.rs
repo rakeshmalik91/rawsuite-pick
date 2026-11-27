@@ -24,6 +24,14 @@ fn default_filmstrip_height() -> f32 {
     116.0
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ThumbDoubleClickTarget {
+    #[default]
+    BrightRoom,
+    Lightroom,
+    LoupeView,
+}
+
 /// Global user profile stored in the user's home directory (`~/.smart-cull/profile.json`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UserProfile {
@@ -63,6 +71,8 @@ pub struct UserProfile {
     pub lightroom_path: Option<PathBuf>,
     #[serde(default)]
     pub subject_tracking_zoom: bool,
+    #[serde(default)]
+    pub thumb_double_click_app: ThumbDoubleClickTarget,
 }
 
 impl Default for UserProfile {
@@ -86,6 +96,7 @@ impl Default for UserProfile {
             brightroom_path: None,
             lightroom_path: None,
             subject_tracking_zoom: false,
+            thumb_double_click_app: ThumbDoubleClickTarget::BrightRoom,
         }
     }
 }
@@ -380,6 +391,9 @@ mod tests {
         let def = UserProfile::default();
         assert!(def.maximized);
         assert!(def.show_focus_point);
+        assert!(!def.subject_tracking_zoom);
+        assert_eq!(def.thumb_double_click_app, ThumbDoubleClickTarget::BrightRoom);
+        assert!(def.lightroom_path.is_none());
         assert_eq!(def.inspector_width, 275.0);
         assert_eq!(def.filmstrip_height, 116.0);
 
@@ -389,8 +403,20 @@ mod tests {
         assert!(!parsed.maximized);
         assert_eq!(parsed.window_size, [1280.0, 720.0]);
         assert!(parsed.show_focus_point);
+        assert!(!parsed.subject_tracking_zoom);
+        assert_eq!(parsed.thumb_double_click_app, ThumbDoubleClickTarget::BrightRoom);
         assert_eq!(parsed.inspector_width, 275.0);
         assert_eq!(parsed.filmstrip_height, 116.0);
+
+        let mut custom = UserProfile::default();
+        custom.subject_tracking_zoom = true;
+        custom.thumb_double_click_app = ThumbDoubleClickTarget::Lightroom;
+        custom.lightroom_path = Some(PathBuf::from("C:/Program Files/Adobe/Lightroom.exe"));
+        let json = serde_json::to_string(&custom).expect("serialize profile");
+        let roundtrip: UserProfile = serde_json::from_str(&json).expect("roundtrip profile");
+        assert!(roundtrip.subject_tracking_zoom);
+        assert_eq!(roundtrip.thumb_double_click_app, ThumbDoubleClickTarget::Lightroom);
+        assert_eq!(roundtrip.lightroom_path, custom.lightroom_path);
     }
 
     #[test]

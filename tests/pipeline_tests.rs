@@ -116,6 +116,42 @@ fn decode_raw_jpeg_pano_and_png_successfully() {
 }
 
 #[test]
+fn session_last_selected_file_roundtrip_persists_across_reloads() {
+    let dir = test_images_dir();
+    if !dir.is_dir() {
+        return;
+    }
+    let tmp_root = std::env::temp_dir().join(format!("smart_cull_sess_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_root);
+    let paths = AppPaths {
+        thumb_cache_dir: tmp_root.join("cache"),
+        sessions_dir: tmp_root.join("sessions"),
+    };
+    let _ = std::fs::create_dir_all(&paths.sessions_dir);
+
+    let mut entries = scan_folder_fast(&dir, false);
+    assert!(entries.len() >= 3);
+    entries[2].flag = CullFlag::Picked;
+    entries[2].rating = 4;
+    let expected_name = entries[2].file_name.clone();
+
+    save_folder_session(&paths, &dir, &entries, &[], true, Some(expected_name.clone()))
+        .expect("save folder session");
+
+    let loaded = load_folder_session(&paths, &dir);
+    assert_eq!(loaded.last_selected_file.as_deref(), Some(expected_name.as_str()));
+    assert!(loaded.auto_advance);
+
+    let mut fresh = scan_folder_fast(&dir, false);
+    apply_session_to_entries(&loaded, &mut fresh);
+    let restored = fresh.iter().find(|e| e.file_name == expected_name).unwrap();
+    assert_eq!(restored.flag, CullFlag::Picked);
+    assert_eq!(restored.rating, 4);
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
 fn trash_target_collection_and_empty_move_are_safe() {
     let dir = test_images_dir();
     if !dir.is_dir() {

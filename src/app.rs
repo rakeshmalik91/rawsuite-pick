@@ -16,7 +16,7 @@ use crate::model::{
 use crate::persistence::{
     apply_session_to_entries, autodetect_brightroom_path, autodetect_lightroom_path,
     export_xmp_sidecars, load_folder_session, save_folder_session, save_user_profile, AppPaths,
-    UserProfile,
+    ThumbDoubleClickTarget, UserProfile,
 };
 use crate::pipeline::{ImagePipeline, PipelineEvent, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES};
 use crate::scanner::{scan_folder_fast, sort_entries};
@@ -354,6 +354,7 @@ pub struct SmartCullApp {
     prefs_tab: PrefsTab,
     brightroom_path_buf: String,
     lightroom_path_buf: String,
+    thumb_double_click_app: ThumbDoubleClickTarget,
 
     // Viewport zoom / pan / swipe / GPU shader controls
     zoom: f32,
@@ -469,6 +470,8 @@ impl SmartCullApp {
             .unwrap_or_default();
         profile.lightroom_path = detected_lightroom;
 
+        let thumb_double_click_app = profile.thumb_double_click_app;
+
         let mut app = Self {
             app_paths,
             pipeline,
@@ -507,6 +510,7 @@ impl SmartCullApp {
             prefs_tab: PrefsTab::ExternalEditors,
             brightroom_path_buf,
             lightroom_path_buf,
+            thumb_double_click_app,
             zoom: 1.0,
             pan_norm: Vec2::ZERO,
             fit_mode: true,
@@ -1270,6 +1274,14 @@ impl SmartCullApp {
         }
     }
 
+    fn open_in_configured_double_click_app(&mut self, image_path: &Path) {
+        match self.thumb_double_click_app {
+            ThumbDoubleClickTarget::BrightRoom => self.launch_brightroom(image_path),
+            ThumbDoubleClickTarget::Lightroom => self.launch_lightroom(image_path),
+            ThumbDoubleClickTarget::LoupeView => self.view_mode = ViewMode::Loupe,
+        }
+    }
+
     fn set_fullscreen(&mut self, ctx: &egui::Context, fullscreen: bool) {
         self.is_fullscreen = fullscreen;
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
@@ -1302,6 +1314,7 @@ impl SmartCullApp {
         next.show_inspector = self.show_inspector;
         next.show_focus_point = self.show_focus_point;
         next.subject_tracking_zoom = self.subject_tracking_zoom;
+        next.thumb_double_click_app = self.thumb_double_click_app;
         next.inspector_width = self.inspector_width;
         next.filmstrip_height = self.filmstrip_height;
         next.auto_advance = self.auto_advance;
@@ -3127,6 +3140,7 @@ impl SmartCullApp {
         let step_w = card_w + spacing;
 
         let mut clicked_pos = None;
+        let mut double_clicked_path: Option<PathBuf> = None;
         let mut context_action: Option<ThumbContextAction> = None;
         let mut missing_enqueue: Vec<(usize, PathBuf, String)> = Vec::new();
         let selected_pos = self.tab().selected_visible_pos;
@@ -3194,6 +3208,10 @@ impl SmartCullApp {
                     );
                     if resp.clicked() {
                         clicked_pos = Some(vis_pos);
+                    }
+                    if resp.double_clicked() {
+                        clicked_pos = Some(vis_pos);
+                        double_clicked_path = Some(entry.path.clone());
                     }
                     resp.context_menu(|ui| {
                         render_thumb_context_menu(ui, entry_idx, entry, &mut context_action);
@@ -3344,6 +3362,9 @@ impl SmartCullApp {
         }
         if let Some(pos) = clicked_pos {
             self.select_pos(pos, false);
+        }
+        if let Some(path) = double_clicked_path {
+            self.open_in_configured_double_click_app(&path);
         }
         if let Some(action) = context_action {
             self.apply_thumb_context_action(action);
@@ -3725,7 +3746,9 @@ impl SmartCullApp {
         if let Some(pos) = clicked_pos {
             self.select_pos(pos, true);
             if double_clicked {
-                self.view_mode = ViewMode::Loupe;
+                if let Some(path) = self.tab().selected_entry().map(|e| e.path.clone()) {
+                    self.open_in_configured_double_click_app(&path);
+                }
             }
         }
         if let Some(action) = context_action {
@@ -4040,8 +4063,8 @@ impl SmartCullApp {
                 .default_size(pref_size)
                 .min_size(Vec2::new(640.0, 400.0))
                 .show(ctx, |ui| {
-                    ui.set_min_size(Vec2::new(700.0, 410.0));
-                    ui.horizontal(|ui| {
+                    ui.set_min_size(Vec2::new(700.0, 420.0));
+                    ui.horizontal_top(|ui| {
                         // Left sidebar tabs
                         ui.vertical(|ui| {
                             ui.set_width(160.0);
@@ -4065,8 +4088,10 @@ impl SmartCullApp {
 
                         ui.separator();
 
-                        // Right content area
-                        ui.vertical(|ui| {
+                        // Right content area (explicitly sized so ScrollArea doesn't collapse to left sidebar height)
+                        let right_w = (ui.available_width()).max(460.0);
+                        let right_h = (ui.available_height()).max(390.0);
+                        ui.allocate_ui(Vec2::new(right_w, right_h), |ui| {
                             egui::ScrollArea::vertical()
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| match self.prefs_tab {
@@ -4207,6 +4232,43 @@ impl SmartCullApp {
                                                 );
                                             }
                                         }
+                                    });
+
+                                    ui.add_space(14.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+
+                                    ui.label(
+                                        RichText::new("Thumbnail Double-Click Action")
+                                            .strong()
+                                            .size(14.0),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Double-clicking a thumbnail opens in:");
+                                        egui::ComboBox::from_id_salt("thumb_dblclick_combo")
+                                            .selected_text(match self.thumb_double_click_app {
+                                                ThumbDoubleClickTarget::BrightRoom => "BrightRoom (Default)",
+                                                ThumbDoubleClickTarget::Lightroom => "Adobe Lightroom",
+                                                ThumbDoubleClickTarget::LoupeView => "Loupe View",
+                                            })
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut self.thumb_double_click_app,
+                                                    ThumbDoubleClickTarget::BrightRoom,
+                                                    "BrightRoom (Default)",
+                                                );
+                                                ui.selectable_value(
+                                                    &mut self.thumb_double_click_app,
+                                                    ThumbDoubleClickTarget::Lightroom,
+                                                    "Adobe Lightroom",
+                                                );
+                                                ui.selectable_value(
+                                                    &mut self.thumb_double_click_app,
+                                                    ThumbDoubleClickTarget::LoupeView,
+                                                    "Loupe View",
+                                                );
+                                            });
                                     });
                                 }
                                 PrefsTab::Workspace => {
