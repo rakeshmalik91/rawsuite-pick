@@ -3132,18 +3132,29 @@ impl SmartCullApp {
         let selected_pos = self.tab().selected_visible_pos;
 
         let filmstrip_rect = ui.available_rect_before_wrap();
-        let wheel_delta = if ui.rect_contains_pointer(filmstrip_rect) {
-            ui.input(|i| i.smooth_scroll_delta)
+        let (wheel_delta, middle_drag_x) = if ui.rect_contains_pointer(filmstrip_rect) {
+            ui.input(|i| {
+                let mid = if i.pointer.button_down(egui::PointerButton::Middle) {
+                    i.pointer.delta().x
+                } else {
+                    0.0
+                };
+                (i.smooth_scroll_delta, mid)
+            })
         } else {
-            Vec2::ZERO
+            (Vec2::ZERO, 0.0)
         };
+        if middle_drag_x.abs() > 0.0 {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
 
         egui::ScrollArea::horizontal()
             .id_salt(("filmstrip_scroll", self.tab().id))
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show_viewport(ui, |ui, viewport| {
-                let horiz_delta = wheel_delta.y * 40.0 + wheel_delta.x * 4.0;
+                let horiz_delta =
+                    wheel_delta.y * 400.0 + wheel_delta.x * 40.0 + middle_drag_x * 2.0;
                 if horiz_delta.abs() > 0.1 {
                     ui.scroll_with_delta(Vec2::new(horiz_delta, 0.0));
                 }
