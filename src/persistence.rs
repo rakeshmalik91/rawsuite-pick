@@ -57,6 +57,8 @@ pub struct UserProfile {
     pub last_opened_folders: Vec<PathBuf>,
     #[serde(default)]
     pub active_folder_index: usize,
+    #[serde(default)]
+    pub brightroom_path: Option<PathBuf>,
 }
 
 impl Default for UserProfile {
@@ -77,8 +79,81 @@ impl Default for UserProfile {
             view_mode: ViewMode::Loupe,
             last_opened_folders: Vec::new(),
             active_folder_index: 0,
+            brightroom_path: None,
         }
     }
+}
+
+/// Searches sibling project folders, executable directory, PATH, and standard install locations
+/// to auto-detect the BrightRoom RAW editor binary (`brightroom-app`).
+pub fn autodetect_brightroom_path() -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        "brightroom-app.exe"
+    } else {
+        "brightroom-app"
+    };
+    let alt_name = if cfg!(windows) {
+        "brightroom.exe"
+    } else {
+        "brightroom"
+    };
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(cur_exe) = std::env::current_exe() {
+        let mut p = cur_exe.parent().map(Path::to_path_buf);
+        for _ in 0..4 {
+            if let Some(dir) = p {
+                roots.push(dir.clone());
+                p = dir.parent().map(Path::to_path_buf);
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.clone());
+        if let Some(parent) = cwd.parent() {
+            roots.push(parent.to_path_buf());
+        }
+    }
+
+    for root in &roots {
+        for candidate in [
+            root.join(exe_name),
+            root.join(alt_name),
+            root.join("bright-room/target/release").join(exe_name),
+            root.join("bright-room/target/debug").join(exe_name),
+            root.join("brightroom/target/release").join(exe_name),
+            root.join("brightroom/target/debug").join(exe_name),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in [exe_name, alt_name] {
+                let c = dir.join(name);
+                if c.is_file() {
+                    return Some(c);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        for env_key in ["LOCALAPPDATA", "ProgramFiles"] {
+            if let Some(base) = std::env::var_os(env_key) {
+                let c = PathBuf::from(base).join("BrightRoom").join(exe_name);
+                if c.is_file() {
+                    return Some(c);
+                }
+            }
+        }
+    }
+
+    None
 }
 
 pub fn user_profile_path() -> PathBuf {
@@ -277,5 +352,15 @@ mod tests {
         assert!(parsed.show_focus_point);
         assert_eq!(parsed.inspector_width, 275.0);
         assert_eq!(parsed.filmstrip_height, 116.0);
+    }
+
+    #[test]
+    fn autodetect_brightroom_finds_sibling_release_if_present() {
+        let sibling = Path::new("../bright-room/target/release/brightroom-app.exe");
+        if sibling.is_file() {
+            let detected = autodetect_brightroom_path();
+            assert!(detected.is_some(), "expected BrightRoom to be auto-detected");
+            assert!(detected.unwrap().is_file());
+        }
     }
 }

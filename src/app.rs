@@ -14,8 +14,8 @@ use crate::model::{
     MemoryBudgetStats, SortMode, TrashBatchKind, TrashLogEntry, ViewMode,
 };
 use crate::persistence::{
-    apply_session_to_entries, export_xmp_sidecars, load_folder_session, save_folder_session,
-    save_user_profile, AppPaths, UserProfile,
+    apply_session_to_entries, autodetect_brightroom_path, export_xmp_sidecars, load_folder_session,
+    save_folder_session, save_user_profile, AppPaths, UserProfile,
 };
 use crate::pipeline::{ImagePipeline, PipelineEvent, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES};
 use crate::scanner::{scan_folder_fast, sort_entries};
@@ -43,6 +43,7 @@ enum ThumbContextAction {
     SetFlag(usize, CullFlag),
     SetRating(usize, u8),
     PinCompare(PathBuf, String),
+    EditInBrightRoom(PathBuf),
     OpenContainingFolder(PathBuf),
     TrashSingle(usize, PathBuf),
 }
@@ -109,6 +110,10 @@ fn render_thumb_context_menu(
             entry.path.clone(),
             entry.file_name.clone(),
         ));
+        ui.close();
+    }
+    if ui.button("🎨 Edit in BrightRoom").clicked() {
+        *out = Some(ThumbContextAction::EditInBrightRoom(entry.path.clone()));
         ui.close();
     }
     if ui.button("📂 Open Containing Folder").clicked() {
@@ -322,6 +327,8 @@ pub struct SmartCullApp {
     filmstrip_height: f32,
     is_fullscreen: bool,
     show_help_modal: bool,
+    show_preferences_modal: bool,
+    brightroom_path_buf: String,
 
     // Viewport zoom / pan / swipe / GPU shader controls
     zoom: f32,
@@ -409,6 +416,17 @@ impl SmartCullApp {
             .cloned()
             .collect();
         let saved_active_idx = profile.active_folder_index;
+        let detected_brightroom = profile
+            .brightroom_path
+            .clone()
+            .filter(|p| p.is_file())
+            .or_else(autodetect_brightroom_path);
+        let brightroom_path_buf = detected_brightroom
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let mut profile = profile;
+        profile.brightroom_path = detected_brightroom;
 
         let mut app = Self {
             app_paths,
@@ -442,6 +460,8 @@ impl SmartCullApp {
             filmstrip_height,
             is_fullscreen: false,
             show_help_modal: false,
+            show_preferences_modal: false,
+            brightroom_path_buf,
             zoom: 1.0,
             pan_norm: Vec2::ZERO,
             fit_mode: true,
@@ -916,6 +936,41 @@ impl SmartCullApp {
     fn flush_all_sessions(&mut self) {
         for i in 0..self.tabs.len() {
             self.flush_tab_session(i);
+        }
+    }
+
+    fn launch_brightroom(&mut self, image_path: &Path) {
+        let candidate = self
+            .profile
+            .brightroom_path
+            .clone()
+            .filter(|p| p.is_file())
+            .or_else(autodetect_brightroom_path);
+
+        let Some(exe) = candidate else {
+            self.show_preferences_modal = true;
+            self.set_toast(
+                "BrightRoom not found — select or Auto-Detect brightroom-app in Preferences.",
+                true,
+            );
+            return;
+        };
+
+        self.profile.brightroom_path = Some(exe.clone());
+        self.brightroom_path_buf = exe.to_string_lossy().to_string();
+        self.profile_dirty = true;
+
+        match std::process::Command::new(&exe).arg(image_path).spawn() {
+            Ok(_) => {
+                let name = image_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "image".to_string());
+                self.set_toast(format!("Opening {name} in BrightRoom..."), false);
+            }
+            Err(e) => {
+                self.set_toast(format!("Failed to launch BrightRoom: {e}"), true);
+            }
         }
     }
 
@@ -1458,6 +1513,16 @@ impl SmartCullApp {
             self.close_tab(self.active_tab_idx);
             return;
         }
+        if input.modifiers.ctrl && input.key_pressed(egui::Key::E) {
+            if let Some(sel) = self.tab().selected_entry().cloned() {
+                self.launch_brightroom(&sel.path);
+            }
+            return;
+        }
+        if input.modifiers.ctrl && input.key_pressed(egui::Key::Comma) {
+            self.show_preferences_modal = !self.show_preferences_modal;
+            return;
+        }
         if input.modifiers.ctrl && input.key_pressed(egui::Key::Tab) && self.tabs.len() > 1 {
             let next = if input.modifiers.shift {
                 (self.active_tab_idx + self.tabs.len() - 1) % self.tabs.len()
@@ -1484,6 +1549,7 @@ impl SmartCullApp {
         }
         if input.key_pressed(egui::Key::Escape) {
             self.show_help_modal = false;
+            self.show_preferences_modal = false;
             if self.is_fullscreen {
                 self.set_fullscreen(ctx, false);
             } else if !self.fit_mode {
@@ -1934,6 +2000,13 @@ impl SmartCullApp {
             {
                 self.set_fullscreen(ctx, !self.is_fullscreen);
             }
+            if ui
+                .selectable_label(self.show_preferences_modal, "⚙")
+                .on_hover_text("Preferences (Ctrl+,)")
+                .clicked()
+            {
+                self.show_preferences_modal = !self.show_preferences_modal;
+            }
             if ui.button("?").on_hover_text("Keyboard shortcuts (F1)").clicked() {
                 self.show_help_modal = !self.show_help_modal;
             }
@@ -2143,6 +2216,21 @@ impl SmartCullApp {
                 .clicked()
             {
                 req_trash = Some(TrashBatchKind::Unmarked);
+            }
+
+            let selected_path_for_edit = self.tab().selected_entry().map(|e| e.path.clone());
+            if ui
+                .add_enabled(
+                    selected_path_for_edit.is_some(),
+                    egui::Button::new("🎨 Edit in BrightRoom")
+                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                )
+                .on_hover_text("Open selected photo in BrightRoom RAW Editor [Ctrl+E]")
+                .clicked()
+            {
+                if let Some(p) = selected_path_for_edit {
+                    self.launch_brightroom(&p);
+                }
             }
 
             ui.add_space(4.0);
@@ -3300,6 +3388,9 @@ impl SmartCullApp {
                 self.pin_compare_image(path, focus);
                 self.set_toast(format!("Pinned {name} for Compare"), false);
             }
+            ThumbContextAction::EditInBrightRoom(path) => {
+                self.launch_brightroom(&path);
+            }
             ThumbContextAction::OpenContainingFolder(path) => {
                 open_containing_folder(&path);
             }
@@ -3469,6 +3560,7 @@ impl SmartCullApp {
                                 ("F5", "Refresh active folder"),
                                 ("Swipe Left / Right", "Next / Previous image (when Fit)"),
                                 ("Ctrl + O / Ctrl + T / Ctrl + W", "Open in tab / New tab / Close tab"),
+                                ("Ctrl + E / Ctrl + ,", "Edit in BrightRoom / Preferences"),
                             ] {
                                 ui.label(RichText::new(k).monospace().strong());
                                 ui.label(d);
@@ -3477,6 +3569,100 @@ impl SmartCullApp {
                         });
                 });
             self.show_help_modal = open;
+        }
+
+        if self.show_preferences_modal {
+            let mut open = self.show_preferences_modal;
+            egui::Window::new("⚙ Preferences")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size(Vec2::new(500.0, 340.0))
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new("External Editor — BrightRoom")
+                            .strong()
+                            .size(14.0),
+                    );
+                    ui.add_space(4.0);
+                    let valid = self
+                        .profile
+                        .brightroom_path
+                        .as_ref()
+                        .is_some_and(|p| p.is_file());
+                    if valid {
+                        ui.label(
+                            RichText::new("● Connected to BrightRoom")
+                                .size(12.0)
+                                .color(Color32::from_rgb(52, 211, 153)),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("● BrightRoom executable not found")
+                                .size(12.0)
+                                .color(Color32::from_rgb(251, 191, 36)),
+                        );
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut self.brightroom_path_buf)
+                                .hint_text("Path to brightroom-app executable...")
+                                .desired_width(290.0),
+                        );
+                        if edit.changed() {
+                            let trimmed = self.brightroom_path_buf.trim();
+                            self.profile.brightroom_path = if trimmed.is_empty() {
+                                None
+                            } else {
+                                Some(PathBuf::from(trimmed))
+                            };
+                            self.profile_dirty = true;
+                        }
+                        if ui.button("Browse...").clicked() {
+                            if let Some(file) = rfd::FileDialog::new().pick_file() {
+                                self.brightroom_path_buf = file.to_string_lossy().to_string();
+                                self.profile.brightroom_path = Some(file);
+                                self.profile_dirty = true;
+                            }
+                        }
+                        if ui.button("Auto-Detect").clicked() {
+                            if let Some(found) = autodetect_brightroom_path() {
+                                self.brightroom_path_buf = found.to_string_lossy().to_string();
+                                self.profile.brightroom_path = Some(found);
+                                self.profile_dirty = true;
+                                self.set_toast("Detected BrightRoom executable.", false);
+                            } else {
+                                self.set_toast("Could not auto-detect BrightRoom.", true);
+                            }
+                        }
+                    });
+
+                    ui.separator();
+                    ui.label(
+                        RichText::new("Workspace & Behavior")
+                            .strong()
+                            .size(14.0),
+                    );
+                    ui.add_space(4.0);
+                    ui.checkbox(&mut self.auto_advance, "Auto-advance after flagging or rating [A]");
+                    ui.checkbox(&mut self.show_focus_point, "Show camera AF focus point box");
+                    if ui
+                        .checkbox(&mut self.full_raw_demosaic, "Full 16-bit RAW sensor demosaicing [R]")
+                        .changed()
+                    {
+                        self.trigger_current_decode();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.show_tab_bar, "Tab bar");
+                        ui.checkbox(&mut self.show_top_toolbar, "Toolbar");
+                        ui.checkbox(&mut self.show_action_dock, "Action dock");
+                        ui.checkbox(&mut self.show_filmstrip, "Filmstrip [B]");
+                        ui.checkbox(&mut self.show_inspector, "Inspector [I]");
+                    });
+                });
+            self.show_preferences_modal = open;
         }
     }
 }

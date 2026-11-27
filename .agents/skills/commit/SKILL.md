@@ -13,13 +13,14 @@ Automated runbook to safely verify, stage, and commit changes with a standard co
 
 Before committing, **ALWAYS** perform the following checks in order:
 
-1. **Ensure all tests and build checks pass**:
-   - Run the full Rust test suite and target check:
+1. **Ensure all tests, target checks, and release build pass**:
+   - Run the full Rust test suite, target check, and release build:
      ```powershell
      cargo test
      cargo check --all-targets
+     cargo build --release
      ```
-   - If any test or build check fails, do **not** proceed with commit until resolved.
+   - If any test, check, or release build fails, do **not** proceed with commit until resolved.
 
 2. **Update Existing Documentation if Applicable**:
    - Review the diff to identify any changed subsystems, behaviors, UI flows, shortcuts, shaders, or data formats.
@@ -56,10 +57,12 @@ Every commit message **MUST** be a small, concise, one-liner using the appropria
 
 ## Execution Runbook
 
-### Step 1: Ensure All Tests Pass
-Verify that all unit and integration tests pass with zero failures:
+### Step 1: Ensure All Tests & Release Build Pass
+Verify that all unit and integration tests pass with zero failures and the release binary builds cleanly:
 ```powershell
 cargo test
+cargo check --all-targets
+cargo build --release
 ```
 
 ### Step 2: Ensure Documentation & Hygiene Are Updated
