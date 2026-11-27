@@ -184,6 +184,12 @@ enum ScanResultMsg {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrefsTab {
+    ExternalEditors,
+    Workspace,
+}
+
 struct EditorLaunchState {
     editor_name: String,
     image_name: String,
@@ -197,6 +203,7 @@ struct FolderTab {
     folder: Option<PathBuf>,
     recursive_scan: bool,
     is_scanning: bool,
+    pending_select_file: Option<String>,
     all_entries: Vec<ImageEntry>,
     visible_indices: Vec<usize>,
     selected_visible_pos: usize,
@@ -223,6 +230,7 @@ impl FolderTab {
             folder,
             recursive_scan: false,
             is_scanning: false,
+            pending_select_file: None,
             all_entries: Vec::new(),
             visible_indices: Vec::new(),
             selected_visible_pos: 0,
@@ -340,7 +348,9 @@ pub struct SmartCullApp {
     filmstrip_height: f32,
     is_fullscreen: bool,
     show_help_modal: bool,
+    show_about_modal: bool,
     show_preferences_modal: bool,
+    prefs_tab: PrefsTab,
     brightroom_path_buf: String,
     lightroom_path_buf: String,
 
@@ -488,7 +498,9 @@ impl SmartCullApp {
             filmstrip_height,
             is_fullscreen: false,
             show_help_modal: false,
+            show_about_modal: false,
             show_preferences_modal: false,
+            prefs_tab: PrefsTab::ExternalEditors,
             brightroom_path_buf,
             lightroom_path_buf,
             zoom: 1.0,
@@ -525,26 +537,28 @@ impl SmartCullApp {
             toast: None,
         };
 
-        let mut activate_idx = 0usize;
-        let folders_to_open = if !initial_folders.is_empty() {
-            initial_folders
-        } else if !saved_folders.is_empty() {
-            activate_idx = saved_active_idx.min(saved_folders.len() - 1);
+        let base_folders = if !saved_folders.is_empty() {
             saved_folders
-        } else if let Some(def) = default_test_images_folder() {
-            vec![def]
+        } else if initial_folders.is_empty() {
+            default_test_images_folder().into_iter().collect()
         } else {
             Vec::new()
         };
 
-        if folders_to_open.is_empty() {
+        if base_folders.is_empty() && initial_folders.is_empty() {
             let id = app.alloc_tab_id();
             app.tabs.push(FolderTab::new(id, None));
         } else {
-            for folder in folders_to_open {
-                app.open_folder_tab(folder, false, cc.egui_ctx.clone());
+            for folder in base_folders {
+                app.open_path_tab(folder, false, cc.egui_ctx.clone());
             }
-            app.activate_tab(activate_idx.min(app.tabs.len().saturating_sub(1)));
+            if !app.tabs.is_empty() {
+                let idx = saved_active_idx.min(app.tabs.len() - 1);
+                app.activate_tab(idx);
+            }
+            for path in initial_folders {
+                app.open_path_tab(path, true, cc.egui_ctx.clone());
+            }
         }
 
         app
@@ -591,7 +605,30 @@ impl SmartCullApp {
         }
     }
 
+    fn open_path_tab(&mut self, path: PathBuf, activate: bool, ctx: egui::Context) {
+        if path.is_file() {
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string());
+            if let Some(parent) = path.parent() {
+                self.open_folder_tab_with_file(parent.to_path_buf(), file_name, activate, ctx);
+            }
+        } else if path.is_dir() {
+            self.open_folder_tab_with_file(path, None, activate, ctx);
+        }
+    }
+
     fn open_folder_tab(&mut self, folder: PathBuf, activate: bool, ctx: egui::Context) {
+        self.open_folder_tab_with_file(folder, None, activate, ctx);
+    }
+
+    fn open_folder_tab_with_file(
+        &mut self,
+        folder: PathBuf,
+        preferred_file: Option<String>,
+        activate: bool,
+        ctx: egui::Context,
+    ) {
         let canonical = folder.canonicalize().unwrap_or_else(|_| folder.clone());
         if let Some(existing_idx) = self.tabs.iter().position(|t| {
             t.folder
@@ -599,6 +636,16 @@ impl SmartCullApp {
                 .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()) == canonical)
                 .unwrap_or(false)
         }) {
+            if let Some(fname) = preferred_file {
+                if self.tabs[existing_idx].is_scanning {
+                    self.tabs[existing_idx].pending_select_file = Some(fname);
+                } else {
+                    self.tabs[existing_idx].rebuild_visible_list(Some(&fname));
+                    if existing_idx == self.active_tab_idx && !activate {
+                        self.trigger_current_decode();
+                    }
+                }
+            }
             if activate {
                 self.activate_tab(existing_idx);
             }
@@ -617,6 +664,7 @@ impl SmartCullApp {
             self.tabs.len() - 1
         };
 
+        self.tabs[target_idx].pending_select_file = preferred_file;
         self.start_scan_in_tab(target_idx, folder, ctx);
         if activate {
             self.activate_tab(target_idx);
@@ -624,6 +672,18 @@ impl SmartCullApp {
     }
 
     fn open_folder_in_active_tab(&mut self, folder: PathBuf, ctx: egui::Context) {
+        let canonical = folder.canonicalize().unwrap_or_else(|_| folder.clone());
+        if let Some(existing_idx) = self.tabs.iter().position(|t| {
+            t.folder
+                .as_ref()
+                .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()) == canonical)
+                .unwrap_or(false)
+        }) {
+            if existing_idx != self.active_tab_idx {
+                self.activate_tab(existing_idx);
+                return;
+            }
+        }
         let idx = self.active_tab_idx;
         self.flush_tab_session(idx);
         self.start_scan_in_tab(idx, folder, ctx);
@@ -727,11 +787,7 @@ impl SmartCullApp {
                     IpcCommand::OpenFolders(folders) => {
                         self.show_splash = false;
                         for f in folders {
-                            if f.is_dir() {
-                                self.open_folder_tab(f, true, ctx.clone());
-                            } else if let Some(parent) = f.parent() {
-                                self.open_folder_tab(parent.to_path_buf(), true, ctx.clone());
-                            }
+                            self.open_path_tab(f, true, ctx.clone());
                         }
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -740,7 +796,7 @@ impl SmartCullApp {
             }
         }
 
-        // Handle drag-and-drop folders onto window.
+        // Handle drag-and-drop folders/files onto window.
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -749,11 +805,7 @@ impl SmartCullApp {
                 .collect()
         });
         for path in dropped {
-            if path.is_dir() {
-                self.open_folder_tab(path, true, ctx.clone());
-            } else if let Some(parent) = path.parent() {
-                self.open_folder_tab(parent.to_path_buf(), true, ctx.clone());
-            }
+            self.open_path_tab(path, true, ctx.clone());
         }
 
         // Folder scan completions
@@ -780,7 +832,10 @@ impl SmartCullApp {
                     }
                     sort_entries(&mut entries, self.tabs[tab_pos].sort_mode);
 
-                    let restore_name = session.last_selected_file;
+                    let restore_name = self.tabs[tab_pos]
+                        .pending_select_file
+                        .take()
+                        .or(session.last_selected_file);
                     self.tabs[tab_pos].all_entries = entries;
                     self.tabs[tab_pos].rebuild_visible_list(restore_name.as_deref());
 
@@ -2240,6 +2295,13 @@ impl SmartCullApp {
             if ui.button("?").on_hover_text("Keyboard shortcuts (F1)").clicked() {
                 self.show_help_modal = !self.show_help_modal;
             }
+            if ui
+                .selectable_label(self.show_about_modal, "ℹ")
+                .on_hover_text("About SmartCull")
+                .clicked()
+            {
+                self.show_about_modal = !self.show_about_modal;
+            }
         });
 
         if open_folder_clicked {
@@ -3040,6 +3102,7 @@ impl SmartCullApp {
         egui::ScrollArea::horizontal()
             .id_salt(("filmstrip_scroll", self.tab().id))
             .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show_viewport(ui, |ui, viewport| {
                 if wheel_delta_y.abs() > 0.1 {
                     ui.scroll_with_delta(Vec2::new(wheel_delta_y * 8.0, 0.0));
@@ -3872,155 +3935,263 @@ impl SmartCullApp {
             self.show_help_modal = open;
         }
 
-        if self.show_preferences_modal {
-            let mut open = self.show_preferences_modal;
-            egui::Window::new("⚙ Preferences")
+        if self.show_about_modal {
+            let mut open = self.show_about_modal;
+            let about_size = Vec2::new(380.0, 230.0);
+            egui::Window::new("About SmartCull")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .fixed_size(Vec2::new(500.0, 340.0))
+                .movable(true)
+                .default_pos(ctx.content_rect().center() - about_size * 0.5)
+                .default_size(about_size)
                 .show(ctx, |ui| {
-                    ui.label(
-                        RichText::new("External Editor — BrightRoom")
-                            .strong()
-                            .size(14.0),
-                    );
-                    ui.add_space(4.0);
-                    let valid = self
-                        .profile
-                        .brightroom_path
-                        .as_ref()
-                        .is_some_and(|p| p.is_file());
-                    if valid {
+                    ui.set_min_size(Vec2::new(350.0, 190.0));
+                    ui.vertical_centered(|ui| {
+                        if let Some(logo) = &self.splash_logo {
+                            ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(64.0)));
+                            ui.add_space(8.0);
+                        }
+                        ui.label(RichText::new("SmartCull").strong().size(18.0));
                         ui.label(
-                            RichText::new("● Connected to BrightRoom")
+                            RichText::new("High-Speed RAW Photo Culling & Inspection")
                                 .size(12.0)
-                                .color(Color32::from_rgb(52, 211, 153)),
+                                .color(Color32::from_rgb(160, 170, 185)),
                         );
-                    } else {
+                        ui.add_space(10.0);
+                        ui.label(RichText::new("Rakesh Malik © 2026").strong().size(13.0));
                         ui.label(
-                            RichText::new("● BrightRoom executable not found")
+                            RichText::new("Co-authored by Gemini 4 Hydrogen")
                                 .size(12.0)
-                                .color(Color32::from_rgb(251, 191, 36)),
+                                .color(Color32::from_rgb(148, 163, 184)),
                         );
-                    }
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let edit = ui.add(
-                            egui::TextEdit::singleline(&mut self.brightroom_path_buf)
-                                .hint_text("Path to brightroom-app executable...")
-                                .desired_width(290.0),
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(format!("v{} · {}", env!("CARGO_PKG_VERSION"), self.gpu_summary))
+                                .size(11.0)
+                                .weak(),
                         );
-                        if edit.changed() {
-                            let trimmed = self.brightroom_path_buf.trim();
-                            self.profile.brightroom_path = if trimmed.is_empty() {
-                                None
-                            } else {
-                                Some(PathBuf::from(trimmed))
-                            };
-                            self.profile_dirty = true;
-                        }
-                        if ui.button("Browse...").clicked() {
-                            if let Some(file) = rfd::FileDialog::new().pick_file() {
-                                self.brightroom_path_buf = file.to_string_lossy().to_string();
-                                self.profile.brightroom_path = Some(file);
-                                self.profile_dirty = true;
-                            }
-                        }
-                        if ui.button("Auto-Detect").clicked() {
-                            if let Some(found) = autodetect_brightroom_path() {
-                                self.brightroom_path_buf = found.to_string_lossy().to_string();
-                                self.profile.brightroom_path = Some(found);
-                                self.profile_dirty = true;
-                                self.set_toast("Detected BrightRoom executable.", false);
-                            } else {
-                                self.set_toast("Could not auto-detect BrightRoom.", true);
-                            }
-                        }
                     });
+                });
+            self.show_about_modal = open;
+        }
 
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new("External Editor — Adobe Lightroom")
-                            .strong()
-                            .size(14.0),
-                    );
-                    ui.add_space(4.0);
-                    let lr_valid = self
-                        .profile
-                        .lightroom_path
-                        .as_ref()
-                        .is_some_and(|p| p.is_file());
-                    if lr_valid {
-                        ui.label(
-                            RichText::new("● Connected to Lightroom")
-                                .size(12.0)
-                                .color(Color32::from_rgb(52, 211, 153)),
-                        );
-                    } else {
-                        ui.label(
-                            RichText::new("● Lightroom executable not found")
-                                .size(12.0)
-                                .color(Color32::from_rgb(251, 191, 36)),
-                        );
-                    }
-                    ui.add_space(4.0);
+        if self.show_preferences_modal {
+            let mut open = self.show_preferences_modal;
+            let pref_size = Vec2::new(740.0, 460.0);
+            egui::Window::new("⚙ Preferences")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .movable(true)
+                .default_pos(ctx.content_rect().center() - pref_size * 0.5)
+                .default_size(pref_size)
+                .min_size(Vec2::new(640.0, 400.0))
+                .show(ctx, |ui| {
+                    ui.set_min_size(Vec2::new(700.0, 410.0));
                     ui.horizontal(|ui| {
-                        let edit = ui.add(
-                            egui::TextEdit::singleline(&mut self.lightroom_path_buf)
-                                .hint_text("Path to Lightroom executable...")
-                                .desired_width(290.0),
-                        );
-                        if edit.changed() {
-                            let trimmed = self.lightroom_path_buf.trim();
-                            self.profile.lightroom_path = if trimmed.is_empty() {
-                                None
-                            } else {
-                                Some(PathBuf::from(trimmed))
-                            };
-                            self.profile_dirty = true;
-                        }
-                        if ui.button("Browse...").clicked() {
-                            if let Some(file) = rfd::FileDialog::new().pick_file() {
-                                self.lightroom_path_buf = file.to_string_lossy().to_string();
-                                self.profile.lightroom_path = Some(file);
-                                self.profile_dirty = true;
+                        // Left sidebar tabs
+                        ui.vertical(|ui| {
+                            ui.set_width(160.0);
+                            ui.add_space(4.0);
+                            for (tab, label) in [
+                                (PrefsTab::ExternalEditors, "🎨 External Editors"),
+                                (PrefsTab::Workspace, "🖥 Workspace"),
+                            ] {
+                                let selected = self.prefs_tab == tab;
+                                if ui
+                                    .add_sized(
+                                        Vec2::new(152.0, 32.0),
+                                        egui::Button::selectable(selected, label),
+                                    )
+                                    .clicked()
+                                {
+                                    self.prefs_tab = tab;
+                                }
                             }
-                        }
-                        if ui.button("Auto-Detect").clicked() {
-                            if let Some(found) = autodetect_lightroom_path() {
-                                self.lightroom_path_buf = found.to_string_lossy().to_string();
-                                self.profile.lightroom_path = Some(found);
-                                self.profile_dirty = true;
-                                self.set_toast("Detected Lightroom executable.", false);
-                            } else {
-                                self.set_toast("Could not auto-detect Lightroom.", true);
-                            }
-                        }
-                    });
+                        });
 
-                    ui.separator();
-                    ui.label(
-                        RichText::new("Workspace & Behavior")
-                            .strong()
-                            .size(14.0),
-                    );
-                    ui.add_space(4.0);
-                    ui.checkbox(&mut self.auto_advance, "Auto-advance after flagging or rating [A]");
-                    ui.checkbox(&mut self.show_focus_point, "Show camera AF focus point box");
-                    if ui
-                        .checkbox(&mut self.full_raw_demosaic, "Full 16-bit RAW sensor demosaicing [R]")
-                        .changed()
-                    {
-                        self.trigger_current_decode();
-                    }
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.show_tab_bar, "Tab bar");
-                        ui.checkbox(&mut self.show_top_toolbar, "Toolbar");
-                        ui.checkbox(&mut self.show_action_dock, "Action dock");
-                        ui.checkbox(&mut self.show_filmstrip, "Filmstrip [B]");
-                        ui.checkbox(&mut self.show_inspector, "Inspector [I]");
+                        ui.separator();
+
+                        // Right content area
+                        ui.vertical(|ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| match self.prefs_tab {
+                                PrefsTab::ExternalEditors => {
+                                    ui.label(
+                                        RichText::new("External Editor — BrightRoom")
+                                            .strong()
+                                            .size(14.0),
+                                    );
+                                    ui.add_space(4.0);
+                                    let valid = self
+                                        .profile
+                                        .brightroom_path
+                                        .as_ref()
+                                        .is_some_and(|p| p.is_file());
+                                    if valid {
+                                        ui.label(
+                                            RichText::new("● Connected to BrightRoom")
+                                                .size(12.0)
+                                                .color(Color32::from_rgb(52, 211, 153)),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new("● BrightRoom executable not found")
+                                                .size(12.0)
+                                                .color(Color32::from_rgb(251, 191, 36)),
+                                        );
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        let edit = ui.add(
+                                            egui::TextEdit::singleline(&mut self.brightroom_path_buf)
+                                                .hint_text("Path to brightroom-app executable...")
+                                                .desired_width(290.0),
+                                        );
+                                        if edit.changed() {
+                                            let trimmed = self.brightroom_path_buf.trim();
+                                            self.profile.brightroom_path = if trimmed.is_empty() {
+                                                None
+                                            } else {
+                                                Some(PathBuf::from(trimmed))
+                                            };
+                                            self.profile_dirty = true;
+                                        }
+                                        if ui.button("Browse...").clicked() {
+                                            if let Some(file) = rfd::FileDialog::new().pick_file() {
+                                                self.brightroom_path_buf =
+                                                    file.to_string_lossy().to_string();
+                                                self.profile.brightroom_path = Some(file);
+                                                self.profile_dirty = true;
+                                            }
+                                        }
+                                        if ui.button("Auto-Detect").clicked() {
+                                            if let Some(found) = autodetect_brightroom_path() {
+                                                self.brightroom_path_buf =
+                                                    found.to_string_lossy().to_string();
+                                                self.profile.brightroom_path = Some(found);
+                                                self.profile_dirty = true;
+                                                self.set_toast(
+                                                    "Detected BrightRoom executable.",
+                                                    false,
+                                                );
+                                            } else {
+                                                self.set_toast(
+                                                    "Could not auto-detect BrightRoom.",
+                                                    true,
+                                                );
+                                            }
+                                        }
+                                    });
+
+                                    ui.add_space(14.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+
+                                    ui.label(
+                                        RichText::new("External Editor — Adobe Lightroom")
+                                            .strong()
+                                            .size(14.0),
+                                    );
+                                    ui.add_space(4.0);
+                                    let lr_valid = self
+                                        .profile
+                                        .lightroom_path
+                                        .as_ref()
+                                        .is_some_and(|p| p.is_file());
+                                    if lr_valid {
+                                        ui.label(
+                                            RichText::new("● Connected to Lightroom")
+                                                .size(12.0)
+                                                .color(Color32::from_rgb(52, 211, 153)),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new("● Lightroom executable not found")
+                                                .size(12.0)
+                                                .color(Color32::from_rgb(251, 191, 36)),
+                                        );
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        let edit = ui.add(
+                                            egui::TextEdit::singleline(&mut self.lightroom_path_buf)
+                                                .hint_text("Path to Lightroom executable...")
+                                                .desired_width(290.0),
+                                        );
+                                        if edit.changed() {
+                                            let trimmed = self.lightroom_path_buf.trim();
+                                            self.profile.lightroom_path = if trimmed.is_empty() {
+                                                None
+                                            } else {
+                                                Some(PathBuf::from(trimmed))
+                                            };
+                                            self.profile_dirty = true;
+                                        }
+                                        if ui.button("Browse...").clicked() {
+                                            if let Some(file) = rfd::FileDialog::new().pick_file() {
+                                                self.lightroom_path_buf =
+                                                    file.to_string_lossy().to_string();
+                                                self.profile.lightroom_path = Some(file);
+                                                self.profile_dirty = true;
+                                            }
+                                        }
+                                        if ui.button("Auto-Detect").clicked() {
+                                            if let Some(found) = autodetect_lightroom_path() {
+                                                self.lightroom_path_buf =
+                                                    found.to_string_lossy().to_string();
+                                                self.profile.lightroom_path = Some(found);
+                                                self.profile_dirty = true;
+                                                self.set_toast(
+                                                    "Detected Lightroom executable.",
+                                                    false,
+                                                );
+                                            } else {
+                                                self.set_toast(
+                                                    "Could not auto-detect Lightroom.",
+                                                    true,
+                                                );
+                                            }
+                                        }
+                                    });
+                                }
+                                PrefsTab::Workspace => {
+                                    ui.label(
+                                        RichText::new("Workspace & Behavior")
+                                            .strong()
+                                            .size(14.0),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.checkbox(
+                                        &mut self.auto_advance,
+                                        "Auto-advance after flagging or rating [A]",
+                                    );
+                                    ui.checkbox(
+                                        &mut self.show_focus_point,
+                                        "Show camera AF focus point box",
+                                    );
+                                    if ui
+                                        .checkbox(
+                                            &mut self.full_raw_demosaic,
+                                            "Full 16-bit RAW sensor demosaicing [R]",
+                                        )
+                                        .changed()
+                                    {
+                                        self.trigger_current_decode();
+                                    }
+                                    ui.add_space(10.0);
+                                    ui.label(RichText::new("Visible Panels").strong().size(13.0));
+                                    ui.add_space(4.0);
+                                    ui.checkbox(&mut self.show_tab_bar, "Tab bar");
+                                    ui.checkbox(&mut self.show_top_toolbar, "Toolbar");
+                                    ui.checkbox(&mut self.show_action_dock, "Action dock");
+                                    ui.checkbox(&mut self.show_filmstrip, "Filmstrip [B]");
+                                    ui.checkbox(&mut self.show_inspector, "Inspector [I]");
+                                }
+                            });
+                        });
                     });
                 });
             self.show_preferences_modal = open;

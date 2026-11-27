@@ -21,12 +21,12 @@ fn scan_test_images_finds_raw_and_standard() {
     let dir = test_images_dir();
     assert!(dir.is_dir(), "expected resources/test-images directory to exist");
     let fast_entries = scan_folder_fast(&dir, false);
-    assert_eq!(fast_entries.len(), 9, "expected 9 curated test images");
+    assert_eq!(fast_entries.len(), 10, "expected 10 supported test images (3 RAW + 7 standard)");
     let entries = scan_folder(&dir, false);
     assert_eq!(entries.len(), fast_entries.len());
     let raw_count = entries.iter().filter(|e| e.is_raw).count();
     let std_count = entries.iter().filter(|e| !e.is_raw).count();
-    assert_eq!(raw_count, 2, "expected 2 RAW files (ARW + DNG) in test-images");
+    assert_eq!(raw_count, 3, "expected 3 RAW files (ARW + DNG + NEF) in test-images");
     assert_eq!(std_count, 7, "expected 7 standard image files in test-images");
 }
 
@@ -105,6 +105,12 @@ fn decode_raw_jpeg_pano_and_png_successfully() {
     let dng_full = decode_main_image(&dng, DecodeTier::FullRes, 16384, 3200, None).expect("dng fullres");
     assert_eq!(dng_full.source_width, 9504);
     assert_eq!(dng_full.source_height, 6336);
+
+    let nef = dir.join("DSC_7278.NEF");
+    let nef_thumb = decode_thumbnail(&nef, "test-nef-fp", 320, Some(&tmp_cache), None).expect("nef thumb");
+    assert!(nef_thumb.width > 0 && nef_thumb.height > 0);
+    let nef_preview = decode_main_image(&nef, DecodeTier::Preview, 16384, 3200, None).expect("nef preview");
+    assert!(nef_preview.width > 0 && nef_preview.height > 0);
 
     let _ = std::fs::remove_dir_all(&tmp_cache);
 }
