@@ -8,7 +8,7 @@ use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use eframe::wgpu;
 use parking_lot::Mutex;
 use smart_cull_app::app::SmartCullApp;
-use smart_cull_io::persistence::{app_data_root, load_user_profile};
+use smart_cull_io::persistence::{app_data_root, load_user_profile, user_profile_path};
 use smart_cull_app::single_instance::{acquire_or_forward, InstanceStart};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,13 +23,53 @@ struct Cli {
     no_splash: bool,
 }
 
+fn init_file_logger() {
+    let base_dir = user_profile_path()
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(app_data_root);
+    let log_dir = base_dir.join("logs");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let log_path = log_dir.join("smart-cull.log");
+    if let Ok(meta) = std::fs::metadata(&log_path) {
+        if meta.len() > 5 * 1024 * 1024 {
+            let backup = log_dir.join("smart-cull.log.1");
+            let _ = std::fs::rename(&log_path, backup);
+        }
+    }
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,wgpu=warn,naga=warn"));
+
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(file))
+            .try_init();
+    } else {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .try_init();
+    }
+
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!("PANIC: {info}");
+        prev_hook(info);
+    }));
+    tracing::info!(
+        "SmartCull v{} started (log: {})",
+        env!("CARGO_PKG_VERSION"),
+        log_path.display()
+    );
+}
+
 fn main() -> eframe::Result {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
-        .init();
+    init_file_logger();
 
     let cli = Cli::parse();
     let wakeup_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
