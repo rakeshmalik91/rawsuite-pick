@@ -2331,7 +2331,7 @@ impl SmartCullApp {
             ui.toggle_value(&mut self.show_inspector, "Info")
                 .on_hover_text("Toggle right inspector panel [I]");
             if ui
-                .selectable_label(self.is_fullscreen, "⛶")
+                .selectable_label(self.is_fullscreen, "Full")
                 .on_hover_text("Toggle Fullscreen [F11]")
                 .clicked()
             {
@@ -2348,7 +2348,7 @@ impl SmartCullApp {
                 self.show_help_modal = !self.show_help_modal;
             }
             if ui
-                .selectable_label(self.show_about_modal, "ℹ")
+                .selectable_label(self.show_about_modal, "ℹ About")
                 .on_hover_text("About SmartCull")
                 .clicked()
             {
