@@ -4372,7 +4372,11 @@ impl eframe::App for SmartCullApp {
 
         self.handle_keyboard(&ctx, actual_vp);
         self.render_modals(&ctx, frame);
-        self.sync_user_profile(&ctx, false);
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        self.sync_user_profile(&ctx, closing);
+        if closing {
+            self.flush_all_sessions();
+        }
 
         if let Some(toast) = &self.toast {
             if Instant::now() < toast.expires_at {
