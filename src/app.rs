@@ -253,6 +253,13 @@ impl FolderTab {
         }
         self.selected_visible_pos = self.selected_visible_pos.min(self.visible_indices.len() - 1);
     }
+
+    fn retain_after_trash(&mut self, moved_set: &HashSet<PathBuf>) {
+        let prev_selected_name = self.selected_entry().map(|e| e.file_name.clone());
+        self.all_entries.retain(|e| !moved_set.contains(&e.path));
+        self.session_dirty = true;
+        self.rebuild_visible_list(prev_selected_name.as_deref());
+    }
 }
 
 pub struct SmartCullApp {
@@ -1172,12 +1179,9 @@ impl SmartCullApp {
         if let Some(tab_pos) = self.tabs.iter().position(|t| t.id == tab_id) {
             {
                 let tab = &mut self.tabs[tab_pos];
-                let prev_selected_name = tab.selected_entry().map(|e| e.file_name.clone());
-                tab.all_entries.retain(|e| !moved_set.contains(&e.path));
+                tab.retain_after_trash(&moved_set);
                 tab.trash_history.insert(0, outcome.log_entry.clone());
                 tab.trash_history.truncate(20);
-                tab.session_dirty = true;
-                tab.rebuild_visible_list(prev_selected_name.as_deref());
             }
             self.flush_tab_session(tab_pos);
             if tab_pos == self.active_tab_idx {
@@ -2429,6 +2433,18 @@ impl SmartCullApp {
                 let (strip_rect, _) =
                     ui.allocate_exact_size(Vec2::new(total_w, card_h + 6.0), Sense::hover());
 
+                if self.scroll_filmstrip_to_selected {
+                    let sel_rect = filmstrip_card_rect(
+                        strip_rect.min,
+                        selected_pos,
+                        card_w,
+                        card_h,
+                        spacing,
+                    );
+                    ui.scroll_to_rect(sel_rect.expand(36.0), Some(egui::Align::Center));
+                    self.scroll_filmstrip_to_selected = false;
+                }
+
                 let first_vis = ((viewport.min.x / step_w).floor() as isize - 3).max(0) as usize;
                 let last_vis =
                     ((viewport.max.x / step_w).ceil() as usize + 4).min(total.saturating_sub(1));
@@ -2437,11 +2453,8 @@ impl SmartCullApp {
                 for vis_pos in first_vis..=last_vis {
                     let entry_idx = self.tabs[self.active_tab_idx].visible_indices[vis_pos];
                     let entry = &self.tabs[self.active_tab_idx].all_entries[entry_idx];
-                    let x = strip_rect.min.x + vis_pos as f32 * step_w;
-                    let card_rect = Rect::from_min_size(
-                        Pos2::new(x, strip_rect.min.y + 3.0),
-                        Vec2::new(card_w, card_h),
-                    );
+                    let card_rect =
+                        filmstrip_card_rect(strip_rect.min, vis_pos, card_w, card_h, spacing);
 
                     let is_selected = vis_pos == selected_pos;
                     let resp = ui.interact(
@@ -2570,13 +2583,7 @@ impl SmartCullApp {
                         Stroke::new(if is_selected { 2.5 } else { 1.0 }, border_color),
                         egui::StrokeKind::Inside,
                     );
-
-                    if is_selected && self.scroll_filmstrip_to_selected {
-                        ui.scroll_to_rect(card_rect.expand(36.0), Some(egui::Align::Center));
-                    }
                 }
-
-                self.scroll_filmstrip_to_selected = false;
             });
 
         if !missing_enqueue.is_empty() {
@@ -3082,13 +3089,15 @@ impl SmartCullApp {
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         let ok_btn = egui::Button::new(
-                            RichText::new(format!("Move {count} to Recycle Bin"))
+                            RichText::new(format!("Move {count} to Recycle Bin [D]"))
                                 .strong()
                                 .color(Color32::WHITE),
                         )
                         .fill(Color32::from_rgb(185, 28, 28))
-                        .min_size(Vec2::new(190.0, 36.0));
-                        if ui.add(ok_btn).clicked() {
+                        .min_size(Vec2::new(210.0, 36.0));
+                        if ui.add(ok_btn).clicked()
+                            || ctx.input(|i| i.key_pressed(egui::Key::D))
+                        {
                             confirm = true;
                         }
                         if ui
@@ -3536,6 +3545,17 @@ fn paint_focus_point_box(
     );
 }
 
+fn filmstrip_card_rect(
+    strip_min: Pos2,
+    vis_pos: usize,
+    card_w: f32,
+    card_h: f32,
+    spacing: f32,
+) -> Rect {
+    let x = strip_min.x + vis_pos as f32 * (card_w + spacing);
+    Rect::from_min_size(Pos2::new(x, strip_min.y + 3.0), Vec2::new(card_w, card_h))
+}
+
 fn truncate_middle(s: &str, max_chars: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= max_chars || max_chars < 6 {
@@ -3546,4 +3566,81 @@ fn truncate_middle(s: &str, max_chars: usize) -> String {
     let head_s: String = chars[..keep].iter().collect();
     let tail_s: String = chars[chars.len() - tail..].iter().collect();
     format!("{head_s}...{tail_s}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ExifSummary;
+
+    fn make_test_entry(id: u64, name: &str, flag: CullFlag) -> ImageEntry {
+        ImageEntry {
+            id,
+            path: PathBuf::from(format!("C:/photos/{name}")),
+            file_name: name.to_string(),
+            extension_lower: "arw".to_string(),
+            is_raw: true,
+            file_size: 1000,
+            modified_epoch_secs: 0,
+            exif: ExifSummary::default(),
+            exif_loaded: true,
+            flag,
+            rating: 0,
+        }
+    }
+
+    #[test]
+    fn retain_after_trash_preserves_surviving_selection_across_shifts() {
+        let mut tab = FolderTab::new(1, None);
+        tab.all_entries = vec![
+            make_test_entry(1, "A.ARW", CullFlag::Rejected),
+            make_test_entry(2, "B.ARW", CullFlag::Rejected),
+            make_test_entry(3, "C.ARW", CullFlag::Unmarked),
+            make_test_entry(4, "D.ARW", CullFlag::Rejected),
+            make_test_entry(5, "E.ARW", CullFlag::Picked),
+        ];
+        tab.rebuild_visible_list(None);
+        tab.selected_visible_pos = 2; // C.ARW
+
+        let moved: HashSet<PathBuf> = [
+            PathBuf::from("C:/photos/A.ARW"),
+            PathBuf::from("C:/photos/B.ARW"),
+            PathBuf::from("C:/photos/D.ARW"),
+        ]
+        .into_iter()
+        .collect();
+        tab.retain_after_trash(&moved);
+
+        assert_eq!(tab.all_entries.len(), 2);
+        assert_eq!(tab.selected_entry().map(|e| e.file_name.as_str()), Some("C.ARW"));
+        assert_eq!(tab.selected_visible_pos, 0);
+    }
+
+    #[test]
+    fn retain_after_trash_advances_to_next_when_selected_is_trashed() {
+        let mut tab = FolderTab::new(1, None);
+        tab.all_entries = vec![
+            make_test_entry(1, "A.ARW", CullFlag::Unmarked),
+            make_test_entry(2, "B.ARW", CullFlag::Rejected),
+            make_test_entry(3, "C.ARW", CullFlag::Unmarked),
+        ];
+        tab.rebuild_visible_list(None);
+        tab.selected_visible_pos = 1; // B.ARW
+
+        let moved: HashSet<PathBuf> = [PathBuf::from("C:/photos/B.ARW")].into_iter().collect();
+        tab.retain_after_trash(&moved);
+
+        assert_eq!(tab.selected_entry().map(|e| e.file_name.as_str()), Some("C.ARW"));
+        assert_eq!(tab.selected_visible_pos, 1);
+    }
+
+    #[test]
+    fn filmstrip_card_rect_computes_offscreen_selected_position() {
+        let strip_min = Pos2::new(10.0, 20.0);
+        let rect = filmstrip_card_rect(strip_min, 500, 100.0, 80.0, 8.0);
+        assert_eq!(rect.min.x, 10.0 + 500.0 * 108.0);
+        assert_eq!(rect.min.y, 23.0);
+        assert_eq!(rect.width(), 100.0);
+        assert_eq!(rect.height(), 80.0);
+    }
 }

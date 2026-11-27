@@ -470,3 +470,27 @@ pub mod standard {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_orientation_rotates_focus_point_accurately() {
+        let fp = FocusPoint {
+            norm_x: 0.25,
+            norm_y: 0.40,
+            box_w: Some(0.10),
+            box_h: Some(0.20),
+        };
+        let r90 = apply_orientation(fp, Orientation::Rotate90);
+        assert!((r90.norm_x - 0.60).abs() < 1e-5);
+        assert!((r90.norm_y - 0.25).abs() < 1e-5);
+        assert_eq!(r90.box_w, Some(0.20));
+        assert_eq!(r90.box_h, Some(0.10));
+
+        let r180 = apply_orientation(fp, Orientation::Rotate180);
+        assert!((r180.norm_x - 0.75).abs() < 1e-5);
+        assert!((r180.norm_y - 0.60).abs() < 1e-5);
+    }
+}

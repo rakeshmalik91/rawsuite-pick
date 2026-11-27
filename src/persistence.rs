@@ -256,3 +256,26 @@ pub fn export_xmp_sidecars(entries: &[ImageEntry]) -> Result<usize, String> {
     }
     Ok(written)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_profile_defaults_and_backward_compat_deserialization() {
+        let def = UserProfile::default();
+        assert!(def.maximized);
+        assert!(def.show_focus_point);
+        assert_eq!(def.inspector_width, 275.0);
+        assert_eq!(def.filmstrip_height, 116.0);
+
+        // Older partial profile JSON missing newer fields must deserialize with defaults.
+        let legacy = r#"{"maximized": false, "window_size": [1280.0, 720.0]}"#;
+        let parsed: UserProfile = serde_json::from_str(legacy).expect("legacy profile parse");
+        assert!(!parsed.maximized);
+        assert_eq!(parsed.window_size, [1280.0, 720.0]);
+        assert!(parsed.show_focus_point);
+        assert_eq!(parsed.inspector_width, 275.0);
+        assert_eq!(parsed.filmstrip_height, 116.0);
+    }
+}
