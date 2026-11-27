@@ -343,9 +343,12 @@ pub struct SmartCullApp {
     show_filmstrip: bool,
     show_action_dock: bool,
     show_inspector: bool,
+    show_folder_tree: bool,
     show_focus_point: bool,
     subject_tracking_zoom: bool,
     inspector_width: f32,
+    folder_tree_width: f32,
+    dir_tree_cache: HashMap<PathBuf, Vec<PathBuf>>,
     filmstrip_height: f32,
     is_fullscreen: bool,
     show_help_modal: bool,
@@ -436,9 +439,11 @@ impl SmartCullApp {
         let show_filmstrip = profile.show_filmstrip;
         let show_action_dock = profile.show_action_dock;
         let show_inspector = profile.show_inspector;
+        let show_folder_tree = profile.show_folder_tree;
         let show_focus_point = profile.show_focus_point;
         let subject_tracking_zoom = profile.subject_tracking_zoom;
         let inspector_width = profile.inspector_width.clamp(230.0, 600.0);
+        let folder_tree_width = profile.folder_tree_width.clamp(170.0, 380.0);
         let filmstrip_height = profile.filmstrip_height.clamp(84.0, 260.0);
         let saved_folders: Vec<PathBuf> = profile
             .last_opened_folders
@@ -499,9 +504,12 @@ impl SmartCullApp {
             show_filmstrip,
             show_action_dock,
             show_inspector,
+            show_folder_tree,
             show_focus_point,
             subject_tracking_zoom,
             inspector_width,
+            folder_tree_width,
+            dir_tree_cache: HashMap::new(),
             filmstrip_height,
             is_fullscreen: false,
             show_help_modal: false,
@@ -1312,10 +1320,12 @@ impl SmartCullApp {
         next.show_filmstrip = self.show_filmstrip;
         next.show_action_dock = self.show_action_dock;
         next.show_inspector = self.show_inspector;
+        next.show_folder_tree = self.show_folder_tree;
         next.show_focus_point = self.show_focus_point;
         next.subject_tracking_zoom = self.subject_tracking_zoom;
         next.thumb_double_click_app = self.thumb_double_click_app;
         next.inspector_width = self.inspector_width;
+        next.folder_tree_width = self.folder_tree_width;
         next.filmstrip_height = self.filmstrip_height;
         next.auto_advance = self.auto_advance;
         next.view_mode = self.view_mode;
@@ -2326,6 +2336,8 @@ impl SmartCullApp {
                 .on_hover_text("Center 1:1 zoom (double-click/Z) & navigation on AF subject focus point");
             ui.toggle_value(&mut self.inspection.show_clipping, "Clip")
                 .on_hover_text("Highlight & Shadow clipping overlay [J]");
+            ui.toggle_value(&mut self.show_folder_tree, "Folders")
+                .on_hover_text("Toggle left folder hierarchy panel");
             ui.toggle_value(&mut self.show_filmstrip, "Strip")
                 .on_hover_text("Toggle bottom filmstrip [B]");
             ui.toggle_value(&mut self.show_inspector, "Info")
@@ -4305,6 +4317,7 @@ impl SmartCullApp {
                                     ui.checkbox(&mut self.show_tab_bar, "Tab bar");
                                     ui.checkbox(&mut self.show_top_toolbar, "Toolbar");
                                     ui.checkbox(&mut self.show_action_dock, "Action dock");
+                                    ui.checkbox(&mut self.show_folder_tree, "Folders tree");
                                     ui.checkbox(&mut self.show_filmstrip, "Filmstrip [B]");
                                     ui.checkbox(&mut self.show_inspector, "Inspector [I]");
                                 }
@@ -4314,6 +4327,190 @@ impl SmartCullApp {
                 });
             self.show_preferences_modal = open;
         }
+    }
+
+    fn cached_subdirs(&mut self, dir: &Path) -> Vec<PathBuf> {
+        if let Some(cached) = self.dir_tree_cache.get(dir) {
+            return cached.clone();
+        }
+        let mut subdirs: Vec<PathBuf> = std::fs::read_dir(dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let p = e.path();
+                let name = p.file_name()?.to_string_lossy();
+                if name.starts_with('.') || name.starts_with('$') {
+                    return None;
+                }
+                if e.file_type().ok().is_some_and(|ft| ft.is_dir()) {
+                    Some(p)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        subdirs.sort_by(|a, b| {
+            a.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase()
+                .cmp(
+                    &b.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_lowercase(),
+                )
+        });
+        self.dir_tree_cache.insert(dir.to_path_buf(), subdirs.clone());
+        subdirs
+    }
+
+    fn render_dir_node(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        path: &Path,
+        label: &str,
+        current_folder: Option<&PathBuf>,
+    ) {
+        let is_current = current_folder.is_some_and(|cur| cur.as_path() == path);
+        let is_ancestor = current_folder.is_some_and(|cur| cur.starts_with(path) && cur.as_path() != path);
+        let subdirs = self.cached_subdirs(path);
+        let id = ui.make_persistent_id(("sc_dir_tree", path));
+
+        if subdirs.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                let text = if is_current {
+                    RichText::new(label).strong().color(Color32::from_rgb(100, 180, 255))
+                } else {
+                    RichText::new(label)
+                };
+                let resp = ui.selectable_label(is_current, text);
+                if resp.clicked() {
+                    self.open_folder_in_active_tab(path.to_path_buf(), ctx.clone());
+                } else if resp.middle_clicked() {
+                    self.open_folder_tab(path.to_path_buf(), true, ctx.clone());
+                }
+                resp.context_menu(|ui| {
+                    if ui.button("Open in Current Tab").clicked() {
+                        self.open_folder_in_active_tab(path.to_path_buf(), ctx.clone());
+                        ui.close();
+                    }
+                    if ui.button("Open in New Tab").clicked() {
+                        self.open_folder_tab(path.to_path_buf(), true, ctx.clone());
+                        ui.close();
+                    }
+                });
+            });
+            return;
+        }
+
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            id,
+            is_ancestor || is_current,
+        );
+        if is_ancestor {
+            state.set_open(true);
+        }
+
+        let header_resp = state.show_header(ui, |ui| {
+            let text = if is_current {
+                RichText::new(label).strong().color(Color32::from_rgb(100, 180, 255))
+            } else {
+                RichText::new(label)
+            };
+            let resp = ui.selectable_label(is_current, text);
+            if resp.clicked() {
+                self.open_folder_in_active_tab(path.to_path_buf(), ctx.clone());
+            } else if resp.middle_clicked() {
+                self.open_folder_tab(path.to_path_buf(), true, ctx.clone());
+            }
+            resp.context_menu(|ui| {
+                if ui.button("Open in Current Tab").clicked() {
+                    self.open_folder_in_active_tab(path.to_path_buf(), ctx.clone());
+                    ui.close();
+                }
+                if ui.button("Open in New Tab").clicked() {
+                    self.open_folder_tab(path.to_path_buf(), true, ctx.clone());
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Refresh Subfolders").clicked() {
+                    self.dir_tree_cache.remove(path);
+                    ui.close();
+                }
+            });
+        });
+
+        header_resp.body(|ui| {
+            for child in subdirs {
+                let child_label = child
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| child.display().to_string());
+                self.render_dir_node(ui, ctx, &child, &child_label, current_folder);
+            }
+        });
+    }
+
+    fn render_folder_tree_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let current_folder = self.tab().folder.clone();
+        egui::CollapsingHeader::new(RichText::new("Folders").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(cur) = &current_folder {
+                        ui.label(
+                            RichText::new(
+                                cur.file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| cur.display().to_string()),
+                            )
+                            .small()
+                            .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("↻")
+                            .on_hover_text("Refresh folder tree")
+                            .clicked()
+                        {
+                            self.dir_tree_cache.clear();
+                        }
+                    });
+                });
+                ui.separator();
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        #[cfg(windows)]
+                        {
+                            for letter in 'A'..='Z' {
+                                let root = PathBuf::from(format!("{letter}:\\"));
+                                if root.is_dir() {
+                                    let label = format!("{letter}:");
+                                    self.render_dir_node(
+                                        ui,
+                                        ctx,
+                                        &root,
+                                        &label,
+                                        current_folder.as_ref(),
+                                    );
+                                }
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            let root = PathBuf::from("/");
+                            self.render_dir_node(ui, ctx, &root, "/", current_folder.as_ref());
+                        }
+                    });
+            });
     }
 }
 
@@ -4364,6 +4561,25 @@ impl eframe::App for SmartCullApp {
             self.trigger_current_decode();
         }
 
+        if self.show_folder_tree {
+            let resp = egui::Panel::left("left_folder_tree")
+                .resizable(true)
+                .default_size(self.folder_tree_width)
+                .size_range(170.0..=380.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(18, 24, 36))
+                        .inner_margin(egui::Margin::symmetric(8, 8)),
+                )
+                .show(ui, |ui| {
+                    self.render_folder_tree_panel(ui, &ctx);
+                });
+            let w = resp.response.rect.width();
+            if w >= 170.0 {
+                self.folder_tree_width = w.clamp(170.0, 380.0);
+            }
+        }
+
         if self.show_inspector {
             let resp = egui::Panel::right("right_inspector")
                 .resizable(true)
@@ -4406,6 +4622,11 @@ impl eframe::App for SmartCullApp {
 
         let approx_vp = Vec2::new(
             (ctx.content_rect().width()
+                - if self.show_folder_tree {
+                    self.folder_tree_width + 5.0
+                } else {
+                    0.0
+                }
                 - if self.show_inspector {
                     self.inspector_width + 5.0
                 } else {

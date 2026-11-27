@@ -20,6 +20,10 @@ fn default_inspector_width() -> f32 {
     275.0
 }
 
+fn default_folder_tree_width() -> f32 {
+    220.0
+}
+
 fn default_filmstrip_height() -> f32 {
     116.0
 }
@@ -52,9 +56,13 @@ pub struct UserProfile {
     #[serde(default = "default_true")]
     pub show_inspector: bool,
     #[serde(default = "default_true")]
+    pub show_folder_tree: bool,
+    #[serde(default = "default_true")]
     pub show_focus_point: bool,
     #[serde(default = "default_inspector_width")]
     pub inspector_width: f32,
+    #[serde(default = "default_folder_tree_width")]
+    pub folder_tree_width: f32,
     #[serde(default = "default_filmstrip_height")]
     pub filmstrip_height: f32,
     #[serde(default = "default_true")]
@@ -86,8 +94,10 @@ impl Default for UserProfile {
             show_filmstrip: true,
             show_action_dock: true,
             show_inspector: true,
+            show_folder_tree: true,
             show_focus_point: true,
             inspector_width: default_inspector_width(),
+            folder_tree_width: default_folder_tree_width(),
             filmstrip_height: default_filmstrip_height(),
             auto_advance: true,
             view_mode: ViewMode::Loupe,
