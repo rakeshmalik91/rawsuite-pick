@@ -344,6 +344,7 @@ pub struct SmartCullApp {
     show_action_dock: bool,
     show_inspector: bool,
     show_focus_point: bool,
+    subject_tracking_zoom: bool,
     inspector_width: f32,
     filmstrip_height: f32,
     is_fullscreen: bool,
@@ -358,6 +359,7 @@ pub struct SmartCullApp {
     zoom: f32,
     pan_norm: Vec2,
     fit_mode: bool,
+    last_viewport_size: Vec2,
     swipe_accum_x: f32,
     swipe_triggered: bool,
     last_wheel_swipe_at: Instant,
@@ -434,6 +436,7 @@ impl SmartCullApp {
         let show_action_dock = profile.show_action_dock;
         let show_inspector = profile.show_inspector;
         let show_focus_point = profile.show_focus_point;
+        let subject_tracking_zoom = profile.subject_tracking_zoom;
         let inspector_width = profile.inspector_width.clamp(230.0, 600.0);
         let filmstrip_height = profile.filmstrip_height.clamp(84.0, 260.0);
         let saved_folders: Vec<PathBuf> = profile
@@ -494,6 +497,7 @@ impl SmartCullApp {
             show_action_dock,
             show_inspector,
             show_focus_point,
+            subject_tracking_zoom,
             inspector_width,
             filmstrip_height,
             is_fullscreen: false,
@@ -506,6 +510,7 @@ impl SmartCullApp {
             zoom: 1.0,
             pan_norm: Vec2::ZERO,
             fit_mode: true,
+            last_viewport_size: Vec2::new(1000.0, 700.0),
             swipe_accum_x: 0.0,
             swipe_triggered: false,
             last_wheel_swipe_at: Instant::now(),
@@ -1064,6 +1069,9 @@ impl SmartCullApp {
                                 }
                                 self.current_frame = Some(frame.clone());
                                 self.active_decode_error = None;
+                                if !self.fit_mode && self.subject_tracking_zoom {
+                                    self.center_pan_on_focus_point(self.last_viewport_size);
+                                }
                             }
                         }
                     }
@@ -1290,6 +1298,7 @@ impl SmartCullApp {
         next.show_action_dock = self.show_action_dock;
         next.show_inspector = self.show_inspector;
         next.show_focus_point = self.show_focus_point;
+        next.subject_tracking_zoom = self.subject_tracking_zoom;
         next.inspector_width = self.inspector_width;
         next.filmstrip_height = self.filmstrip_height;
         next.auto_advance = self.auto_advance;
@@ -1407,6 +1416,8 @@ impl SmartCullApp {
             self.scroll_filmstrip_to_selected = true;
             if reset_zoom {
                 self.reset_viewport_zoom();
+            } else if !self.fit_mode && self.subject_tracking_zoom {
+                self.center_pan_on_focus_point(self.last_viewport_size);
             }
             self.trigger_current_decode();
         }
@@ -1419,13 +1430,32 @@ impl SmartCullApp {
         }
         let next = (self.tab().selected_visible_pos as isize + delta).clamp(0, len as isize - 1)
             as usize;
-        self.select_pos(next, true);
+        self.select_pos(next, false);
     }
 
     fn reset_viewport_zoom(&mut self) {
         self.zoom = 1.0;
         self.pan_norm = Vec2::ZERO;
         self.fit_mode = true;
+    }
+
+    fn center_pan_on_focus_point(&mut self, viewport_size: Vec2) {
+        let fp = self.tab().selected_entry().and_then(|e| e.exif.focus_point);
+        if let (Some(fp), Some(frame)) = (fp, &self.current_frame) {
+            let vp_w = viewport_size.x.max(1.0);
+            let vp_h = viewport_size.y.max(1.0);
+            let iw = frame.source_width.max(frame.width).max(1) as f32;
+            let ih = frame.source_height.max(frame.height).max(1) as f32;
+            let fit_scale = (vp_w / iw).min(vp_h / ih);
+            let uv_scale_x = (iw * fit_scale * self.zoom) / vp_w;
+            let uv_scale_y = (ih * fit_scale * self.zoom) / vp_h;
+            self.pan_norm = Vec2::new(
+                (0.5 - fp.norm_x) * uv_scale_x,
+                (0.5 - fp.norm_y) * uv_scale_y,
+            );
+        } else {
+            self.pan_norm = Vec2::ZERO;
+        }
     }
 
     fn toggle_100_percent_zoom(&mut self, viewport_size: Vec2) {
@@ -1441,8 +1471,12 @@ impl SmartCullApp {
                 .max(0.01);
             let target_zoom = (1.0 / fit_scale).clamp(1.0, 12.0);
             self.zoom = target_zoom;
-            self.pan_norm = Vec2::ZERO;
             self.fit_mode = false;
+            if self.subject_tracking_zoom {
+                self.center_pan_on_focus_point(viewport_size);
+            } else {
+                self.pan_norm = Vec2::ZERO;
+            }
             self.trigger_current_decode();
         }
     }
@@ -1847,10 +1881,10 @@ impl SmartCullApp {
         } else if input.key_pressed(egui::Key::ArrowLeft) {
             self.step_selection(-1);
         } else if input.key_pressed(egui::Key::Home) {
-            self.select_pos(0, true);
+            self.select_pos(0, false);
         } else if input.key_pressed(egui::Key::End) && !self.tab().visible_indices.is_empty() {
             let last = self.tab().visible_indices.len() - 1;
-            self.select_pos(last, true);
+            self.select_pos(last, false);
         } else if input.key_pressed(egui::Key::PageDown) {
             self.step_selection(10);
         } else if input.key_pressed(egui::Key::PageUp) {
@@ -2272,6 +2306,8 @@ impl SmartCullApp {
                 .on_hover_text("GPU Sobel Focus Peaking overlay [K]");
             ui.toggle_value(&mut self.show_focus_point, "Focus")
                 .on_hover_text("Show camera AF focus point box overlay");
+            ui.toggle_value(&mut self.subject_tracking_zoom, "Track Zoom")
+                .on_hover_text("Center 1:1 zoom (double-click/Z) & navigation on AF subject focus point");
             ui.toggle_value(&mut self.inspection.show_clipping, "Clip")
                 .on_hover_text("Highlight & Shadow clipping overlay [J]");
             ui.toggle_value(&mut self.show_filmstrip, "Strip")
@@ -3293,7 +3329,7 @@ impl SmartCullApp {
                 .enqueue_thumbnails(self.thumb_epoch, &missing_enqueue);
         }
         if let Some(pos) = clicked_pos {
-            self.select_pos(pos, true);
+            self.select_pos(pos, false);
         }
         if let Some(action) = context_action {
             self.apply_thumb_context_action(action);
@@ -3389,6 +3425,7 @@ impl SmartCullApp {
         focus_point: Option<FocusPoint>,
     ) {
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        self.last_viewport_size = rect.size();
 
         if resp.hovered() {
             let (scroll_y, scroll_x) =
@@ -4172,6 +4209,10 @@ impl SmartCullApp {
                                     ui.checkbox(
                                         &mut self.show_focus_point,
                                         "Show camera AF focus point box",
+                                    );
+                                    ui.checkbox(
+                                        &mut self.subject_tracking_zoom,
+                                        "Subject-tracking zoom on double-click & navigation",
                                     );
                                     if ui
                                         .checkbox(

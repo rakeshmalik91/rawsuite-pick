@@ -61,6 +61,8 @@ pub struct UserProfile {
     pub brightroom_path: Option<PathBuf>,
     #[serde(default)]
     pub lightroom_path: Option<PathBuf>,
+    #[serde(default)]
+    pub subject_tracking_zoom: bool,
 }
 
 impl Default for UserProfile {
@@ -83,6 +85,7 @@ impl Default for UserProfile {
             active_folder_index: 0,
             brightroom_path: None,
             lightroom_path: None,
+            subject_tracking_zoom: false,
         }
     }
 }
