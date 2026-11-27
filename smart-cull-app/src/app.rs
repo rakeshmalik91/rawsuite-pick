@@ -2362,23 +2362,30 @@ impl SmartCullApp {
             {
                 self.set_fullscreen(ctx, !self.is_fullscreen);
             }
-            if ui
-                .selectable_label(self.show_preferences_modal, "⚙")
-                .on_hover_text("Preferences (Ctrl+,)")
-                .clicked()
-            {
-                self.show_preferences_modal = !self.show_preferences_modal;
-            }
-            if ui.button("?").on_hover_text("Keyboard shortcuts (F1)").clicked() {
-                self.show_help_modal = !self.show_help_modal;
-            }
-            if ui
-                .selectable_label(self.show_about_modal, "ℹ")
-                .on_hover_text("About SmartCull")
-                .clicked()
-            {
-                self.show_about_modal = !self.show_about_modal;
-            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .selectable_label(self.show_about_modal, "ⓘ About")
+                    .on_hover_text("About SmartCull")
+                    .clicked()
+                {
+                    self.show_about_modal = !self.show_about_modal;
+                }
+                if ui
+                    .selectable_label(self.show_help_modal, "? Help")
+                    .on_hover_text("Keyboard shortcuts (F1)")
+                    .clicked()
+                {
+                    self.show_help_modal = !self.show_help_modal;
+                }
+                if ui
+                    .selectable_label(self.show_preferences_modal, "⚙ Settings")
+                    .on_hover_text("Settings (Ctrl+,)")
+                    .clicked()
+                {
+                    self.show_preferences_modal = !self.show_preferences_modal;
+                }
+            });
         });
 
         if open_folder_clicked {
