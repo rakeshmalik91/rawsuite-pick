@@ -2278,158 +2278,174 @@ impl SmartCullApp {
 
             ui.separator();
 
-            ui.label(RichText::new("GPU Quick Inspect").strong().size(12.5));
-            ui.add(
-                egui::Slider::new(&mut self.inspection.exposure_ev, -2.5..=2.5)
-                    .text("EV")
-                    .step_by(0.1),
-            );
-            ui.horizontal(|ui| {
-                if ui.small_button("Reset EV").clicked() {
-                    self.inspection.exposure_ev = 0.0;
-                }
-                ui.checkbox(&mut self.inspection.checkerboard_alpha, "Alpha Grid");
-            });
+            egui::CollapsingHeader::new(RichText::new("GPU Quick Inspect").strong().size(12.5))
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Slider::new(&mut self.inspection.exposure_ev, -2.5..=2.5)
+                            .text("EV")
+                            .step_by(0.1),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Reset EV").clicked() {
+                            self.inspection.exposure_ev = 0.0;
+                        }
+                        ui.checkbox(&mut self.inspection.checkerboard_alpha, "Alpha Grid");
+                    });
+                });
 
             ui.separator();
 
-            ui.label(RichText::new("File & EXIF").strong().size(12.5));
-            if let Some(entry) = &selected_entry {
-                egui::Grid::new("exif_meta_grid")
-                    .num_columns(2)
-                    .spacing([8.0, 4.0])
-                    .show(ui, |ui| {
-                        kv_row(ui, "File", &entry.file_name);
-                        kv_row(
-                            ui,
-                            "Type",
-                            if entry.is_raw { "RAW Camera" } else { "Standard Image" },
-                        );
-                        kv_row(
-                            ui,
-                            "Size",
-                            &format!("{:.2} MB", entry.file_size as f64 / (1024.0 * 1024.0)),
-                        );
-                        if let Some(frame) = &self.current_frame {
-                            if frame.path == entry.path {
+            egui::CollapsingHeader::new(RichText::new("File & EXIF").strong().size(12.5))
+                .default_open(true)
+                .show(ui, |ui| {
+                    if let Some(entry) = &selected_entry {
+                        egui::Grid::new("exif_meta_grid")
+                            .num_columns(2)
+                            .spacing([8.0, 4.0])
+                            .show(ui, |ui| {
+                                kv_row(ui, "File", &entry.file_name);
                                 kv_row(
                                     ui,
-                                    "Dims",
-                                    &format!("{} × {} px", frame.source_width, frame.source_height),
+                                    "Type",
+                                    if entry.is_raw { "RAW Camera" } else { "Standard Image" },
                                 );
                                 kv_row(
                                     ui,
-                                    "Pipeline",
-                                    &format!("{} ({:.0} ms)", frame.source_kind, frame.decode_ms),
+                                    "Size",
+                                    &format!("{:.2} MB", entry.file_size as f64 / (1024.0 * 1024.0)),
                                 );
+                                if let Some(frame) = &self.current_frame {
+                                    if frame.path == entry.path {
+                                        kv_row(
+                                            ui,
+                                            "Dims",
+                                            &format!("{} × {} px", frame.source_width, frame.source_height),
+                                        );
+                                        kv_row(
+                                            ui,
+                                            "Pipeline",
+                                            &format!("{} ({:.0} ms)", frame.source_kind, frame.decode_ms),
+                                        );
+                                    }
+                                }
+                                if let Some(cam) = &entry.exif.camera_model {
+                                    kv_row(ui, "Camera", cam);
+                                }
+                                if let Some(lens) = &entry.exif.lens_model {
+                                    kv_row(ui, "Lens", lens);
+                                }
+                                if let Some(fl) = entry.exif.focal_length_mm {
+                                    kv_row(ui, "Focal", &format!("{fl:.0} mm"));
+                                }
+                                if let Some(fnum) = entry.exif.aperture_f {
+                                    kv_row(ui, "Aperture", &format!("f/{fnum:.1}"));
+                                }
+                                if let Some(shutter) = &entry.exif.shutter_speed {
+                                    kv_row(ui, "Shutter", shutter);
+                                }
+                                if let Some(iso) = entry.exif.iso {
+                                    kv_row(ui, "ISO", &format!("{iso}"));
+                                }
+                                if let Some(dt) = &entry.exif.capture_time {
+                                    kv_row(ui, "Captured", dt);
+                                }
+                            });
+                    } else {
+                        ui.label(
+                            RichText::new("No file selected")
+                                .size(11.5)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                    }
+                });
+
+            ui.separator();
+
+            egui::CollapsingHeader::new(RichText::new("Cull & Safe Trash Actions").strong().size(12.5))
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Files are ALWAYS moved to Recycle Bin — never permanently deleted.")
+                            .size(11.0)
+                            .color(Color32::from_rgb(52, 211, 153)),
+                    );
+                    ui.add_space(4.0);
+
+                    if ui
+                        .add_enabled(
+                            rejected > 0,
+                            egui::Button::new(format!("🗑 Move Rejected to Trash ({rejected})"))
+                                .min_size(Vec2::new(ui.available_width(), 30.0)),
+                        )
+                        .clicked()
+                    {
+                        req_trash = Some(TrashBatchKind::Rejected);
+                    }
+
+                    if ui
+                        .add_enabled(
+                            picked > 0,
+                            egui::Button::new(format!("🗑 Move Flagged to Trash ({picked})"))
+                                .min_size(Vec2::new(ui.available_width(), 30.0)),
+                        )
+                        .clicked()
+                    {
+                        req_trash = Some(TrashBatchKind::PickedFlagged);
+                    }
+
+                    if ui
+                        .add_enabled(
+                            unmarked > 0,
+                            egui::Button::new(format!("🗑 Move Unmarked to Trash ({unmarked})"))
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .clicked()
+                    {
+                        req_trash = Some(TrashBatchKind::Unmarked);
+                    }
+
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(picked > 0, egui::Button::new("📤 Copy Picks..."))
+                            .on_hover_text("Copy all Picked/Flagged photos to a destination folder")
+                            .clicked()
+                        {
+                            copy_dest = rfd::FileDialog::new().pick_folder();
+                        }
+                        if ui
+                            .button("🏷 Export XMP")
+                            .on_hover_text("Write Lightroom-compatible .xmp sidecars for flagged/rated photos")
+                            .clicked()
+                        {
+                            match export_xmp_sidecars(&self.tab().all_entries) {
+                                Ok(n) => self.set_toast(format!("Exported {n} XMP sidecar file(s)."), false),
+                                Err(e) => self.set_toast(e, true),
                             }
                         }
-                        if let Some(cam) = &entry.exif.camera_model {
-                            kv_row(ui, "Camera", cam);
-                        }
-                        if let Some(lens) = &entry.exif.lens_model {
-                            kv_row(ui, "Lens", lens);
-                        }
-                        if let Some(fl) = entry.exif.focal_length_mm {
-                            kv_row(ui, "Focal", &format!("{fl:.0} mm"));
-                        }
-                        if let Some(fnum) = entry.exif.aperture_f {
-                            kv_row(ui, "Aperture", &format!("f/{fnum:.1}"));
-                        }
-                        if let Some(shutter) = &entry.exif.shutter_speed {
-                            kv_row(ui, "Shutter", shutter);
-                        }
-                        if let Some(iso) = entry.exif.iso {
-                            kv_row(ui, "ISO", &format!("{iso}"));
-                        }
-                        if let Some(dt) = &entry.exif.capture_time {
-                            kv_row(ui, "Captured", dt);
-                        }
                     });
-            }
+                });
 
             ui.separator();
-
-            ui.label(RichText::new("Cull & Safe Trash Actions").strong().size(12.5));
-            ui.label(
-                RichText::new("Files are ALWAYS moved to Recycle Bin — never permanently deleted.")
-                    .size(11.0)
-                    .color(Color32::from_rgb(52, 211, 153)),
-            );
-            ui.add_space(4.0);
-
-            if ui
-                .add_enabled(
-                    rejected > 0,
-                    egui::Button::new(format!("🗑 Move Rejected to Trash ({rejected})"))
-                        .min_size(Vec2::new(ui.available_width(), 30.0)),
-                )
-                .clicked()
-            {
-                req_trash = Some(TrashBatchKind::Rejected);
-            }
-
-            if ui
-                .add_enabled(
-                    picked > 0,
-                    egui::Button::new(format!("🗑 Move Flagged to Trash ({picked})"))
-                        .min_size(Vec2::new(ui.available_width(), 30.0)),
-                )
-                .clicked()
-            {
-                req_trash = Some(TrashBatchKind::PickedFlagged);
-            }
-
-            if ui
-                .add_enabled(
-                    unmarked > 0,
-                    egui::Button::new(format!("🗑 Move Unmarked to Trash ({unmarked})"))
-                        .min_size(Vec2::new(ui.available_width(), 28.0)),
-                )
-                .clicked()
-            {
-                req_trash = Some(TrashBatchKind::Unmarked);
-            }
-
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(picked > 0, egui::Button::new("📤 Copy Picks..."))
-                    .on_hover_text("Copy all Picked/Flagged photos to a destination folder")
-                    .clicked()
-                {
-                    copy_dest = rfd::FileDialog::new().pick_folder();
-                }
-                if ui
-                    .button("🏷 Export XMP")
-                    .on_hover_text("Write Lightroom-compatible .xmp sidecars for flagged/rated photos")
-                    .clicked()
-                {
-                    match export_xmp_sidecars(&self.tab().all_entries) {
-                        Ok(n) => self.set_toast(format!("Exported {n} XMP sidecar file(s)."), false),
-                        Err(e) => self.set_toast(e, true),
+            egui::CollapsingHeader::new(RichText::new("External Editor").strong().size(12.5))
+                .default_open(true)
+                .show(ui, |ui| {
+                    let selected_path_for_edit = self.tab().selected_entry().map(|e| e.path.clone());
+                    if ui
+                        .add_enabled(
+                            selected_path_for_edit.is_some(),
+                            egui::Button::new("🎨 Edit in BrightRoom")
+                                .min_size(Vec2::new(ui.available_width(), 30.0)),
+                        )
+                        .on_hover_text("Open selected photo in BrightRoom RAW Editor [Ctrl+E]")
+                        .clicked()
+                    {
+                        if let Some(p) = selected_path_for_edit {
+                            self.launch_brightroom(&p);
+                        }
                     }
-                }
-            });
-
-            ui.separator();
-            ui.label(RichText::new("External Editor").strong().size(12.5));
-            ui.add_space(4.0);
-
-            let selected_path_for_edit = self.tab().selected_entry().map(|e| e.path.clone());
-            if ui
-                .add_enabled(
-                    selected_path_for_edit.is_some(),
-                    egui::Button::new("🎨 Edit in BrightRoom")
-                        .min_size(Vec2::new(ui.available_width(), 30.0)),
-                )
-                .on_hover_text("Open selected photo in BrightRoom RAW Editor [Ctrl+E]")
-                .clicked()
-            {
-                if let Some(p) = selected_path_for_edit {
-                    self.launch_brightroom(&p);
-                }
-            }
+                });
 
             ui.separator();
             let dup_count = self.tab().duplicate_paths.len();
