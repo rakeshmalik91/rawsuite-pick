@@ -45,6 +45,7 @@ enum ThumbContextAction {
     SetRating(usize, u8),
     PinCompare(PathBuf, String),
     EditInBrightRoom(PathBuf),
+    EditInLightroom(PathBuf),
     OpenContainingFolder(PathBuf),
     TrashSingle(usize, PathBuf),
 }
@@ -113,8 +114,12 @@ fn render_thumb_context_menu(
         ));
         ui.close();
     }
-    if ui.button("🎨 Edit in BrightRoom").clicked() {
+    if ui.button("🎨 Open in BrightRoom").clicked() {
         *out = Some(ThumbContextAction::EditInBrightRoom(entry.path.clone()));
+        ui.close();
+    }
+    if ui.button("🎨 Open in Lightroom").clicked() {
+        *out = Some(ThumbContextAction::EditInLightroom(entry.path.clone()));
         ui.close();
     }
     if ui.button("📂 Open Containing Folder").clicked() {
@@ -3824,6 +3829,9 @@ impl SmartCullApp {
             }
             ThumbContextAction::EditInBrightRoom(path) => {
                 self.launch_brightroom(&path);
+            }
+            ThumbContextAction::EditInLightroom(path) => {
+                self.launch_lightroom(&path);
             }
             ThumbContextAction::OpenContainingFolder(path) => {
                 open_containing_folder(&path);
