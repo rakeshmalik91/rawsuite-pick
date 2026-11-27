@@ -1,19 +1,19 @@
-use smart_cull::decoder::{compute_stats, decode_main_image, decode_thumbnail};
-use smart_cull::model::{CullFlag, DecodeTier, DecodedFrame, TrashBatchKind};
-use smart_cull::persistence::{
+use smart_cull_io::decoder::{compute_stats, decode_main_image, decode_thumbnail};
+use smart_cull_core::model::{CullFlag, DecodeTier, DecodedFrame, TrashBatchKind};
+use smart_cull_io::persistence::{
     apply_session_to_entries, export_xmp_sidecars, load_folder_session, save_folder_session,
     AppPaths,
 };
-use smart_cull::pipeline::ByteLruCache;
-use smart_cull::raw_preview::{extract_embedded_jpeg, EmbeddedJpegTarget};
-use smart_cull::scanner::{scan_folder, scan_folder_fast};
-use smart_cull::single_instance::{acquire_or_forward, InstanceStart};
-use smart_cull::trash_ops::{collect_trash_targets, move_paths_to_trash};
+use smart_cull_io::pipeline::ByteLruCache;
+use smart_cull_io::raw_preview::{extract_embedded_jpeg, EmbeddedJpegTarget};
+use smart_cull_io::scanner::{scan_folder, scan_folder_fast};
+use smart_cull_app::single_instance::{acquire_or_forward, InstanceStart};
+use smart_cull_io::trash_ops::{collect_trash_targets, move_paths_to_trash};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 fn test_images_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/test-images")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/test-images")
 }
 
 #[test]
@@ -193,7 +193,7 @@ fn session_persistence_and_xmp_export_roundtrip() {
         thumb_cache_dir: tmp.join("thumbs"),
     };
 
-    let mut entry = smart_cull::model::ImageEntry {
+    let mut entry = smart_cull_core::model::ImageEntry {
         id: 1,
         path: dummy_img.clone(),
         file_name: "IMG_0001.JPG".to_string(),
@@ -286,7 +286,7 @@ fn single_instance_forwards_folder_over_ipc() {
         .recv_timeout(std::time::Duration::from_secs(2))
         .expect("expected IPC command from secondary instance");
     match cmd {
-        smart_cull::single_instance::IpcCommand::OpenFolders(paths) => {
+        smart_cull_app::single_instance::IpcCommand::OpenFolders(paths) => {
             assert_eq!(paths.len(), 1);
         }
         _ => panic!("expected OpenFolders IPC command"),
@@ -367,7 +367,7 @@ fn extract_focus_point_from_test_images_and_bounds() {
     let entries = scan_folder_fast(&dir, false);
     let mut found_arw = false;
     for entry in &entries {
-        let summary = smart_cull::scanner::extract_exif_summary(&entry.path, entry.is_raw);
+        let summary = smart_cull_io::scanner::extract_exif_summary(&entry.path, entry.is_raw);
         if let Some(fp) = summary.focus_point {
             assert!((0.0..=1.0).contains(&fp.norm_x), "norm_x out of bounds for {}", entry.file_name);
             assert!((0.0..=1.0).contains(&fp.norm_y), "norm_y out of bounds for {}", entry.file_name);

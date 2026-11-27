@@ -1,58 +1,14 @@
-[package]
-name = "smart-cull"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
-description = "Ultra-fast GPU-accelerated RAW & image culling desktop application"
-license = "MIT"
-readme = "README.md"
+[workspace]
+resolver = "2"
+members = [
+    "smart-cull-core",
+    "smart-cull-io",
+    "smart-cull-gpu",
+    "smart-cull-app",
+]
 
-[lib]
-name = "smart_cull"
-path = "src/lib.rs"
-
-[[bin]]
-name = "smart-cull"
-path = "src/main.rs"
-
-[dependencies]
-blake3 = "1.8"
-bytemuck = { version = "1.25", features = ["derive"] }
-clap = { version = "4.6", features = ["derive"] }
-crossbeam-channel = "0.5"
-directories = "6.0"
-eframe = { version = "0.37.0", default-features = false, features = [
-    "accesskit",
-    "clipboard",
-    "default_fonts",
-    "system_fonts",
-    "wgpu",
-] }
-fast_image_resize = { version = "6.2", features = ["rayon"] }
-image = { version = "0.25.10", default-features = false, features = [
-    "bmp",
-    "gif",
-    "ico",
-    "jpeg",
-    "png",
-    "rayon",
-    "tiff",
-    "webp",
-] }
-kamadak-exif = "0.6.2"
-lru = "0.16"
-parking_lot = "0.12"
-rawler = "0.8.0"
-rayon = "1.12"
-rfd = "0.18.0"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-trash = "5.4"
-walkdir = "2.5"
-zune-core = "0.5"
-zune-jpeg = "0.5"
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 opt-level = 3

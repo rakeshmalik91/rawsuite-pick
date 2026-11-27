@@ -1,6 +1,6 @@
 //! Batch folder utilities: date-taken order renaming and exact-byte duplicate detection.
 
-use crate::model::{CullFlag, ImageEntry};
+use smart_cull_core::model::{CullFlag, ImageEntry};
 use crate::scanner::extract_exif_summary;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -261,7 +261,7 @@ fn hash_file_streaming(path: &Path) -> Option<blake3::Hash> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::ExifSummary;
+    use smart_cull_core::model::ExifSummary;
 
     fn entry_with_capture(id: u64, dir: &Path, name: &str, capture: Option<&str>, mtime: u64, size: u64) -> ImageEntry {
         ImageEntry {

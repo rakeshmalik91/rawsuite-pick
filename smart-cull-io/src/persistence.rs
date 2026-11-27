@@ -1,7 +1,7 @@
 //! Non-destructive session persistence (flags, star ratings, preferences, and trash history)
 //! stored in OS-standard local app data, plus optional XMP sidecar export.
 
-use crate::model::{CullFlag, ImageEntry, TrashLogEntry, ViewMode};
+use smart_cull_core::model::{CullFlag, ImageEntry, TrashLogEntry, ViewMode};
 use directories::{BaseDirs, ProjectDirs};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

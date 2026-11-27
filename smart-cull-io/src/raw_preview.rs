@@ -6,7 +6,7 @@
 //! - For thumbnails (`EmbeddedJpegTarget::FastThumb`), selects the medium IFD0 preview (e.g., 1616x1080 ~200-500 KB
 //!   in Sony ARW) instead of the 12 MB 60 MP `JpgFromRaw`, cutting thumbnail I/O and RAM by >20x.
 
-use crate::model::{ExifSummary, Orientation};
+use smart_cull_core::model::{ExifSummary, Orientation};
 use image::DynamicImage;
 use rawler::decoders::RawDecodeParams;
 use rawler::imgop::develop::RawDevelop;

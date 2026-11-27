@@ -1,7 +1,7 @@
 //! Multicore SIMD image decoder, EXIF orientation normalizer, JPEG-compressed disk
 //! thumbnail cache (`SCJ1`), and image quality metrics (RGB+Luma histogram, Laplacian sharpness).
 
-use crate::model::{DecodeTier, DecodedFrame, ImageStats, Orientation};
+use smart_cull_core::model::{DecodeTier, DecodedFrame, ImageStats, Orientation};
 use crate::raw_preview::{decode_via_rawler, extract_embedded_jpeg, EmbeddedJpegTarget};
 use fast_image_resize::images::Image as FirImage;
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};

@@ -3,7 +3,7 @@
 //! prefetching, heavy-decode concurrency gating, and lazy background EXIF hydration.
 
 use crate::decoder::{decode_main_image, decode_thumbnail};
-use crate::model::{DecodeTier, DecodedFrame, ExifSummary};
+use smart_cull_core::model::{DecodeTier, DecodedFrame, ExifSummary};
 use crate::scanner::extract_exif_summary;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use lru::LruCache;

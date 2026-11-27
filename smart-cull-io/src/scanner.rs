@@ -1,6 +1,6 @@
 //! Parallel folder scanning and bounded-header EXIF indexing.
 
-use crate::model::{ExifSummary, ImageEntry, SortMode};
+use smart_cull_core::model::{ExifSummary, ImageEntry, SortMode};
 use crate::raw_preview::{format_shutter, read_raw_exif_summary};
 use exif::{In, Reader, Tag, Value};
 use rayon::prelude::*;
@@ -103,7 +103,7 @@ fn build_entry_fast(id: u64, path: PathBuf) -> Option<ImageEntry> {
         modified_epoch_secs,
         exif: ExifSummary::default(),
         exif_loaded: false,
-        flag: crate::model::CullFlag::Unmarked,
+        flag: smart_cull_core::model::CullFlag::Unmarked,
         rating: 0,
     })
 }
@@ -205,10 +205,10 @@ pub fn sort_entries(entries: &mut [ImageEntry], mode: SortMode) {
     });
 }
 
-fn flag_rank(flag: crate::model::CullFlag) -> u8 {
+fn flag_rank(flag: smart_cull_core::model::CullFlag) -> u8 {
     match flag {
-        crate::model::CullFlag::Picked => 0,
-        crate::model::CullFlag::Unmarked => 1,
-        crate::model::CullFlag::Rejected => 2,
+        smart_cull_core::model::CullFlag::Picked => 0,
+        smart_cull_core::model::CullFlag::Unmarked => 1,
+        smart_cull_core::model::CullFlag::Rejected => 2,
     }
 }

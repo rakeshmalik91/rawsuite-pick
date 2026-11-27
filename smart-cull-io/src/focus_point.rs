@@ -4,7 +4,7 @@
 //! handler module because MakerNote binary layouts, header prefixes, offset bases, and
 //! tag IDs differ per maker. Standard EXIF `SubjectArea` (`0x9214`) is used as fallback.
 
-use crate::model::{FocusPoint, Orientation};
+use smart_cull_core::model::{FocusPoint, Orientation};
 use exif::{Exif, In, Tag};
 
 /// Extracts an orientation-corrected normalized `FocusPoint` (`0.0..=1.0`) if present.
@@ -212,7 +212,7 @@ mod tiff_reader {
 /// Sony ARW / JPEG MakerNote handler (`FocusLocation` tag `0x2027`).
 pub mod sony {
     use super::tiff_reader::{detect_tiff_endian, iter_ifd, read_maker_note, read_u16_array};
-    use crate::model::FocusPoint;
+    use smart_cull_core::model::FocusPoint;
     use exif::Exif;
 
     const TAG_FOCUS_LOCATION: u16 = 0x2027;
@@ -261,7 +261,7 @@ pub mod nikon {
     use super::tiff_reader::{
         detect_tiff_endian, iter_ifd, read_maker_note, read_raw_bytes, read_u16, read_u32, Endian,
     };
-    use crate::model::FocusPoint;
+    use smart_cull_core::model::FocusPoint;
     use exif::Exif;
 
     const TAG_AF_INFO_2: u16 = 0x00B7;
@@ -330,7 +330,7 @@ pub mod canon {
     use super::tiff_reader::{
         detect_tiff_endian, iter_ifd, read_i16, read_maker_note, read_u16, read_u16_array,
     };
-    use crate::model::FocusPoint;
+    use smart_cull_core::model::FocusPoint;
     use exif::Exif;
 
     const TAG_AF_INFO: u16 = 0x0012;
@@ -399,7 +399,7 @@ pub mod fujifilm {
     use super::tiff_reader::{
         image_dimensions_from_exif, iter_ifd, read_maker_note, read_u16_array, read_u32, Endian,
     };
-    use crate::model::FocusPoint;
+    use smart_cull_core::model::FocusPoint;
     use exif::Exif;
 
     const TAG_FOCUS_PIXEL: u16 = 0x1023;
@@ -437,7 +437,7 @@ pub mod fujifilm {
 /// Standard EXIF `SubjectArea` (`0x9214`) fallback (Apple, Leica, Pentax, standard JPEGs).
 pub mod standard {
     use super::tiff_reader::image_dimensions_from_exif;
-    use crate::model::FocusPoint;
+    use smart_cull_core::model::FocusPoint;
     use exif::{Exif, In, Tag};
 
     pub fn extract_subject_area(exif: &Exif) -> Option<FocusPoint> {

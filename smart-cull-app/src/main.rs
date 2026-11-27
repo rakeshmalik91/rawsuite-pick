@@ -7,9 +7,9 @@ use eframe::egui;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use eframe::wgpu;
 use parking_lot::Mutex;
-use smart_cull::app::SmartCullApp;
-use smart_cull::persistence::{app_data_root, load_user_profile};
-use smart_cull::single_instance::{acquire_or_forward, InstanceStart};
+use smart_cull_app::app::SmartCullApp;
+use smart_cull_io::persistence::{app_data_root, load_user_profile};
+use smart_cull_app::single_instance::{acquire_or_forward, InstanceStart};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -47,7 +47,7 @@ fn main() -> eframe::Result {
 
     let ipc_rx = instance_guard.receiver();
 
-    let icon_bytes = include_bytes!("../resources/icons/smart-cull-256.png");
+    let icon_bytes = include_bytes!("../../resources/icons/smart-cull-256.png");
     let icon_data = eframe::icon_data::from_png_bytes(icon_bytes).unwrap_or_default();
 
     let mut wgpu_setup = WgpuSetupCreateNew::without_display_handle();

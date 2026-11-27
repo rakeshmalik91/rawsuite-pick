@@ -3,7 +3,7 @@
 //! **Safety invariant**: SmartCull NEVER calls `std::fs::remove_file` or `remove_dir_all` on user
 //! photos. Every deletion goes through the operating system's Recycle Bin / Trash via the `trash` crate.
 
-use crate::model::{CullFlag, ImageEntry, TrashBatchKind, TrashLogEntry};
+use smart_cull_core::model::{CullFlag, ImageEntry, TrashBatchKind, TrashLogEntry};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 

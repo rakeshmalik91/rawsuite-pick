@@ -3910,12 +3910,49 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
-name = "smart-cull"
+name = "smart-cull-app"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "crossbeam-channel",
+ "eframe",
+ "image",
+ "lru",
+ "parking_lot",
+ "rfd",
+ "serde",
+ "serde_json",
+ "smart-cull-core",
+ "smart-cull-gpu",
+ "smart-cull-io",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "smart-cull-core"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "serde",
+]
+
+[[package]]
+name = "smart-cull-gpu"
+version = "0.1.0"
+dependencies = [
  "bytemuck",
- "clap",
+ "crossbeam-channel",
+ "eframe",
+ "lru",
+ "parking_lot",
+]
+
+[[package]]
+name = "smart-cull-io"
+version = "0.1.0"
+dependencies = [
+ "blake3",
  "crossbeam-channel",
  "directories",
  "eframe",
@@ -3926,11 +3963,9 @@ dependencies = [
  "parking_lot",
  "rawler",
  "rayon",
- "rfd",
  "serde",
  "serde_json",
- "tracing",
- "tracing-subscriber",
+ "smart-cull-core",
  "trash",
  "walkdir",
  "zune-core",

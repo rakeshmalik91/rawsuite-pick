@@ -19,7 +19,7 @@ echo ============================================
 echo  Building SmartCull (release)
 echo ============================================
 pushd "%SMARTCULL_DIR%"
-"%CARGO_BIN%" build --release
+"%CARGO_BIN%" build --release -p smart-cull-app
 if errorlevel 1 (
     popd
     echo [ERROR] SmartCull build failed.

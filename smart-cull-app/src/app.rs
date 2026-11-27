@@ -2,26 +2,26 @@
 //! IPC handling, GPU darkroom viewport, virtualized filmstrip/grid, large Flag/Reject/Star
 //! controls, and Recycle-Bin-safe trash modal.
 
-use crate::batch_tools::{
+use smart_cull_io::batch_tools::{
     execute_rename_plan, find_exact_duplicates, plan_date_taken_renames, DuplicateScanResult,
 };
-use crate::gpu_canvas::{
+use smart_cull_gpu::gpu_canvas::{
     GpuImageKey, GpuUploaderHandle, GpuViewportState, InspectionSettings, ViewportPaintCallback,
     MAX_MAIN_VRAM_BYTES,
 };
-use crate::model::{
+use smart_cull_core::model::{
     CullFlag, DecodeTier, DecodedFrame, FilterMode, FocusPoint, ImageEntry, ImageStats,
     MemoryBudgetStats, SortMode, TrashBatchKind, TrashLogEntry, ViewMode,
 };
-use crate::persistence::{
+use smart_cull_io::persistence::{
     apply_session_to_entries, autodetect_brightroom_path, autodetect_lightroom_path,
     export_xmp_sidecars, load_folder_session, save_folder_session, save_user_profile, AppPaths,
     ThumbDoubleClickTarget, UserProfile,
 };
-use crate::pipeline::{ImagePipeline, PipelineEvent, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES};
-use crate::scanner::{scan_folder_fast, sort_entries};
+use smart_cull_io::pipeline::{ImagePipeline, PipelineEvent, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES};
+use smart_cull_io::scanner::{scan_folder_fast, sort_entries};
 use crate::single_instance::{IpcCommand, SingleInstanceGuard};
-use crate::trash_ops::{
+use smart_cull_io::trash_ops::{
     collect_trash_targets, move_paths_to_trash_with_progress, TrashOutcome,
 };
 use crossbeam_channel::{unbounded, Receiver};
@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const APP_ICON_512: &[u8] = include_bytes!("../resources/icons/smart-cull-512.png");
+const APP_ICON_512: &[u8] = include_bytes!("../../resources/icons/smart-cull-512.png");
 const SPLASH_MIN_DURATION: Duration = Duration::from_millis(1250);
 const PREVIEW_MAX_EDGE: u32 = 3200;
 const THUMB_MAX_EDGE: u32 = 320;
@@ -1103,7 +1103,7 @@ impl SmartCullApp {
                 }
                 PipelineEvent::ExifReady { tab_id, updates } => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        let map: HashMap<PathBuf, crate::model::ExifSummary> =
+                        let map: HashMap<PathBuf, smart_cull_core::model::ExifSummary> =
                             updates.into_iter().collect();
                         for entry in &mut tab.all_entries {
                             if let Some(exif) = map.get(&entry.path) {
@@ -4697,7 +4697,7 @@ fn truncate_middle(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::ExifSummary;
+    use smart_cull_core::model::ExifSummary;
 
     fn make_test_entry(id: u64, name: &str, flag: CullFlag) -> ImageEntry {
         ImageEntry {
