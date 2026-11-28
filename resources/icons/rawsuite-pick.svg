@@ -14,12 +14,12 @@
   </defs>
   <rect x="61" y="61" width="902" height="902" rx="225" fill="url(#bg)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="4"/>
   <g clip-path="url(#squircle)">
-    <path d="M174,286 L174,174 L286,174 M738,850 L850,850 L850,738" fill="none" stroke="#94A3B8" stroke-opacity="0.38" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
-    <polygon points="82,592 82,644 374,540 364,494" fill="#FFFAEB" fill-opacity="0.92"/>
-    <polygon points="596,447 942,503 942,581 622,502" fill="#FBBF24" fill-opacity="0.95"/>
-    <polygon points="622,502 942,581 942,670 648,557" fill="#F43F5E" fill-opacity="0.92"/>
-    <polygon points="648,557 942,670 942,768 674,612" fill="#38BDF8" fill-opacity="0.95"/>
-    <polygon points="502,236 748,737 256,737" fill="url(#prismFill)" stroke="#F1F5F9" stroke-width="15" stroke-linejoin="round"/>
-    <text x="502" y="675" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="330" font-weight="800" fill="#EF4444" stroke="#0B0F17" stroke-width="12" paint-order="stroke">P</text>
+    <path d="M164,276 L164,164 L276,164 M748,860 L860,860 L860,748" fill="none" stroke="#94A3B8" stroke-opacity="0.38" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+    <polygon points="70,635 70,695 312,595 300,540" fill="#FFFAEB" fill-opacity="0.92"/>
+    <polygon points="666,450 954,500 954,585 698,515" fill="#FBBF24" fill-opacity="0.95"/>
+    <polygon points="698,515 954,585 954,675 730,580" fill="#F43F5E" fill-opacity="0.92"/>
+    <polygon points="730,580 954,675 954,775 762,645" fill="#38BDF8" fill-opacity="0.95"/>
+    <polygon points="512,135 835,795 189,795" fill="url(#prismFill)" stroke="#F1F5F9" stroke-width="18" stroke-linejoin="round"/>
+    <text x="512" y="725" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="440" font-weight="900" fill="#EF4444" stroke="#0B0F17" stroke-width="16" paint-order="stroke">P</text>
   </g>
 </svg>
