@@ -558,6 +558,206 @@ impl RawSuitePickApp {
                 });
             self.show_preferences_modal = open;
         }
+
+        if self.show_export_modal {
+            let mut open = self.show_export_modal;
+            let mut cancel_clicked = false;
+            let mut trigger_export: Option<(ExportFormat, PathBuf)> = None;
+            let modal_size = Vec2::new(560.0, 420.0);
+            egui::Window::new("Export Image")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .movable(true)
+                .default_pos(ctx.content_rect().center() - modal_size * 0.5)
+                .default_size(modal_size)
+                .show(ctx, |ui| {
+                    ui.set_min_size(Vec2::new(520.0, 360.0));
+                    let card = || {
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(20, 26, 38))
+                            .stroke(Stroke::new(1.0, Color32::from_rgb(45, 58, 82)))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(12, 8))
+                    };
+
+                    card().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new("File Format").strong().size(13.0));
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut self.export_settings.format_kind,
+                                ExportFormatKind::Jpeg,
+                                "JPEG",
+                            );
+                            ui.selectable_value(
+                                &mut self.export_settings.format_kind,
+                                ExportFormatKind::Png,
+                                "PNG",
+                            );
+                            ui.selectable_value(
+                                &mut self.export_settings.format_kind,
+                                ExportFormatKind::Tiff16,
+                                "TIFF (16-bit)",
+                            );
+                        });
+                        ui.add_space(6.0);
+                        match self.export_settings.format_kind {
+                            ExportFormatKind::Jpeg => {
+                                let mut q = self.export_settings.jpeg_quality as u32;
+                                ui.add(egui::Slider::new(&mut q, 50..=100).text("JPEG Quality"));
+                                self.export_settings.jpeg_quality = q as u8;
+                            }
+                            ExportFormatKind::Png => {
+                                ui.label(
+                                    RichText::new("Lossless 8-bit sRGB PNG.")
+                                        .size(11.5)
+                                        .color(Color32::from_rgb(148, 163, 184)),
+                                );
+                            }
+                            ExportFormatKind::Tiff16 => {
+                                ui.label(
+                                    RichText::new("Lossless 16-bit per channel TIFF for archival & external finishing.")
+                                        .size(11.5)
+                                        .color(Color32::from_rgb(148, 163, 184)),
+                                );
+                            }
+                        }
+                    });
+
+                    ui.add_space(8.0);
+                    card().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new("Destination & Naming").strong().size(13.0));
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut self.export_settings.target_mode,
+                                ExportTargetDirMode::SourceFolder,
+                                "Source Folder",
+                            );
+                            ui.selectable_value(
+                                &mut self.export_settings.target_mode,
+                                ExportTargetDirMode::Subfolder,
+                                "Subfolder",
+                            );
+                            ui.selectable_value(
+                                &mut self.export_settings.target_mode,
+                                ExportTargetDirMode::SpecificFolder,
+                                "Specific Folder",
+                            );
+                        });
+                        ui.add_space(6.0);
+                        match self.export_settings.target_mode {
+                            ExportTargetDirMode::SourceFolder => {}
+                            ExportTargetDirMode::Subfolder => {
+                                ui.horizontal(|ui| {
+                                    ui.label("Subfolder:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut self.export_settings.subfolder_template,
+                                        )
+                                        .hint_text("Exports or {date}")
+                                        .desired_width(260.0),
+                                    );
+                                });
+                            }
+                            ExportTargetDirMode::SpecificFolder => {
+                                ui.horizontal(|ui| {
+                                    ui.label("Folder:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut self.export_settings.specific_dir,
+                                        )
+                                        .hint_text("Choose target directory...")
+                                        .desired_width(290.0),
+                                    );
+                                    if ui.button("Browse...").clicked() {
+                                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                            self.export_settings.specific_dir =
+                                                dir.to_string_lossy().to_string();
+                                        }
+                                    }
+                                });
+                            }
+                        }
+
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Filename:");
+                            ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut self.export_settings.filename_template,
+                                )
+                                .hint_text("{name}")
+                                .desired_width(260.0),
+                            );
+                        });
+                        ui.label(
+                            RichText::new(
+                                "Variables: {name} {date} {year} {month} {day} {camera} {iso} {folder}",
+                            )
+                            .size(10.5)
+                            .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                    });
+
+                    ui.add_space(8.0);
+                    if let Some(entry) = self.tab().selected_entry() {
+                        let resolved = resolve_export_path(
+                            &entry.path,
+                            &entry.exif,
+                            &self.export_settings,
+                        );
+                        ui.label(
+                            RichText::new(format!("Output: {}", resolved.display()))
+                                .size(11.5)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.add_space(8.0);
+                        let can_export = self
+                            .current_frame
+                            .as_ref()
+                            .is_some_and(|f| f.path == entry.path);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled_ui(can_export, |ui| {
+                                    ui.add_sized(
+                                        Vec2::new(110.0, 28.0),
+                                        egui::Button::new(RichText::new("Export").strong()),
+                                    )
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                trigger_export =
+                                    Some((self.export_settings.active_format(), resolved));
+                            }
+                            if ui
+                                .add_sized(Vec2::new(90.0, 28.0), egui::Button::new("Cancel"))
+                                .clicked()
+                            {
+                                cancel_clicked = true;
+                            }
+                        });
+                    } else {
+                        ui.label(
+                            RichText::new("No image selected.")
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                    }
+                });
+            if cancel_clicked {
+                open = false;
+            }
+            self.show_export_modal = open;
+            if let Some((fmt, out_path)) = trigger_export {
+                if self.export_current_to_path(ctx, fmt, &out_path) {
+                    self.show_export_modal = false;
+                }
+            }
+        }
     }
 
 }

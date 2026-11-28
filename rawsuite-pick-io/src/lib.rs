@@ -2,6 +2,7 @@
 
 pub mod batch_tools;
 pub mod decoder;
+pub mod export;
 pub mod focus_point;
 pub mod persistence;
 pub mod pipeline;

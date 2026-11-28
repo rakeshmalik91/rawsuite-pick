@@ -18,6 +18,10 @@ use rawsuite_pick_io::persistence::{
     export_xmp_sidecars, load_folder_session, save_folder_session, save_user_profile, AppPaths,
     ThumbDoubleClickTarget, UserProfile,
 };
+use rawsuite_pick_io::export::{
+    ExportFormat, ExportFormatKind, ExportSettings, ExportTargetDirMode, copy_exif_from_source,
+    export_image, resolve_export_path,
+};
 use rawsuite_pick_io::pipeline::{ImagePipeline, PipelineEvent, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES};
 use rawsuite_pick_io::scanner::{scan_folder_fast, sort_entries};
 use crate::single_instance::{IpcCommand, SingleInstanceGuard};
@@ -201,6 +205,14 @@ enum ScanResultMsg {
 enum PrefsTab {
     ExternalEditors,
     Workspace,
+}
+
+struct ExportJobResult {
+    out_path: PathBuf,
+    width: u32,
+    height: u32,
+    elapsed_ms: f32,
+    error: Option<String>,
 }
 
 struct EditorLaunchState {
@@ -430,11 +442,16 @@ pub struct RawSuitePickApp {
     show_help_modal: bool,
     show_about_modal: bool,
     show_preferences_modal: bool,
+    show_export_modal: bool,
+    is_exporting: bool,
+    export_tx: crossbeam_channel::Sender<ExportJobResult>,
+    export_rx: Receiver<ExportJobResult>,
     prefs_tab: PrefsTab,
     rawsuite_develop_path_buf: String,
     lightroom_path_buf: String,
     thumb_double_click_app: ThumbDoubleClickTarget,
     section_open_states: BTreeMap<String, bool>,
+    export_settings: ExportSettings,
 
     // Viewport zoom / pan / swipe / GPU shader controls
     zoom: f32,
@@ -509,6 +526,7 @@ impl RawSuitePickApp {
 
         let splash_logo = load_rgba_texture(&cc.egui_ctx, "rawsuite_pick_logo", APP_ICON_512);
         let (scan_tx, scan_rx) = unbounded();
+        let (export_tx, export_rx) = unbounded();
 
         let view_mode = profile.view_mode;
         let auto_advance = profile.auto_advance;
@@ -556,6 +574,7 @@ impl RawSuitePickApp {
         let thumb_double_click_app = profile.thumb_double_click_app;
         let load_full_res_on_zoom = profile.load_full_res_on_zoom;
         let section_open_states = profile.section_open_states.clone();
+        let export_settings = profile.export_settings.clone();
 
         let mut app = Self {
             app_paths,
@@ -597,11 +616,16 @@ impl RawSuitePickApp {
             show_help_modal: false,
             show_about_modal: false,
             show_preferences_modal: false,
+            show_export_modal: false,
+            is_exporting: false,
+            export_tx,
+            export_rx,
             prefs_tab: PrefsTab::ExternalEditors,
             rawsuite_develop_path_buf,
             lightroom_path_buf,
             thumb_double_click_app,
             section_open_states,
+            export_settings,
             zoom: 1.0,
             pan_norm: Vec2::ZERO,
             fit_mode: true,
@@ -1254,6 +1278,24 @@ impl RawSuitePickApp {
                 ctx.request_repaint_after(Duration::from_millis(60));
             }
         }
+
+        while let Ok(res) = self.export_rx.try_recv() {
+            self.is_exporting = false;
+            if let Some(err) = res.error {
+                self.set_toast(err, true);
+            } else {
+                self.set_toast(
+                    format!(
+                        "Exported {} ({}×{}) in {:.0} ms",
+                        res.out_path.display(),
+                        res.width,
+                        res.height,
+                        res.elapsed_ms
+                    ),
+                    false,
+                );
+            }
+        }
     }
 
     fn flush_tab_session(&mut self, tab_idx: usize) {
@@ -1410,6 +1452,7 @@ impl RawSuitePickApp {
         next.thumb_double_click_app = self.thumb_double_click_app;
         next.load_full_res_on_zoom = self.load_full_res_on_zoom;
         next.section_open_states = self.section_open_states.clone();
+        next.export_settings = self.export_settings.clone();
         next.inspector_width = self.inspector_width;
         next.folder_tree_width = self.folder_tree_width;
         next.filmstrip_height = self.filmstrip_height;
@@ -1908,6 +1951,113 @@ impl RawSuitePickApp {
             is_error,
             expires_at: Instant::now() + Duration::from_secs(4),
         });
+    }
+
+    pub(super) fn export_current_to_path(
+        &mut self,
+        ctx: &egui::Context,
+        format: ExportFormat,
+        out_path: &Path,
+    ) -> bool {
+        if self.is_exporting {
+            self.set_toast("An export is already in progress...", false);
+            return false;
+        }
+        let Some(entry) = self.tab().selected_entry().cloned() else {
+            self.set_toast("No image selected to export.", true);
+            return false;
+        };
+
+        let source_path = entry.path;
+        let out_path_buf = out_path.to_path_buf();
+        let tx = self.export_tx.clone();
+        let egui_ctx = ctx.clone();
+
+        self.is_exporting = true;
+        self.set_toast(
+            format!(
+                "Exporting {} at full resolution...",
+                out_path_buf
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("image")
+            ),
+            false,
+        );
+
+        std::thread::Builder::new()
+            .name("rawsuite-pick-export".into())
+            .spawn(move || {
+                let t0 = Instant::now();
+
+                // Decode at full sensor resolution — not from the preview cache.
+                let ext = source_path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let is_raw = rawsuite_pick_io::scanner::is_raw_extension(&ext);
+                let tier = if is_raw {
+                    DecodeTier::FullRaw
+                } else {
+                    DecodeTier::FullRes
+                };
+
+                let decode_result = rawsuite_pick_io::decoder::decode_main_image(
+                    &source_path,
+                    tier,
+                    0, // max_gpu_dim = 0 → unlimited, no downscaling
+                    0, // preview_cap irrelevant for FullRes/FullRaw
+                    None,
+                );
+
+                let (width, height, error) = match decode_result {
+                    Ok(frame) => {
+                        let w = frame.width;
+                        let h = frame.height;
+                        match export_image(&frame.rgba, w, h, format, &out_path_buf) {
+                            Ok(()) => {
+                                let _ = copy_exif_from_source(&source_path, &out_path_buf);
+                                (w, h, None)
+                            }
+                            Err(e) => (w, h, Some(format!("Export encoding failed: {e}"))),
+                        }
+                    }
+                    Err(e) => (0, 0, Some(format!("Full-res decode failed: {e}"))),
+                };
+
+                let _ = tx.send(ExportJobResult {
+                    out_path: out_path_buf,
+                    width,
+                    height,
+                    elapsed_ms: t0.elapsed().as_secs_f32() * 1000.0,
+                    error,
+                });
+                egui_ctx.request_repaint();
+            })
+            .ok();
+        true
+    }
+
+    pub(super) fn export_current_quick(&mut self, ctx: &egui::Context, format: ExportFormat) {
+        let Some(entry) = self.tab().selected_entry().cloned() else {
+            self.set_toast("No image selected to export.", true);
+            return;
+        };
+        let default_name = entry
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("export");
+        let ext = format.extension();
+        let Some(out_path) = rfd::FileDialog::new()
+            .set_file_name(format!("{default_name}.{ext}"))
+            .add_filter(ext.to_uppercase(), &[ext])
+            .save_file()
+        else {
+            return;
+        };
+        self.export_current_to_path(ctx, format, &out_path);
     }
 }
 

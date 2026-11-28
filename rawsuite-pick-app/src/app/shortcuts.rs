@@ -44,6 +44,10 @@ impl RawSuitePickApp {
             self.close_tab(self.active_tab_idx);
             return;
         }
+        if input.modifiers.ctrl && input.modifiers.shift && input.key_pressed(egui::Key::E) {
+            self.show_export_modal = !self.show_export_modal;
+            return;
+        }
         if input.modifiers.ctrl && input.key_pressed(egui::Key::E) {
             if let Some(sel) = self.tab().selected_entry().cloned() {
                 self.launch_rawsuite_develop(&sel.path);

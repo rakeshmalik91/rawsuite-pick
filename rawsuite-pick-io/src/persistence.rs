@@ -85,6 +85,8 @@ pub struct UserProfile {
     pub load_full_res_on_zoom: bool,
     #[serde(default)]
     pub section_open_states: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub export_settings: crate::export::ExportSettings,
 }
 
 impl Default for UserProfile {
@@ -113,6 +115,7 @@ impl Default for UserProfile {
             thumb_double_click_app: ThumbDoubleClickTarget::RawSuiteDevelop,
             load_full_res_on_zoom: false,
             section_open_states: BTreeMap::new(),
+            export_settings: crate::export::ExportSettings::default(),
         }
     }
 }

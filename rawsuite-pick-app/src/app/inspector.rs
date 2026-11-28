@@ -275,6 +275,65 @@ impl RawSuitePickApp {
             self.sync_section_state(ui.ctx(), external_editor_id, "external_editor", external_editor_open);
 
             ui.separator();
+            let export_open = self.section_open("export", false);
+            let export_salt = ("persisted_section", "export");
+            let export_id = ui.make_persistent_id(export_salt);
+            let can_export = self.current_frame.as_ref().is_some_and(|f| {
+                selected_entry.as_ref().is_some_and(|e| e.path == f.path)
+            });
+            let mut req_quick_export: Option<ExportFormat> = None;
+            egui::CollapsingHeader::new(RichText::new("Export").strong().size(12.5))
+                .id_salt(export_salt)
+                .default_open(export_open)
+                .show(ui, |ui| {
+                    if ui
+                        .add_enabled(
+                            can_export,
+                            egui::Button::new("📤 Export... [Ctrl+Shift+E]")
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .clicked()
+                    {
+                        self.show_export_modal = true;
+                    }
+                    ui.add_space(4.0);
+                    if ui
+                        .add_enabled(
+                            can_export,
+                            egui::Button::new("Quick Export JPEG (92%)")
+                                .min_size(Vec2::new(ui.available_width(), 26.0)),
+                        )
+                        .clicked()
+                    {
+                        req_quick_export = Some(ExportFormat::Jpeg { quality: 92 });
+                    }
+                    if ui
+                        .add_enabled(
+                            can_export,
+                            egui::Button::new("Export PNG")
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .clicked()
+                    {
+                        req_quick_export = Some(ExportFormat::Png);
+                    }
+                    if ui
+                        .add_enabled(
+                            can_export,
+                            egui::Button::new("Export TIFF16")
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .clicked()
+                    {
+                        req_quick_export = Some(ExportFormat::Tiff16);
+                    }
+                });
+            self.sync_section_state(ui.ctx(), export_id, "export", export_open);
+            if let Some(fmt) = req_quick_export {
+                self.export_current_quick(&ui.ctx().clone(), fmt);
+            }
+
+            ui.separator();
             let dup_count = self.tab().duplicate_paths.len();
             let has_entries = !self.tab().all_entries.is_empty();
             let tool_busy = self.active_tool_job.is_some();
@@ -463,12 +522,26 @@ impl RawSuitePickApp {
         let selected_pos = self.tab().selected_visible_pos;
         let visible_len = self.tab().visible_indices.len();
 
-        egui::ScrollArea::horizontal()
-            .id_salt("action_dock_scroll")
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(
+                    selected_pos + 1 < visible_len,
+                    egui::Button::new(RichText::new("▶").size(18.0).strong())
+                        .corner_radius(CornerRadius::same(10))
+                        .min_size(Vec2::new(52.0, 48.0)),
+                )
+                .on_hover_text("Next image [→ / Space]")
+                .clicked()
+            {
+                self.step_selection(1);
+            }
+
+            egui::ScrollArea::horizontal()
+                .id_salt("action_dock_scroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
 
                     if ui
                         .add_enabled(
@@ -755,21 +828,9 @@ impl RawSuitePickApp {
                     {
                         self.auto_advance = !self.auto_advance;
                     }
-
-                    if ui
-                        .add_enabled(
-                            selected_pos + 1 < visible_len,
-                            egui::Button::new(RichText::new("▶").size(18.0).strong())
-                                .corner_radius(CornerRadius::same(10))
-                                .min_size(Vec2::new(52.0, 48.0)),
-                        )
-                        .on_hover_text("Next image [→ / Space]")
-                        .clicked()
-                    {
-                        self.step_selection(1);
-                    }
                 });
             });
+        });
     }
 
 }

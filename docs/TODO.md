@@ -9,9 +9,10 @@
 
 ### 28-11-2026
 
-- [ ] support export image, with same parameters available in RawSuite-Develop. persist selected settings
-- [ ] ui fixes
-  - [ ] move next image button to right edge of the bar
+- [x] support export image, with same parameters available in RawSuite-Develop. persist selected settings
+- [ ] export should save the full resolution of ARW. exported image color looks dull, make it match the preview.
+- [x] ui fixes
+  - [x] move next image button to right edge of the bar
 
 - [ ] fullscreen mode
   - [ ] let the image take fullscreen, make the whole fullscreen ui friendly for touch screen like share screen with an ipad. less and big buttons, with all unnecessary things removed
