@@ -7,6 +7,18 @@
 
 ---
 
+### 28-11-2026
+
+- [ ] support export image, with same parameters available in RawSuite-Develop. persist selected settings
+- [ ] ui fixes
+  - [ ] move next image button to right edge of the bar
+
+- [ ] fullscreen mode
+  - [ ] let the image take fullscreen, make the whole fullscreen ui friendly for touch screen like share screen with an ipad. less and big buttons, with all unnecessary things removed
+  - [ ] make all panels and bars floating and dockable
+
+---
+
 ### 26-11-2026
 
 - [x] not sure what the boxed section is on ui, not rendered correctly
