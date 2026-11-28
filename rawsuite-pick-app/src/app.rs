@@ -387,7 +387,7 @@ pub struct RawSuitePickApp {
     subject_tracking_zoom: bool,
     inspector_width: f32,
     folder_tree_width: f32,
-    dir_tree_cache: HashMap<PathBuf, Vec<PathBuf>>,
+    dir_tree_cache: HashMap<PathBuf, (Vec<PathBuf>, usize)>,
     scroll_folder_tree_to_active: bool,
     filmstrip_height: f32,
     is_fullscreen: bool,
@@ -408,6 +408,7 @@ pub struct RawSuitePickApp {
     swipe_triggered: bool,
     last_wheel_swipe_at: Instant,
     full_raw_demosaic: bool,
+    load_full_res_on_zoom: bool,
     inspection: InspectionSettings,
 
     // Telemetry for image & thumbnail load times
@@ -516,6 +517,7 @@ impl RawSuitePickApp {
         profile.lightroom_path = detected_lightroom;
 
         let thumb_double_click_app = profile.thumb_double_click_app;
+        let load_full_res_on_zoom = profile.load_full_res_on_zoom;
 
         let mut app = Self {
             app_paths,
@@ -568,6 +570,7 @@ impl RawSuitePickApp {
             swipe_triggered: false,
             last_wheel_swipe_at: Instant::now(),
             full_raw_demosaic: false,
+            load_full_res_on_zoom,
             inspection: InspectionSettings {
                 checkerboard_alpha: true,
                 ..Default::default()
@@ -637,13 +640,12 @@ impl RawSuitePickApp {
     }
 
     fn desired_main_tier(&self) -> DecodeTier {
-        if self.full_raw_demosaic {
-            DecodeTier::FullRaw
-        } else if !self.fit_mode && self.zoom >= 1.15 {
-            DecodeTier::FullRes
-        } else {
-            DecodeTier::Preview
-        }
+        compute_main_decode_tier(
+            self.full_raw_demosaic,
+            self.load_full_res_on_zoom,
+            self.fit_mode,
+            self.zoom,
+        )
     }
 
     fn memory_stats(&self) -> MemoryBudgetStats {
@@ -1366,6 +1368,7 @@ impl RawSuitePickApp {
         next.show_focus_point = self.show_focus_point;
         next.subject_tracking_zoom = self.subject_tracking_zoom;
         next.thumb_double_click_app = self.thumb_double_click_app;
+        next.load_full_res_on_zoom = self.load_full_res_on_zoom;
         next.inspector_width = self.inspector_width;
         next.folder_tree_width = self.folder_tree_width;
         next.filmstrip_height = self.filmstrip_height;
@@ -2387,7 +2390,7 @@ impl RawSuitePickApp {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .selectable_label(self.show_about_modal, "ⓘ About")
+                    .selectable_label(self.show_about_modal, "ℹ About")
                     .on_hover_text("About RawSuite: Pick")
                     .clicked()
                 {
@@ -3216,11 +3219,13 @@ impl RawSuitePickApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
 
-        egui::ScrollArea::horizontal()
-            .id_salt(("filmstrip_scroll", self.tab().id))
-            .auto_shrink([false, false])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-            .show_viewport(ui, |ui, viewport| {
+        ui.scope(|ui| {
+            configure_always_visible_scrollbar(ui.style_mut());
+            egui::ScrollArea::horizontal()
+                .id_salt(("filmstrip_scroll", self.tab().id))
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .show_viewport(ui, |ui, viewport| {
                 let horiz_delta =
                     wheel_delta.y * 400.0 + wheel_delta.x * 40.0 + middle_drag_x * 2.0;
                 if horiz_delta.abs() > 0.1 {
@@ -3409,6 +3414,7 @@ impl RawSuitePickApp {
                     );
                 }
             });
+        });
 
         if !missing_enqueue.is_empty() {
             self.pipeline
@@ -4397,6 +4403,15 @@ impl RawSuitePickApp {
                                     );
                                     if ui
                                         .checkbox(
+                                            &mut self.load_full_res_on_zoom,
+                                            "Load Full Res (1:1) on zoom (slower, high RAM)",
+                                        )
+                                        .changed()
+                                    {
+                                        self.trigger_current_decode();
+                                    }
+                                    if ui
+                                        .checkbox(
                                             &mut self.full_raw_demosaic,
                                             "Full 16-bit RAW sensor demosaicing [R]",
                                         )
@@ -4424,28 +4439,37 @@ impl RawSuitePickApp {
         }
     }
 
-    fn cached_subdirs(&mut self, dir: &Path) -> Vec<PathBuf> {
+    fn cached_dir_info(&mut self, dir: &Path) -> (Vec<PathBuf>, usize) {
         if let Some(cached) = self.dir_tree_cache.get(dir) {
             return cached.clone();
         }
-        let mut subdirs: Vec<PathBuf> = std::fs::read_dir(dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.ok())
-            .filter_map(|e| {
+        let mut subdirs = Vec::new();
+        let mut photo_count = 0usize;
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
                 let p = e.path();
-                let name = p.file_name()?.to_string_lossy();
+                let Some(name) = p.file_name().map(|n| n.to_string_lossy()) else {
+                    continue;
+                };
                 if name.starts_with('.') || name.starts_with('$') {
-                    return None;
+                    continue;
                 }
-                if e.file_type().ok().is_some_and(|ft| ft.is_dir()) {
-                    Some(p)
-                } else {
-                    None
+                let Ok(ft) = e.file_type() else {
+                    continue;
+                };
+                if ft.is_dir() {
+                    subdirs.push(p);
+                } else if ft.is_file() {
+                    if let Some(ext) = p.extension().and_then(|x| x.to_str()) {
+                        if rawsuite_pick_io::scanner::is_supported_extension(
+                            &ext.to_ascii_lowercase(),
+                        ) {
+                            photo_count += 1;
+                        }
+                    }
                 }
-            })
-            .collect();
+            }
+        }
         subdirs.sort_by(|a, b| {
             a.file_name()
                 .unwrap_or_default()
@@ -4458,8 +4482,9 @@ impl RawSuitePickApp {
                         .to_lowercase(),
                 )
         });
-        self.dir_tree_cache.insert(dir.to_path_buf(), subdirs.clone());
-        subdirs
+        let entry = (subdirs, photo_count);
+        self.dir_tree_cache.insert(dir.to_path_buf(), entry.clone());
+        entry
     }
 
     fn render_dir_node(
@@ -4473,16 +4498,21 @@ impl RawSuitePickApp {
         let dir_canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let is_current = current_canon == Some(dir_canon.as_path());
         let is_ancestor = current_canon.is_some_and(|c| c.starts_with(&dir_canon) && c != dir_canon);
-        let subdirs = self.cached_subdirs(path);
+        let (subdirs, photo_count) = self.cached_dir_info(path);
+        let display_label = if photo_count > 0 {
+            format!("{label} ({photo_count})")
+        } else {
+            label.to_string()
+        };
         let id = ui.make_persistent_id(("sc_dir_tree", path));
 
         if subdirs.is_empty() {
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
                 let text = if is_current {
-                    RichText::new(label).strong().color(Color32::from_rgb(100, 180, 255))
+                    RichText::new(&display_label).strong().color(Color32::from_rgb(100, 180, 255))
                 } else {
-                    RichText::new(label)
+                    RichText::new(&display_label)
                 };
                 let resp = ui.selectable_label(is_current, text);
                 if is_current && self.scroll_folder_tree_to_active {
@@ -4518,9 +4548,9 @@ impl RawSuitePickApp {
 
         let header_resp = state.show_header(ui, |ui| {
             let text = if is_current {
-                RichText::new(label).strong().color(Color32::from_rgb(100, 180, 255))
+                RichText::new(&display_label).strong().color(Color32::from_rgb(100, 180, 255))
             } else {
-                RichText::new(label)
+                RichText::new(&display_label)
             };
             let resp = ui.selectable_label(is_current, text);
             if is_current && self.scroll_folder_tree_to_active {
@@ -4998,6 +5028,29 @@ fn paint_focus_point_box(
     );
 }
 
+fn compute_main_decode_tier(
+    full_raw_demosaic: bool,
+    load_full_res_on_zoom: bool,
+    fit_mode: bool,
+    zoom: f32,
+) -> DecodeTier {
+    if full_raw_demosaic {
+        DecodeTier::FullRaw
+    } else if load_full_res_on_zoom && !fit_mode && zoom >= 1.15 {
+        DecodeTier::FullRes
+    } else {
+        DecodeTier::Preview
+    }
+}
+
+fn configure_always_visible_scrollbar(style: &mut egui::Style) {
+    style.spacing.scroll.floating = false;
+    style.spacing.scroll.bar_width = 10.0;
+    style.spacing.scroll.dormant_background_opacity = 0.35;
+    style.spacing.scroll.dormant_handle_opacity = 0.75;
+    style.spacing.scroll.active_handle_opacity = 1.0;
+}
+
 fn filmstrip_card_rect(
     strip_min: Pos2,
     vis_pos: usize,
@@ -5202,5 +5255,35 @@ mod tests {
         assert!(!step);
         assert_eq!(tab.all_entries[1].rating, 5);
         assert_eq!(tab.selected_visible_pos, 1);
+    }
+
+    #[test]
+    fn main_decode_tier_stays_preview_unless_full_res_on_zoom_enabled() {
+        assert_eq!(
+            compute_main_decode_tier(false, false, false, 2.5),
+            DecodeTier::Preview
+        );
+        assert_eq!(
+            compute_main_decode_tier(false, true, true, 1.0),
+            DecodeTier::Preview
+        );
+        assert_eq!(
+            compute_main_decode_tier(false, true, false, 2.5),
+            DecodeTier::FullRes
+        );
+        assert_eq!(
+            compute_main_decode_tier(true, false, true, 1.0),
+            DecodeTier::FullRaw
+        );
+    }
+
+    #[test]
+    fn filmstrip_scrollbar_style_is_non_floating_and_always_visible() {
+        let mut style = egui::Style::default();
+        configure_always_visible_scrollbar(&mut style);
+        assert!(!style.spacing.scroll.floating);
+        assert!(style.spacing.scroll.bar_width >= 10.0);
+        assert!(style.spacing.scroll.dormant_background_opacity >= 0.3);
+        assert!(style.spacing.scroll.dormant_handle_opacity >= 0.7);
     }
 }

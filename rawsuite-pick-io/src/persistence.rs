@@ -81,6 +81,8 @@ pub struct UserProfile {
     pub subject_tracking_zoom: bool,
     #[serde(default)]
     pub thumb_double_click_app: ThumbDoubleClickTarget,
+    #[serde(default)]
+    pub load_full_res_on_zoom: bool,
 }
 
 impl Default for UserProfile {
@@ -107,6 +109,7 @@ impl Default for UserProfile {
             lightroom_path: None,
             subject_tracking_zoom: false,
             thumb_double_click_app: ThumbDoubleClickTarget::RawSuiteDevelop,
+            load_full_res_on_zoom: false,
         }
     }
 }
