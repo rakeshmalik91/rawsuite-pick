@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "default": {
+    "provider": "kilo-free",
+    "model": "nvidia/nemotron-3-ultra-550b-a55b:free"
+  },
+  "availability": {
+    "cache_seconds": 30,
+    "probe_timeout_seconds": 5,
+    "failure_cooldown_seconds": 60
+  }
+}

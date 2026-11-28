@@ -27,7 +27,7 @@ use rawsuite_pick_io::trash_ops::{
 use crossbeam_channel::{unbounded, Receiver};
 use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use lru::LruCache;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -314,12 +314,39 @@ impl FolderTab {
         self.selected_visible_pos = self.selected_visible_pos.min(self.visible_indices.len() - 1);
     }
 
+    fn nearest_surviving_visible_name(&self, moved_set: &HashSet<PathBuf>) -> Option<String> {
+        let len = self.visible_indices.len();
+        if len == 0 {
+            return None;
+        }
+        let pos = self.selected_visible_pos.min(len - 1);
+        let at_pos = &self.all_entries[self.visible_indices[pos]];
+        if !moved_set.contains(&at_pos.path) {
+            return Some(at_pos.file_name.clone());
+        }
+        for offset in 1..len {
+            if pos + offset < len {
+                let e = &self.all_entries[self.visible_indices[pos + offset]];
+                if !moved_set.contains(&e.path) {
+                    return Some(e.file_name.clone());
+                }
+            }
+            if offset <= pos {
+                let e = &self.all_entries[self.visible_indices[pos - offset]];
+                if !moved_set.contains(&e.path) {
+                    return Some(e.file_name.clone());
+                }
+            }
+        }
+        None
+    }
+
     fn retain_after_trash(&mut self, moved_set: &HashSet<PathBuf>) {
-        let prev_selected_name = self.selected_entry().map(|e| e.file_name.clone());
+        let preferred_name = self.nearest_surviving_visible_name(moved_set);
         self.all_entries.retain(|e| !moved_set.contains(&e.path));
         self.duplicate_paths.retain(|p| !moved_set.contains(p));
         self.session_dirty = true;
-        self.rebuild_visible_list(prev_selected_name.as_deref());
+        self.rebuild_visible_list(preferred_name.as_deref());
     }
 
     /// Updates the selected entry's flag and returns `(rebuilt_filter, should_step_next)`.
@@ -407,6 +434,7 @@ pub struct RawSuitePickApp {
     rawsuite_develop_path_buf: String,
     lightroom_path_buf: String,
     thumb_double_click_app: ThumbDoubleClickTarget,
+    section_open_states: BTreeMap<String, bool>,
 
     // Viewport zoom / pan / swipe / GPU shader controls
     zoom: f32,
@@ -527,6 +555,7 @@ impl RawSuitePickApp {
 
         let thumb_double_click_app = profile.thumb_double_click_app;
         let load_full_res_on_zoom = profile.load_full_res_on_zoom;
+        let section_open_states = profile.section_open_states.clone();
 
         let mut app = Self {
             app_paths,
@@ -572,6 +601,7 @@ impl RawSuitePickApp {
             rawsuite_develop_path_buf,
             lightroom_path_buf,
             thumb_double_click_app,
+            section_open_states,
             zoom: 1.0,
             pan_norm: Vec2::ZERO,
             fit_mode: true,
@@ -1379,6 +1409,7 @@ impl RawSuitePickApp {
         next.subject_tracking_zoom = self.subject_tracking_zoom;
         next.thumb_double_click_app = self.thumb_double_click_app;
         next.load_full_res_on_zoom = self.load_full_res_on_zoom;
+        next.section_open_states = self.section_open_states.clone();
         next.inspector_width = self.inspector_width;
         next.folder_tree_width = self.folder_tree_width;
         next.filmstrip_height = self.filmstrip_height;
@@ -1815,11 +1846,15 @@ impl RawSuitePickApp {
         }
 
         if let Some(tab_pos) = self.tabs.iter().position(|t| t.id == tab_id) {
+            let folder_to_refresh = self.tabs[tab_pos].folder.clone();
             {
                 let tab = &mut self.tabs[tab_pos];
                 tab.retain_after_trash(&moved_set);
                 tab.trash_history.insert(0, outcome.log_entry.clone());
                 tab.trash_history.truncate(20);
+            }
+            if let Some(folder) = folder_to_refresh {
+                self.dir_tree_cache.remove(&folder);
             }
             self.flush_tab_session(tab_pos);
             if tab_pos == self.active_tab_idx {
@@ -1845,6 +1880,25 @@ impl RawSuitePickApp {
                 ),
                 true,
             );
+        }
+    }
+
+    pub(super) fn section_open(&self, key: &str, default_open: bool) -> bool {
+        *self.section_open_states.get(key).unwrap_or(&default_open)
+    }
+
+    pub(super) fn sync_section_state(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        key: &str,
+        fallback: bool,
+    ) {
+        let now_open = egui::collapsing_header::CollapsingState::load(ctx, id)
+            .map(|s| s.is_open())
+            .unwrap_or(fallback);
+        if self.section_open_states.get(key).copied() != Some(now_open) {
+            self.section_open_states.insert(key.to_string(), now_open);
         }
     }
 
@@ -2354,6 +2408,55 @@ mod tests {
 
         assert_eq!(tab.selected_entry().map(|e| e.file_name.as_str()), Some("C.ARW"));
         assert_eq!(tab.selected_visible_pos, 1);
+    }
+
+    #[test]
+    fn retain_after_trash_picks_nearest_surviving_when_batch_deletes_around_selection() {
+        let mut tab = FolderTab::new(1, None);
+        tab.all_entries = vec![
+            make_test_entry(1, "A.ARW", CullFlag::Rejected),
+            make_test_entry(2, "B.ARW", CullFlag::Rejected),
+            make_test_entry(3, "C.ARW", CullFlag::Rejected),
+            make_test_entry(4, "D.ARW", CullFlag::Unmarked),
+            make_test_entry(5, "E.ARW", CullFlag::Unmarked),
+            make_test_entry(6, "F.ARW", CullFlag::Unmarked),
+        ];
+        tab.rebuild_visible_list(None);
+        tab.selected_visible_pos = 2; // C.ARW
+
+        let moved: HashSet<PathBuf> = [
+            PathBuf::from("C:/photos/A.ARW"),
+            PathBuf::from("C:/photos/B.ARW"),
+            PathBuf::from("C:/photos/C.ARW"),
+        ]
+        .into_iter()
+        .collect();
+        tab.retain_after_trash(&moved);
+
+        // Nearest surviving image to C (pos 2) is D (pos 3 -> now index 0), not F (index 2).
+        assert_eq!(tab.selected_entry().map(|e| e.file_name.as_str()), Some("D.ARW"));
+        assert_eq!(tab.selected_visible_pos, 0);
+
+        // When trailing items are deleted, step backward to nearest surviving item.
+        let mut tab2 = FolderTab::new(2, None);
+        tab2.all_entries = vec![
+            make_test_entry(1, "A.ARW", CullFlag::Picked),
+            make_test_entry(2, "B.ARW", CullFlag::Rejected),
+            make_test_entry(3, "C.ARW", CullFlag::Rejected),
+            make_test_entry(4, "D.ARW", CullFlag::Rejected),
+        ];
+        tab2.rebuild_visible_list(None);
+        tab2.selected_visible_pos = 2; // C.ARW
+        let moved2: HashSet<PathBuf> = [
+            PathBuf::from("C:/photos/B.ARW"),
+            PathBuf::from("C:/photos/C.ARW"),
+            PathBuf::from("C:/photos/D.ARW"),
+        ]
+        .into_iter()
+        .collect();
+        tab2.retain_after_trash(&moved2);
+        assert_eq!(tab2.selected_entry().map(|e| e.file_name.as_str()), Some("A.ARW"));
+        assert_eq!(tab2.selected_visible_pos, 0);
     }
 
     #[test]

@@ -156,8 +156,12 @@ impl RawSuitePickApp {
         let current_canon = current_folder
             .as_ref()
             .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
+        let folders_open = self.section_open("folders", true);
+        let folders_salt = ("persisted_section", "folders");
+        let folders_id = ui.make_persistent_id(folders_salt);
         egui::CollapsingHeader::new(RichText::new("Folders").strong())
-            .default_open(true)
+            .id_salt(folders_salt)
+            .default_open(folders_open)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(cur) = &current_folder {
@@ -208,6 +212,7 @@ impl RawSuitePickApp {
                         }
                     });
             });
+        self.sync_section_state(ui.ctx(), folders_id, "folders", folders_open);
         self.scroll_folder_tree_to_active = false;
     }
 }

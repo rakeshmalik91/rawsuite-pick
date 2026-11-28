@@ -4,7 +4,7 @@
 use rawsuite_pick_core::model::{CullFlag, ImageEntry, TrashLogEntry, ViewMode};
 use directories::{BaseDirs, ProjectDirs};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -83,6 +83,8 @@ pub struct UserProfile {
     pub thumb_double_click_app: ThumbDoubleClickTarget,
     #[serde(default)]
     pub load_full_res_on_zoom: bool,
+    #[serde(default)]
+    pub section_open_states: BTreeMap<String, bool>,
 }
 
 impl Default for UserProfile {
@@ -110,6 +112,7 @@ impl Default for UserProfile {
             subject_tracking_zoom: false,
             thumb_double_click_app: ThumbDoubleClickTarget::RawSuiteDevelop,
             load_full_res_on_zoom: false,
+            section_open_states: BTreeMap::new(),
         }
     }
 }
@@ -425,6 +428,7 @@ mod tests {
         assert!(parsed.show_focus_point);
         assert!(!parsed.subject_tracking_zoom);
         assert_eq!(parsed.thumb_double_click_app, ThumbDoubleClickTarget::RawSuiteDevelop);
+        assert!(parsed.section_open_states.is_empty());
         assert_eq!(parsed.inspector_width, 275.0);
         assert_eq!(parsed.filmstrip_height, 116.0);
 
@@ -432,11 +436,15 @@ mod tests {
         custom.subject_tracking_zoom = true;
         custom.thumb_double_click_app = ThumbDoubleClickTarget::Lightroom;
         custom.lightroom_path = Some(PathBuf::from("C:/Program Files/Adobe/Lightroom.exe"));
+        custom.section_open_states.insert("cull_trash".to_string(), false);
+        custom.section_open_states.insert("batch_tools".to_string(), true);
         let json = serde_json::to_string(&custom).expect("serialize profile");
         let roundtrip: UserProfile = serde_json::from_str(&json).expect("roundtrip profile");
         assert!(roundtrip.subject_tracking_zoom);
         assert_eq!(roundtrip.thumb_double_click_app, ThumbDoubleClickTarget::Lightroom);
         assert_eq!(roundtrip.lightroom_path, custom.lightroom_path);
+        assert_eq!(roundtrip.section_open_states.get("cull_trash"), Some(&false));
+        assert_eq!(roundtrip.section_open_states.get("batch_tools"), Some(&true));
     }
 
     #[test]

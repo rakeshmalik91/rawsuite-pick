@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "defaults": {
+    "context_window": null,
+    "max_output_tokens": null,
+    "supported_input_types": [
+      "text"
+    ],
+    "supported_output_types": [
+      "text"
+    ],
+    "supports_tools": null,
+    "supports_structured_output": null,
+    "supports_reasoning": null
+  },
+  "models": {
+    "kilo-free::baidu/ernie-5.5-flash-preview:free": {
+      "context_window": 1024000,
+      "max_output_tokens": 921600,
+      "supported_input_types": [
+        "text"
+      ],
+      "supported_output_types": [
+        "text"
+      ],
+      "supports_tools": true,
+      "supports_structured_output": true,
+      "supports_reasoning": true
+    },
+    "kilo-free::nvidia/nemotron-3-ultra-550b-a55b:free": {
+      "context_window": 1000000,
+      "max_output_tokens": 65536,
+      "supported_input_types": [
+        "text"
+      ],
+      "supported_output_types": [
+        "text"
+      ],
+      "supports_tools": true,
+      "supports_reasoning": true
+    },
+    "kilo::aion-labs/aion-2.0": {
+      "context_window": 131072,
+      "max_output_tokens": 32768,
+      "supported_input_types": [
+        "text"
+      ],
+      "supported_output_types": [
+        "text"
+      ],
+      "supports_tools": true,
+      "supports_structured_output": true,
+      "supports_reasoning": true
+    }
+  },
+  "overrides": {}
+}
