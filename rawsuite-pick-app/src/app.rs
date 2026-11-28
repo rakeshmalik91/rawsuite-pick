@@ -390,6 +390,7 @@ pub struct RawSuitePickApp {
     dir_tree_cache: HashMap<PathBuf, (Vec<PathBuf>, usize)>,
     scroll_folder_tree_to_active: bool,
     filmstrip_height: f32,
+    last_filmstrip_step_w: f32,
     is_fullscreen: bool,
     show_help_modal: bool,
     show_about_modal: bool,
@@ -554,6 +555,7 @@ impl RawSuitePickApp {
             dir_tree_cache: HashMap::new(),
             scroll_folder_tree_to_active: true,
             filmstrip_height,
+            last_filmstrip_step_w: 0.0,
             is_fullscreen: false,
             show_help_modal: false,
             show_about_modal: false,
@@ -3195,6 +3197,10 @@ impl RawSuitePickApp {
         let card_w = (card_h * 1.16).clamp(84.0, 260.0);
         let spacing = 8.0f32;
         let step_w = card_w + spacing;
+        if filmstrip_step_changed(self.last_filmstrip_step_w, step_w) {
+            self.last_filmstrip_step_w = step_w;
+            self.scroll_filmstrip_to_selected = true;
+        }
 
         let mut clicked_pos = None;
         let mut double_clicked_path: Option<PathBuf> = None;
@@ -5043,6 +5049,10 @@ fn compute_main_decode_tier(
     }
 }
 
+fn filmstrip_step_changed(prev_step_w: f32, new_step_w: f32) -> bool {
+    prev_step_w > 0.0 && (prev_step_w - new_step_w).abs() > 0.5 || prev_step_w <= 0.0
+}
+
 fn filmstrip_card_height(available_height: f32) -> f32 {
     // Reserve space for the non-floating scrollbar (~14px) + card padding so the panel remains resizable.
     (available_height - 24.0).clamp(54.0, 220.0)
@@ -5299,5 +5309,12 @@ mod tests {
             // card_h + 4px padding + ~14px non-floating scrollbar must fit inside avail
             assert!(card_h + 18.0 <= avail, "card_h={card_h} overflows avail={avail}");
         }
+    }
+
+    #[test]
+    fn filmstrip_step_changed_triggers_resync_on_resize() {
+        assert!(filmstrip_step_changed(0.0, 108.0));
+        assert!(!filmstrip_step_changed(108.0, 108.2));
+        assert!(filmstrip_step_changed(108.0, 140.0));
     }
 }
