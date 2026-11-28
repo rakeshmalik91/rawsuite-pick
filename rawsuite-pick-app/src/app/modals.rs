@@ -1,0 +1,563 @@
+use super::*;
+
+impl RawSuitePickApp {
+    pub(super) fn render_modals(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if let Some(modal) = &self.pending_trash_modal {
+            let count = modal.targets.len();
+            let title = modal.kind.title().to_string();
+            let preview_names: Vec<String> = modal
+                .targets
+                .iter()
+                .take(18)
+                .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                .collect();
+
+            let mut confirm = false;
+            let mut cancel = false;
+
+            egui::Window::new(format!("🗑 {title}"))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size(Vec2::new(470.0, 320.0))
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Move {count} file(s) to the Windows Recycle Bin?"
+                        ))
+                        .size(16.0)
+                        .strong(),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Safety Guarantee: RawSuite: Pick NEVER permanently deletes files. You can restore any trashed photo from the Recycle Bin.",
+                        )
+                        .size(12.0)
+                        .color(Color32::from_rgb(52, 211, 153)),
+                    );
+                    ui.add_space(8.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            for name in &preview_names {
+                                ui.label(RichText::new(format!("• {name}")).monospace().size(12.0));
+                            }
+                            if count > preview_names.len() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "... and {} more file(s)",
+                                        count - preview_names.len()
+                                    ))
+                                    .italics(),
+                                );
+                            }
+                        });
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        let ok_btn = egui::Button::new(
+                            RichText::new(format!("Move {count} to Recycle Bin [D]"))
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(Color32::from_rgb(185, 28, 28))
+                        .min_size(Vec2::new(210.0, 36.0));
+                        if ui.add(ok_btn).clicked()
+                            || ctx.input(|i| i.key_pressed(egui::Key::D))
+                        {
+                            confirm = true;
+                        }
+                        if ui
+                            .add(egui::Button::new("Cancel [Esc]").min_size(Vec2::new(110.0, 36.0)))
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                });
+
+            if confirm {
+                self.start_pending_trash(ctx);
+            } else if cancel {
+                self.pending_trash_modal = None;
+            }
+        }
+
+        if let Some(launch) = &self.rawsuite_develop_launch {
+            let editor = launch.editor_name.clone();
+            let name = launch.image_name.clone();
+            let mut dismiss = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            egui::Window::new(format!("Opening in {editor}"))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size(Vec2::new(360.0, 96.0))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(20.0));
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(format!("Opening {name} in {editor}..."))
+                                    .size(13.5)
+                                    .strong(),
+                            );
+                            ui.label(
+                                RichText::new("Launching external RAW editor...")
+                                    .size(11.5)
+                                    .color(Color32::from_rgb(160, 170, 185)),
+                            );
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Dismiss").clicked() {
+                            dismiss = true;
+                        }
+                    });
+                });
+            if dismiss {
+                self.rawsuite_develop_launch = None;
+            }
+        }
+
+        if let Some(job) = &self.active_trash_job {
+            if let Ok(outcome) = job.rx.try_recv() {
+                let tab_id = job.tab_id;
+                self.active_trash_job = None;
+                self.finish_trash_job(tab_id, outcome, frame.wgpu_render_state());
+            } else {
+                let done = job.done.load(std::sync::atomic::Ordering::Relaxed);
+                let total = job.total.max(1);
+                let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+                egui::Window::new("🗑 Moving to Recycle Bin...")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                    .fixed_size(Vec2::new(380.0, 110.0))
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(20.0));
+                            ui.label(
+                                RichText::new(format!(
+                                    "Moving {done} / {total} file(s) to Recycle Bin..."
+                                ))
+                                .size(14.0)
+                                .strong(),
+                            );
+                        });
+                        ui.add_space(10.0);
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .animate(true)
+                                .show_percentage(),
+                        );
+                    });
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
+
+        if self.show_help_modal {
+            let mut open = self.show_help_modal;
+            egui::Window::new("RawSuite: Pick Keyboard Shortcuts")
+                .open(&mut open)
+                .collapsible(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    egui::Grid::new("help_keys_grid")
+                        .num_columns(2)
+                        .spacing([18.0, 6.0])
+                        .show(ui, |ui| {
+                            for (k, d) in [
+                                ("← / → / Space", "Previous / Next image"),
+                                ("PageUp / PageDown / Home / End", "Jump 10 images or start/end"),
+                                ("P / X / U", "Flag (Pick) / Reject / Unmark"),
+                                ("Shift + P / Shift + X", "Unpick / Unreject"),
+                                ("1 .. 5 / 0", "Set 1–5 star rating / Clear rating"),
+                                ("Delete / Backspace", "Move current image to Recycle Bin"),
+                                ("Ctrl + Backspace", "Move all Rejected to Recycle Bin"),
+                                ("Ctrl + Shift + Backspace", "Move all Flagged to Recycle Bin"),
+                                ("Ctrl + Alt + Backspace", "Move all Unmarked to Recycle Bin"),
+                                ("E / G / C", "Loupe / Grid / 2-Up Compare mode"),
+                                ("Shift + C", "Pin current photo as Compare A"),
+                                ("Z / Double-click / F", "Toggle 1:1 (100%) zoom / Fit screen"),
+                                ("R", "Toggle Full RAW sensor demosaicing"),
+                                ("K / J", "Toggle GPU Focus Peaking / Clip Warning"),
+                                ("I / B / A", "Toggle Inspector / Filmstrip / Auto-Advance"),
+                                ("F11 / Esc", "Toggle Fullscreen / Exit Fullscreen"),
+                                ("F5", "Refresh active folder"),
+                                ("Swipe Left / Right", "Next / Previous image (when Fit)"),
+                                ("Ctrl + O / Ctrl + T / Ctrl + W", "Open in tab / New tab / Close tab"),
+                                ("Ctrl + E / Ctrl + ,", "Edit in RawSuite: Develop / Settings"),
+                            ] {
+                                ui.label(RichText::new(k).monospace().strong());
+                                ui.label(d);
+                                ui.end_row();
+                            }
+                        });
+                });
+            self.show_help_modal = open;
+        }
+
+        if self.show_about_modal {
+            let mut open = self.show_about_modal;
+            let about_size = Vec2::new(380.0, 230.0);
+            egui::Window::new("About RawSuite: Pick")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .movable(true)
+                .default_pos(ctx.content_rect().center() - about_size * 0.5)
+                .default_size(about_size)
+                .show(ctx, |ui| {
+                    ui.set_min_size(Vec2::new(350.0, 190.0));
+                    ui.vertical_centered(|ui| {
+                        if let Some(logo) = &self.splash_logo {
+                            ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(64.0)));
+                            ui.add_space(8.0);
+                        }
+                        ui.label(RichText::new("RawSuite: Pick").strong().size(18.0));
+                        ui.label(
+                            RichText::new("High-Speed RAW Photo Culling & Inspection")
+                                .size(12.0)
+                                .color(Color32::from_rgb(160, 170, 185)),
+                        );
+                        ui.add_space(10.0);
+                        ui.label(RichText::new("Rakesh Malik © 2026").strong().size(13.0));
+                        ui.label(
+                            RichText::new("Co-authored by Gemini 4 Hydrogen")
+                                .size(12.0)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(format!("v{} · {}", env!("CARGO_PKG_VERSION"), self.gpu_summary))
+                                .size(11.0)
+                                .weak(),
+                        );
+                    });
+                });
+            self.show_about_modal = open;
+        }
+
+        if self.show_preferences_modal {
+            let mut open = self.show_preferences_modal;
+            let pref_size = Vec2::new(700.0, 440.0);
+            egui::Window::new("⚙ Settings")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .movable(true)
+                .default_pos(ctx.content_rect().center() - pref_size * 0.5)
+                .default_size(pref_size)
+                .min_size(Vec2::new(600.0, 360.0))
+                .show(ctx, |ui| {
+                    ui.set_min_size(Vec2::new(660.0, 400.0));
+                    let card_frame = || {
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(24, 30, 43))
+                            .stroke(Stroke::new(1.0, Color32::from_rgb(44, 53, 72)))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(14, 10))
+                    };
+
+                    ui.horizontal_top(|ui| {
+                        // Left sidebar tabs
+                        ui.vertical(|ui| {
+                            ui.set_width(152.0);
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Settings")
+                                    .size(11.5)
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.add_space(4.0);
+                            for (tab, label) in [
+                                (PrefsTab::ExternalEditors, "External Editors"),
+                                (PrefsTab::Workspace, "Workspace"),
+                            ] {
+                                let selected = self.prefs_tab == tab;
+                                let btn = egui::Button::new(
+                                    RichText::new(label).size(13.0).color(if selected {
+                                        Color32::WHITE
+                                    } else {
+                                        Color32::from_rgb(203, 213, 225)
+                                    }),
+                                )
+                                .fill(if selected {
+                                    Color32::from_rgb(46, 56, 76)
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .corner_radius(CornerRadius::same(6));
+                                if ui.add_sized(Vec2::new(144.0, 30.0), btn).clicked() {
+                                    self.prefs_tab = tab;
+                                }
+                            }
+                        });
+
+                        ui.separator();
+
+                        // Right content area (explicit vertical layout inside ScrollArea!)
+                        let right_w = ui.available_width().max(430.0);
+                        let right_h = ui.available_height().max(370.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(right_w, right_h),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                egui::ScrollArea::vertical()
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width() - 8.0);
+                                        match self.prefs_tab {
+                                PrefsTab::ExternalEditors => {
+                                    ui.label(RichText::new("External Editors").strong().size(18.0));
+                                    ui.label(
+                                        RichText::new("Configure external RAW editors and double-click launch behavior.")
+                                            .size(12.0)
+                                            .color(Color32::from_rgb(148, 163, 184)),
+                                    );
+                                    ui.add_space(12.0);
+
+                                    card_frame().show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new("RawSuite: Develop").strong().size(13.5));
+                                            let valid = self
+                                                .profile
+                                                .rawsuite_develop_path
+                                                .as_ref()
+                                                .is_some_and(|p| p.is_file());
+                                            if valid {
+                                                ui.label(
+                                                    RichText::new("● Connected")
+                                                        .size(11.5)
+                                                        .color(Color32::from_rgb(52, 211, 153)),
+                                                );
+                                            } else {
+                                                ui.label(
+                                                    RichText::new("● Not found")
+                                                        .size(11.5)
+                                                        .color(Color32::from_rgb(251, 191, 36)),
+                                                );
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            let edit = ui.add(
+                                                egui::TextEdit::singleline(&mut self.rawsuite_develop_path_buf)
+                                                    .hint_text("Path to rawsuite-develop executable...")
+                                                    .desired_width((ui.available_width() - 170.0).max(160.0)),
+                                            );
+                                            if edit.changed() {
+                                                let trimmed = self.rawsuite_develop_path_buf.trim();
+                                                self.profile.rawsuite_develop_path = if trimmed.is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(PathBuf::from(trimmed))
+                                                };
+                                                self.profile_dirty = true;
+                                            }
+                                            if ui.button("Browse...").clicked() {
+                                                if let Some(file) = rfd::FileDialog::new().pick_file() {
+                                                    self.rawsuite_develop_path_buf =
+                                                        file.to_string_lossy().to_string();
+                                                    self.profile.rawsuite_develop_path = Some(file);
+                                                    self.profile_dirty = true;
+                                                }
+                                            }
+                                            if ui.button("Auto-Detect").clicked() {
+                                                if let Some(found) = autodetect_rawsuite_develop_path() {
+                                                    self.rawsuite_develop_path_buf =
+                                                        found.to_string_lossy().to_string();
+                                                    self.profile.rawsuite_develop_path = Some(found);
+                                                    self.profile_dirty = true;
+                                                    self.set_toast("Detected RawSuite: Develop executable.", false);
+                                                } else {
+                                                    self.set_toast("Could not auto-detect RawSuite: Develop.", true);
+                                                }
+                                            }
+                                        });
+                                    });
+
+                                    ui.add_space(8.0);
+                                    card_frame().show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new("Adobe Lightroom").strong().size(13.5));
+                                            let lr_valid = self
+                                                .profile
+                                                .lightroom_path
+                                                .as_ref()
+                                                .is_some_and(|p| p.is_file());
+                                            if lr_valid {
+                                                ui.label(
+                                                    RichText::new("● Connected")
+                                                        .size(11.5)
+                                                        .color(Color32::from_rgb(52, 211, 153)),
+                                                );
+                                            } else {
+                                                ui.label(
+                                                    RichText::new("● Not found")
+                                                        .size(11.5)
+                                                        .color(Color32::from_rgb(251, 191, 36)),
+                                                );
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            let edit = ui.add(
+                                                egui::TextEdit::singleline(&mut self.lightroom_path_buf)
+                                                    .hint_text("Path to Lightroom executable...")
+                                                    .desired_width((ui.available_width() - 170.0).max(160.0)),
+                                            );
+                                            if edit.changed() {
+                                                let trimmed = self.lightroom_path_buf.trim();
+                                                self.profile.lightroom_path = if trimmed.is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(PathBuf::from(trimmed))
+                                                };
+                                                self.profile_dirty = true;
+                                            }
+                                            if ui.button("Browse...").clicked() {
+                                                if let Some(file) = rfd::FileDialog::new().pick_file() {
+                                                    self.lightroom_path_buf =
+                                                        file.to_string_lossy().to_string();
+                                                    self.profile.lightroom_path = Some(file);
+                                                    self.profile_dirty = true;
+                                                }
+                                            }
+                                            if ui.button("Auto-Detect").clicked() {
+                                                if let Some(found) = autodetect_lightroom_path() {
+                                                    self.lightroom_path_buf =
+                                                        found.to_string_lossy().to_string();
+                                                    self.profile.lightroom_path = Some(found);
+                                                    self.profile_dirty = true;
+                                                    self.set_toast("Detected Lightroom executable.", false);
+                                                } else {
+                                                    self.set_toast("Could not auto-detect Lightroom.", true);
+                                                }
+                                            }
+                                        });
+                                    });
+
+                                    ui.add_space(8.0);
+                                    card_frame().show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new("Thumbnail Double-Click Action")
+                                                        .strong()
+                                                        .size(13.0),
+                                                );
+                                                ui.label(
+                                                    RichText::new("Choose what opens when double-clicking a thumbnail.")
+                                                        .size(11.5)
+                                                        .color(Color32::from_rgb(148, 163, 184)),
+                                                );
+                                            });
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                egui::ComboBox::from_id_salt("thumb_dblclick_combo")
+                                                    .selected_text(match self.thumb_double_click_app {
+                                                        ThumbDoubleClickTarget::RawSuiteDevelop => "RawSuite: Develop",
+                                                        ThumbDoubleClickTarget::Lightroom => "Lightroom",
+                                                        ThumbDoubleClickTarget::LoupeView => "Loupe View",
+                                                    })
+                                                    .show_ui(ui, |ui| {
+                                                        ui.selectable_value(
+                                                            &mut self.thumb_double_click_app,
+                                                            ThumbDoubleClickTarget::RawSuiteDevelop, "RawSuite: Develop",
+                                                        );
+                                                        ui.selectable_value(
+                                                            &mut self.thumb_double_click_app,
+                                                            ThumbDoubleClickTarget::Lightroom,
+                                                            "Lightroom",
+                                                        );
+                                                        ui.selectable_value(
+                                                            &mut self.thumb_double_click_app,
+                                                            ThumbDoubleClickTarget::LoupeView,
+                                                            "Loupe View",
+                                                        );
+                                                    });
+                                            });
+                                        });
+                                    });
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        RichText::new("Culling Behavior")
+                                            .strong()
+                                            .size(14.0),
+                                    );
+                                    ui.add_space(6.0);
+                                    card_frame().show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.checkbox(
+                                            &mut self.auto_advance,
+                                            "Auto-advance to next photo after flagging or rating [A]",
+                                        );
+                                        ui.label(
+                                            RichText::new("Automatically moves selection to the next image after Pick (P), Reject (X), Unmark (U), or Star Rating (1–5).")
+                                                .size(11.5)
+                                                .color(Color32::from_rgb(148, 163, 184)),
+                                        );
+                                    });
+                                }
+                                PrefsTab::Workspace => {
+                                    ui.label(
+                                        RichText::new("Workspace & Behavior")
+                                            .strong()
+                                            .size(14.0),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.checkbox(
+                                        &mut self.auto_advance,
+                                        "Auto-advance after flagging or rating [A]",
+                                    );
+                                    ui.checkbox(
+                                        &mut self.show_focus_point,
+                                        "Show camera AF focus point box",
+                                    );
+                                    ui.checkbox(
+                                        &mut self.subject_tracking_zoom,
+                                        "Subject-tracking zoom on double-click & navigation",
+                                    );
+                                    if ui
+                                        .checkbox(
+                                            &mut self.load_full_res_on_zoom,
+                                            "Load Full Res (1:1) on zoom (slower, high RAM)",
+                                        )
+                                        .changed()
+                                    {
+                                        self.trigger_current_decode();
+                                    }
+                                    if ui
+                                        .checkbox(
+                                            &mut self.full_raw_demosaic,
+                                            "Full 16-bit RAW sensor demosaicing [R]",
+                                        )
+                                        .changed()
+                                    {
+                                        self.trigger_current_decode();
+                                    }
+                                    ui.add_space(10.0);
+                                    ui.label(RichText::new("Visible Panels").strong().size(13.0));
+                                    ui.add_space(4.0);
+                                    ui.checkbox(&mut self.show_tab_bar, "Tab bar");
+                                    ui.checkbox(&mut self.show_top_toolbar, "Toolbar");
+                                    ui.checkbox(&mut self.show_action_dock, "Action dock");
+                                    ui.checkbox(&mut self.show_folder_tree, "Folders tree");
+                                    ui.checkbox(&mut self.show_filmstrip, "Filmstrip [B]");
+                                    ui.checkbox(&mut self.show_inspector, "Inspector [I]");
+                                }
+                                        }
+                                    });
+                            },
+                        );
+                    });
+                });
+            self.show_preferences_modal = open;
+        }
+    }
+
+}

@@ -1,0 +1,750 @@
+use super::*;
+
+impl RawSuitePickApp {
+    pub(super) fn render_right_inspector(&mut self, ui: &mut egui::Ui) {
+        let (picked, unmarked, rejected) = self.tab().counts();
+        let mem = self.memory_stats();
+        let selected_entry = self.tab().selected_entry().cloned();
+        let trash_history = self.tab().trash_history.clone();
+
+        let mut req_trash: Option<TrashBatchKind> = None;
+        let mut copy_dest: Option<PathBuf> = None;
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading(RichText::new("Inspector").size(15.0));
+            ui.add_space(6.0);
+
+            ui.label(RichText::new("Histogram & Focus").strong().size(12.5));
+            if let Some(frame) = &self.current_frame {
+                if let Some(stats) = &frame.stats {
+                    draw_histogram(ui, stats);
+                    ui.add_space(6.0);
+
+                    let sharp = stats.sharpness_score;
+                    let sharp_color = if sharp >= 35.0 {
+                        Color32::from_rgb(52, 211, 153)
+                    } else if sharp >= 18.0 {
+                        Color32::from_rgb(251, 191, 36)
+                    } else {
+                        Color32::from_rgb(248, 113, 113)
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label("Sharpness:");
+                        ui.label(
+                            RichText::new(format!("{sharp:.1} / 100"))
+                                .strong()
+                                .color(sharp_color),
+                        );
+                    });
+                    ui.add(
+                        egui::ProgressBar::new((sharp / 100.0).clamp(0.0, 1.0))
+                            .fill(sharp_color)
+                            .desired_height(6.0),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Hi Clip: {:.1}%", stats.highlight_clip_pct))
+                                .size(11.5)
+                                .color(Color32::from_rgb(248, 113, 113)),
+                        );
+                        ui.label(" · ");
+                        ui.label(
+                            RichText::new(format!("Lo Clip: {:.1}%", stats.shadow_clip_pct))
+                                .size(11.5)
+                                .color(Color32::from_rgb(96, 165, 250)),
+                        );
+                    });
+                } else {
+                    ui.label(
+                        RichText::new("Computing full-frame metrics...")
+                            .size(11.5)
+                            .color(Color32::from_rgb(148, 163, 184)),
+                    );
+                }
+            } else {
+                ui.label(
+                    RichText::new("No active frame")
+                        .size(11.5)
+                        .color(Color32::from_rgb(148, 163, 184)),
+                );
+            }
+
+            ui.separator();
+
+            egui::CollapsingHeader::new(RichText::new("GPU Quick Inspect").strong().size(12.5))
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Slider::new(&mut self.inspection.exposure_ev, -2.5..=2.5)
+                            .text("EV")
+                            .step_by(0.1),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Reset EV").clicked() {
+                            self.inspection.exposure_ev = 0.0;
+                        }
+                        ui.checkbox(&mut self.inspection.checkerboard_alpha, "Alpha Grid");
+                    });
+                });
+
+            ui.separator();
+
+            egui::CollapsingHeader::new(RichText::new("File & EXIF").strong().size(12.5))
+                .default_open(true)
+                .show(ui, |ui| {
+                    if let Some(entry) = &selected_entry {
+                        egui::Grid::new("exif_meta_grid")
+                            .num_columns(2)
+                            .spacing([8.0, 4.0])
+                            .show(ui, |ui| {
+                                kv_row(ui, "File", &entry.file_name);
+                                kv_row(
+                                    ui,
+                                    "Type",
+                                    if entry.is_raw { "RAW Camera" } else { "Standard Image" },
+                                );
+                                kv_row(
+                                    ui,
+                                    "Size",
+                                    &format!("{:.2} MB", entry.file_size as f64 / (1024.0 * 1024.0)),
+                                );
+                                if let Some(frame) = &self.current_frame {
+                                    if frame.path == entry.path {
+                                        kv_row(
+                                            ui,
+                                            "Dims",
+                                            &format!("{} × {} px", frame.source_width, frame.source_height),
+                                        );
+                                        kv_row(
+                                            ui,
+                                            "Pipeline",
+                                            &format!("{} ({:.0} ms)", frame.source_kind, frame.decode_ms),
+                                        );
+                                    }
+                                }
+                                if let Some(cam) = &entry.exif.camera_model {
+                                    kv_row(ui, "Camera", cam);
+                                }
+                                if let Some(lens) = &entry.exif.lens_model {
+                                    kv_row(ui, "Lens", lens);
+                                }
+                                if let Some(fl) = entry.exif.focal_length_mm {
+                                    kv_row(ui, "Focal", &format!("{fl:.0} mm"));
+                                }
+                                if let Some(fnum) = entry.exif.aperture_f {
+                                    kv_row(ui, "Aperture", &format!("f/{fnum:.1}"));
+                                }
+                                if let Some(shutter) = &entry.exif.shutter_speed {
+                                    kv_row(ui, "Shutter", shutter);
+                                }
+                                if let Some(iso) = entry.exif.iso {
+                                    kv_row(ui, "ISO", &format!("{iso}"));
+                                }
+                                if let Some(dt) = &entry.exif.capture_time {
+                                    kv_row(ui, "Captured", dt);
+                                }
+                            });
+                    } else {
+                        ui.label(
+                            RichText::new("No file selected")
+                                .size(11.5)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                    }
+                });
+
+            ui.separator();
+
+            egui::CollapsingHeader::new(RichText::new("Cull & Safe Trash Actions").strong().size(12.5))
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Files are ALWAYS moved to Recycle Bin — never permanently deleted.")
+                            .size(11.0)
+                            .color(Color32::from_rgb(52, 211, 153)),
+                    );
+                    ui.add_space(4.0);
+
+                    if ui
+                        .add_enabled(
+                            rejected > 0,
+                            egui::Button::new(format!("🗑 Move Rejected to Trash ({rejected})"))
+                                .min_size(Vec2::new(ui.available_width(), 30.0)),
+                        )
+                        .clicked()
+                    {
+                        req_trash = Some(TrashBatchKind::Rejected);
+                    }
+
+                    if ui
+                        .add_enabled(
+                            picked > 0,
+                            egui::Button::new(format!("🗑 Move Flagged to Trash ({picked})"))
+                                .min_size(Vec2::new(ui.available_width(), 30.0)),
+                        )
+                        .clicked()
+                    {
+                        req_trash = Some(TrashBatchKind::PickedFlagged);
+                    }
+
+                    if ui
+                        .add_enabled(
+                            unmarked > 0,
+                            egui::Button::new(format!("🗑 Move Unmarked to Trash ({unmarked})"))
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .clicked()
+                    {
+                        req_trash = Some(TrashBatchKind::Unmarked);
+                    }
+
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(picked > 0, egui::Button::new("📤 Copy Picks..."))
+                            .on_hover_text("Copy all Picked/Flagged photos to a destination folder")
+                            .clicked()
+                        {
+                            copy_dest = rfd::FileDialog::new().pick_folder();
+                        }
+                        if ui
+                            .button("🏷 Export XMP")
+                            .on_hover_text("Write Lightroom-compatible .xmp sidecars for flagged/rated photos")
+                            .clicked()
+                        {
+                            match export_xmp_sidecars(&self.tab().all_entries) {
+                                Ok(n) => self.set_toast(format!("Exported {n} XMP sidecar file(s)."), false),
+                                Err(e) => self.set_toast(e, true),
+                            }
+                        }
+                    });
+                });
+
+            ui.separator();
+            egui::CollapsingHeader::new(RichText::new("External Editor").strong().size(12.5))
+                .default_open(true)
+                .show(ui, |ui| {
+                    let selected_path_for_edit = self.tab().selected_entry().map(|e| e.path.clone());
+                    if ui
+                        .add_enabled(
+                            selected_path_for_edit.is_some(),
+                            egui::Button::new("🎨 Edit in RawSuite: Develop")
+                                .min_size(Vec2::new(ui.available_width(), 30.0)),
+                        )
+                        .on_hover_text("Open selected photo in RawSuite: Develop [Ctrl+E]")
+                        .clicked()
+                    {
+                        if let Some(p) = &selected_path_for_edit {
+                            self.launch_rawsuite_develop(p);
+                        }
+                    }
+                    ui.add_space(4.0);
+                    if ui
+                        .add_enabled(
+                            selected_path_for_edit.is_some(),
+                            egui::Button::new("📷 Edit in Lightroom")
+                                .min_size(Vec2::new(ui.available_width(), 30.0)),
+                        )
+                        .on_hover_text("Open selected photo in Adobe Lightroom")
+                        .clicked()
+                    {
+                        if let Some(p) = &selected_path_for_edit {
+                            self.launch_lightroom(p);
+                        }
+                    }
+                });
+
+            ui.separator();
+            let dup_count = self.tab().duplicate_paths.len();
+            let has_entries = !self.tab().all_entries.is_empty();
+            let tool_busy = self.active_tool_job.is_some();
+            let mut req_rename = false;
+            let mut req_find_dups = false;
+            egui::CollapsingHeader::new(RichText::new("Batch Tools").strong().size(12.5))
+                .default_open(false)
+                .show(ui, |ui| {
+                    if let Some(job) = &self.active_tool_job {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(14.0));
+                            ui.label(
+                                RichText::new(job.label)
+                                    .size(11.5)
+                                    .color(Color32::from_rgb(56, 189, 248)),
+                            );
+                        });
+                        ui.add_space(4.0);
+                    }
+                    if ui
+                        .add_enabled(
+                            has_entries && !tool_busy,
+                            egui::Button::new("📅 Rename by Date Taken")
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .on_hover_text(
+                            "Prefix files (0001_, 0002_...) in EXIF Date Taken order while retaining original names",
+                        )
+                        .clicked()
+                    {
+                        req_rename = true;
+                    }
+                    ui.add_space(3.0);
+                    if ui
+                        .add_enabled(
+                            has_entries && !tool_busy,
+                            egui::Button::new("🧬 Find Exact Duplicates")
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .on_hover_text(
+                            "Detect byte-identical duplicates (keeps 1 original per group and marks extras as Rejected)",
+                        )
+                        .clicked()
+                    {
+                        req_find_dups = true;
+                    }
+                    ui.add_space(3.0);
+                    if ui
+                        .add_enabled(
+                            dup_count > 0 && !tool_busy,
+                            egui::Button::new(format!("🗑 Move Duplicates to Trash ({dup_count})"))
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .on_hover_text("Move marked exact duplicates to Windows Recycle Bin")
+                        .clicked()
+                    {
+                        req_trash = Some(TrashBatchKind::Duplicates);
+                    }
+                });
+            if req_rename {
+                self.start_rename_by_date_job(&ui.ctx().clone());
+            }
+            if req_find_dups {
+                self.start_find_duplicates_job(&ui.ctx().clone());
+            }
+
+            if !trash_history.is_empty() {
+                ui.separator();
+                ui.label(RichText::new("Recent Recycle Bin Log").strong().size(12.0));
+                for item in trash_history.iter().take(5) {
+                    ui.label(
+                        RichText::new(format!(
+                            "• {} ({} moved): {}",
+                            item.reason,
+                            item.moved_count,
+                            item.sample_names.join(", ")
+                        ))
+                        .size(11.0)
+                        .color(Color32::from_rgb(148, 163, 184)),
+                    );
+                }
+            }
+
+            ui.separator();
+            ui.label(RichText::new("Memory / GPU & Load Stats").strong().size(12.0));
+
+            let total_vis = self.tab().visible_indices.len();
+            let thumbs_done = self.thumbs_loaded_for_tab.len().min(total_vis);
+            let thumb_frac = if total_vis > 0 {
+                thumbs_done as f32 / total_vis as f32
+            } else {
+                0.0
+            };
+            ui.add(
+                egui::ProgressBar::new(thumb_frac)
+                    .desired_height(14.0)
+                    .text(format!(
+                        "Thumbs {thumbs_done}/{total_vis} · {:.1} ms (avg {:.1} ms)",
+                        self.last_thumb_load_ms, self.avg_thumb_load_ms
+                    )),
+            );
+
+            let (main_frac, main_txt) = if self.main_is_loading {
+                let elapsed = self.main_load_started_at.elapsed().as_secs_f32() * 1000.0;
+                let pulse = (0.25 + (elapsed / 600.0).fract() * 0.65).clamp(0.15, 0.95);
+                (pulse, format!("Decoding image... {:.0} ms", elapsed))
+            } else if let Some(frame) = &self.current_frame {
+                (
+                    1.0,
+                    format!("Image: {:.1} ms ({})", self.last_main_load_ms, frame.tier.label()),
+                )
+            } else {
+                (0.0, "Image: idle".to_string())
+            };
+            ui.add(
+                egui::ProgressBar::new(main_frac)
+                    .desired_height(14.0)
+                    .animate(self.main_is_loading)
+                    .text(main_txt),
+            );
+
+            ui.label(
+                RichText::new(format!(
+                    "RAM: {:.0}/{:.0} MB main · {:.0}/{:.0} MB thumb | VRAM: {:.0}/{:.0} MB · {}/{} UI tex",
+                    mem.main_ram_bytes as f64 / (1024.0 * 1024.0),
+                    mem.main_ram_cap_bytes as f64 / (1024.0 * 1024.0),
+                    mem.thumb_ram_bytes as f64 / (1024.0 * 1024.0),
+                    mem.thumb_ram_cap_bytes as f64 / (1024.0 * 1024.0),
+                    mem.vram_main_bytes as f64 / (1024.0 * 1024.0),
+                    mem.vram_main_cap_bytes as f64 / (1024.0 * 1024.0),
+                    mem.ui_thumb_tex_count,
+                    mem.ui_thumb_tex_cap,
+                ))
+                .size(10.5)
+                .color(Color32::from_rgb(148, 163, 184)),
+            );
+            ui.label(
+                RichText::new(&self.gpu_summary)
+                    .size(10.5)
+                    .color(Color32::from_rgb(100, 116, 139)),
+            );
+        });
+
+        if let Some(kind) = req_trash {
+            self.request_trash_modal(kind);
+        }
+        if let Some(dest) = copy_dest {
+            self.copy_picked_to_folder(&dest);
+        }
+    }
+
+    pub(super) fn copy_picked_to_folder(&mut self, dest: &Path) {
+        let picks: Vec<PathBuf> = self
+            .tab()
+            .all_entries
+            .iter()
+            .filter(|e| e.flag == CullFlag::Picked)
+            .map(|e| e.path.clone())
+            .collect();
+        let mut copied = 0usize;
+        for src in picks {
+            if let Some(name) = src.file_name() {
+                let target = dest.join(name);
+                if std::fs::copy(&src, &target).is_ok() {
+                    copied += 1;
+                }
+            }
+        }
+        self.set_toast(
+            format!("Copied {copied} picked file(s) to {}", dest.display()),
+            false,
+        );
+    }
+
+    pub(super) fn render_action_dock(&mut self, ui: &mut egui::Ui, viewport_size: Vec2) {
+        let (picked_count, _, rejected_count) = self.tab().counts();
+        let selected = self.tab().selected_entry();
+        let current_flag = selected.map(|e| e.flag).unwrap_or(CullFlag::Unmarked);
+        let current_rating = selected.map(|e| e.rating).unwrap_or(0);
+        let has_selection = selected.is_some();
+        let selected_pos = self.tab().selected_visible_pos;
+        let visible_len = self.tab().visible_indices.len();
+
+        egui::ScrollArea::horizontal()
+            .id_salt("action_dock_scroll")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+
+                    if ui
+                        .add_enabled(
+                            selected_pos > 0,
+                            egui::Button::new(RichText::new("◀").size(18.0).strong())
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(Vec2::new(52.0, 48.0)),
+                        )
+                        .on_hover_text("Previous image [←]")
+                        .clicked()
+                    {
+                        self.step_selection(-1);
+                    }
+
+                    let pick_selected = current_flag == CullFlag::Picked;
+                    let pick_btn = egui::Button::new(
+                        RichText::new("✓")
+                            .size(20.0)
+                            .strong()
+                            .color(if pick_selected {
+                                Color32::from_rgb(6, 24, 16)
+                            } else {
+                                Color32::from_rgb(167, 243, 208)
+                            }),
+                    )
+                    .fill(if pick_selected {
+                        Color32::from_rgb(16, 185, 129)
+                    } else {
+                        Color32::from_rgb(18, 52, 39)
+                    })
+                    .stroke(Stroke::new(
+                        if pick_selected { 2.0 } else { 1.0 },
+                        Color32::from_rgb(16, 185, 129),
+                    ))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(62.0, 48.0));
+                    if ui
+                        .add_enabled(has_selection, pick_btn)
+                        .on_hover_text("Flag / Pick [P]")
+                        .clicked()
+                    {
+                        self.set_current_flag(CullFlag::Picked);
+                    }
+
+                    let unmark_selected = current_flag == CullFlag::Unmarked;
+                    let unmark_btn = egui::Button::new(
+                        RichText::new("○")
+                            .size(19.0)
+                            .strong()
+                            .color(Color32::from_rgb(226, 232, 240)),
+                    )
+                    .fill(if unmark_selected {
+                        Color32::from_rgb(71, 85, 105)
+                    } else {
+                        Color32::from_rgb(30, 41, 59)
+                    })
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(100, 116, 139)))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(52.0, 48.0));
+                    if ui
+                        .add_enabled(has_selection, unmark_btn)
+                        .on_hover_text("Unmark [U]")
+                        .clicked()
+                    {
+                        self.set_current_flag(CullFlag::Unmarked);
+                    }
+
+                    let rej_selected = current_flag == CullFlag::Rejected;
+                    let rej_btn = egui::Button::new(
+                        RichText::new("✕")
+                            .size(20.0)
+                            .strong()
+                            .color(if rej_selected {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_rgb(254, 202, 202)
+                            }),
+                    )
+                    .fill(if rej_selected {
+                        Color32::from_rgb(220, 38, 38)
+                    } else {
+                        Color32::from_rgb(68, 22, 26)
+                    })
+                    .stroke(Stroke::new(
+                        if rej_selected { 2.0 } else { 1.0 },
+                        Color32::from_rgb(239, 68, 68),
+                    ))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(62.0, 48.0));
+                    if ui
+                        .add_enabled(has_selection, rej_btn)
+                        .on_hover_text("Reject [X]")
+                        .clicked()
+                    {
+                        self.set_current_flag(CullFlag::Rejected);
+                    }
+
+                    ui.separator();
+
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(244.0, 48.0),
+                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        |ui| {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(20, 26, 38))
+                                .stroke(Stroke::new(1.0, Color32::from_rgb(45, 58, 82)))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(egui::Margin::symmetric(8, 4))
+                                .show(ui, |ui| {
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            for star in 1..=5u8 {
+                                                let lit = star <= current_rating;
+                                                let (rect, resp) = ui.allocate_exact_size(
+                                                    Vec2::new(36.0, 38.0),
+                                                    if has_selection {
+                                                        Sense::click()
+                                                    } else {
+                                                        Sense::hover()
+                                                    },
+                                                );
+                                                let hovered = has_selection && resp.hovered();
+                                                let fill = if lit {
+                                                    Some(Color32::from_rgb(251, 191, 36))
+                                                } else if hovered {
+                                                    Some(Color32::from_rgba_unmultiplied(
+                                                        251, 191, 36, 90,
+                                                    ))
+                                                } else {
+                                                    None
+                                                };
+                                                let stroke_col = if lit || hovered {
+                                                    Color32::from_rgb(251, 191, 36)
+                                                } else {
+                                                    Color32::from_rgb(100, 116, 139)
+                                                };
+                                                paint_star(
+                                                    ui.painter(),
+                                                    rect.center(),
+                                                    12.0,
+                                                    fill,
+                                                    Stroke::new(1.5, stroke_col),
+                                                );
+                                                if resp
+                                                    .on_hover_text(format!(
+                                                        "Set {star} star(s) [key {star}]"
+                                                    ))
+                                                    .clicked()
+                                                    && has_selection
+                                                {
+                                                    let next_rating = if current_rating == star {
+                                                        0
+                                                    } else {
+                                                        star
+                                                    };
+                                                    self.set_current_rating(next_rating);
+                                                }
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    has_selection && current_rating > 0,
+                                                    egui::Button::new(
+                                                        RichText::new("0").size(14.0).strong(),
+                                                    )
+                                                    .corner_radius(CornerRadius::same(8))
+                                                    .min_size(Vec2::new(34.0, 38.0)),
+                                                )
+                                                .on_hover_text("Clear star rating [0]")
+                                                .clicked()
+                                            {
+                                                self.set_current_rating(0);
+                                            }
+                                        },
+                                    );
+                                });
+                        },
+                    );
+
+                    ui.separator();
+
+                    let trash_cur_btn = egui::Button::new(
+                        RichText::new("🗑")
+                            .size(18.0)
+                            .strong()
+                            .color(Color32::from_rgb(254, 215, 170)),
+                    )
+                    .fill(Color32::from_rgb(74, 37, 20))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(234, 88, 12)))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(52.0, 48.0));
+                    if ui
+                        .add_enabled(has_selection, trash_cur_btn)
+                        .on_hover_text(
+                            "Move current photo to OS Recycle Bin [Del] (never permanently deleted)",
+                        )
+                        .clicked()
+                    {
+                        self.request_trash_modal(TrashBatchKind::CurrentOnly);
+                    }
+
+                    let trash_rej_btn = egui::Button::new(
+                        RichText::new(format!("🗑 ✕ {rejected_count}"))
+                            .size(14.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(Color32::from_rgb(153, 27, 27))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(248, 113, 113)))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(82.0, 48.0));
+                    if ui
+                        .add_enabled(rejected_count > 0, trash_rej_btn)
+                        .on_hover_text("Move all Rejected photos to Windows Recycle Bin [Ctrl+Backspace]")
+                        .clicked()
+                    {
+                        self.request_trash_modal(TrashBatchKind::Rejected);
+                    }
+
+                    let trash_flagged_btn = egui::Button::new(
+                        RichText::new(format!("🗑 ✓ {picked_count}"))
+                            .size(14.5)
+                            .strong()
+                            .color(Color32::from_rgb(254, 243, 199)),
+                    )
+                    .fill(Color32::from_rgb(92, 54, 16))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(245, 158, 11)))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(82.0, 48.0));
+                    if ui
+                        .add_enabled(picked_count > 0, trash_flagged_btn)
+                        .on_hover_text(
+                            "Move all Flagged photos to Windows Recycle Bin [Ctrl+Shift+Backspace]",
+                        )
+                        .clicked()
+                    {
+                        self.request_trash_modal(TrashBatchKind::PickedFlagged);
+                    }
+
+                    ui.separator();
+
+                    ui.add_sized(
+                        Vec2::new(50.0, 48.0),
+                        egui::Label::new(
+                            RichText::new(format!("{:.0}%", self.zoom * 100.0))
+                                .monospace()
+                                .size(13.5)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        ),
+                    );
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Fit").size(13.5).strong())
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(Vec2::new(48.0, 48.0)),
+                        )
+                        .on_hover_text("Fit to screen [F]")
+                        .clicked()
+                    {
+                        self.reset_viewport_zoom();
+                        self.trigger_current_decode();
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("1:1").size(13.5).strong())
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(Vec2::new(48.0, 48.0)),
+                        )
+                        .on_hover_text("Toggle 100% zoom [Z]")
+                        .clicked()
+                    {
+                        self.toggle_100_percent_zoom(viewport_size);
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Auto").size(13.5).strong())
+                                .selected(self.auto_advance)
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(Vec2::new(56.0, 48.0)),
+                        )
+                        .on_hover_text("Auto-advance after flagging or rating [A]")
+                        .clicked()
+                    {
+                        self.auto_advance = !self.auto_advance;
+                    }
+
+                    if ui
+                        .add_enabled(
+                            selected_pos + 1 < visible_len,
+                            egui::Button::new(RichText::new("▶").size(18.0).strong())
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(Vec2::new(52.0, 48.0)),
+                        )
+                        .on_hover_text("Next image [→ / Space]")
+                        .clicked()
+                    {
+                        self.step_selection(1);
+                    }
+                });
+            });
+    }
+
+}

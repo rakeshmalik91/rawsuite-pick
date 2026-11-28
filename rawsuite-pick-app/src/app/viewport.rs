@@ -1,0 +1,453 @@
+use super::*;
+
+impl RawSuitePickApp {
+    pub(super) fn render_loupe_or_compare(&mut self, ui: &mut egui::Ui) -> Vec2 {
+        let avail_rect = ui.available_rect_before_wrap();
+        if self.tab().all_entries.is_empty() && !self.tab().is_scanning {
+            ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(avail_rect.height() * 0.25);
+                    if let Some(logo) = &self.splash_logo {
+                        ui.image((logo.id(), Vec2::splat(72.0)));
+                    }
+                    ui.add_space(10.0);
+                    ui.heading("Open or Drag-and-Drop a Photo / RAW Folder to Begin Culling");
+                    ui.label(
+                        RichText::new("Supports Sony ARW, Canon CR2/CR3, Nikon NEF, Fuji RAF, DNG, JPEG, PNG, WebP, TIFF")
+                            .color(Color32::from_rgb(148, 163, 184)),
+                    );
+                });
+            });
+            return avail_rect.size();
+        }
+
+        if self.view_mode == ViewMode::Compare {
+            let pinned_path = self.pinned_compare_path.clone();
+            let pinned_banner = pinned_path.as_ref().and_then(|p| {
+                p.file_name()
+                    .map(|n| format!("PINNED A · {}", n.to_string_lossy()))
+            });
+            let pinned_fp = self.pinned_compare_focus;
+            let right_sel = self.tab().selected_entry();
+            let right_title = right_sel.map(|e| format!("LIVE B · {}", e.file_name));
+            let right_fp = right_sel.and_then(|e| e.exif.focus_point);
+
+            ui.columns(2, |cols| {
+                let left_rect = cols[0].available_rect_before_wrap();
+                self.render_single_gpu_canvas(
+                    &mut cols[0],
+                    0,
+                    left_rect,
+                    self.compare_frame.clone(),
+                    pinned_banner,
+                    pinned_fp,
+                );
+
+                let right_rect = cols[1].available_rect_before_wrap();
+                self.render_single_gpu_canvas(
+                    &mut cols[1],
+                    1,
+                    right_rect,
+                    self.current_frame.clone(),
+                    right_title,
+                    right_fp,
+                );
+            });
+            return avail_rect.size();
+        }
+
+        let vis_len = self.tab().visible_indices.len().max(1);
+        let sel_pos = self.tab().selected_visible_pos;
+        let sel_entry = self.tab().selected_entry();
+        let current_title = sel_entry.map(|e| {
+            format!(
+                "{} / {}  ·  {}  [{}]",
+                sel_pos + 1,
+                vis_len,
+                e.file_name,
+                e.flag.label()
+            )
+        });
+        let current_fp = sel_entry.and_then(|e| e.exif.focus_point);
+        self.render_single_gpu_canvas(
+            ui,
+            0,
+            avail_rect,
+            self.current_frame.clone(),
+            current_title,
+            current_fp,
+        );
+        avail_rect.size()
+    }
+
+    pub(super) fn render_single_gpu_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        slot_id: usize,
+        rect: Rect,
+        frame_opt: Option<DecodedFrame>,
+        banner: Option<String>,
+        focus_point: Option<FocusPoint>,
+    ) {
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        self.last_viewport_size = rect.size();
+
+        if resp.hovered() {
+            let (scroll_y, scroll_x) =
+                ui.input(|i| (i.smooth_scroll_delta.y, i.smooth_scroll_delta.x));
+            if scroll_y.abs() > 0.1 {
+                let factor = (1.0 + scroll_y * 0.0025).clamp(0.75, 1.35);
+                let old_zoom = self.zoom;
+                let new_zoom = (old_zoom * factor).clamp(0.25, 16.0);
+                if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
+                    let rel = (pointer - rect.center()) / rect.size().max(Vec2::splat(1.0));
+                    let ratio = new_zoom / old_zoom;
+                    self.pan_norm = (self.pan_norm - rel) * ratio + rel;
+                }
+                self.zoom = new_zoom;
+                self.fit_mode = (self.zoom - 1.0).abs() < 0.02;
+                if self.zoom >= 1.15 {
+                    self.trigger_current_decode();
+                }
+            } else if self.fit_mode
+                && scroll_x.abs() > 28.0
+                && self.last_wheel_swipe_at.elapsed() > Duration::from_millis(220)
+            {
+                if scroll_x < 0.0 {
+                    self.step_selection(1);
+                } else {
+                    self.step_selection(-1);
+                }
+                self.last_wheel_swipe_at = Instant::now();
+            }
+        }
+        if resp.drag_started() {
+            self.swipe_accum_x = 0.0;
+            self.swipe_triggered = false;
+        }
+        if resp.dragged() {
+            if self.fit_mode {
+                self.swipe_accum_x += resp.drag_delta().x;
+                if !self.swipe_triggered && self.swipe_accum_x.abs() >= 60.0 {
+                    if self.swipe_accum_x < 0.0 {
+                        self.step_selection(1);
+                    } else {
+                        self.step_selection(-1);
+                    }
+                    self.swipe_triggered = true;
+                }
+            } else {
+                let delta = resp.drag_delta() / rect.size().max(Vec2::splat(1.0));
+                self.pan_norm += delta;
+            }
+        }
+        if resp.double_clicked() {
+            self.toggle_100_percent_zoom(rect.size());
+        }
+
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(12, 15, 22));
+
+        if let Some(frame) = frame_opt {
+            let is_preview_fallback = frame.tier == DecodeTier::Thumbnail;
+            let key = GpuImageKey {
+                path: frame.path.clone(),
+                width: frame.width,
+                height: frame.height,
+                is_preview_fallback,
+            };
+            let cb = ViewportPaintCallback::into_paint_callback(
+                rect,
+                ViewportPaintCallback {
+                    slot_id,
+                    viewport_size: rect.size(),
+                    key,
+                    rgba: Arc::clone(&frame.rgba),
+                    zoom: self.zoom,
+                    pan_norm: self.pan_norm,
+                    inspection: self.inspection,
+                },
+            );
+            ui.painter().add(cb);
+
+            if self.show_focus_point {
+                if let Some(fp) = focus_point {
+                    paint_focus_point_box(
+                        &ui.painter().with_clip_rect(rect),
+                        rect,
+                        frame.width,
+                        frame.height,
+                        self.zoom,
+                        self.pan_norm,
+                        fp,
+                    );
+                }
+            }
+
+            if is_preview_fallback {
+                draw_pill(
+                    ui.painter(),
+                    rect.right_top() + Vec2::new(-16.0, 14.0),
+                    egui::Align2::RIGHT_TOP,
+                    "Upgrading full preview...",
+                    Color32::from_rgba_unmultiplied(15, 23, 42, 220),
+                    Color32::from_rgb(56, 189, 248),
+                );
+            }
+        } else if let Some((_, err)) = &self.active_decode_error {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                format!("Decode error: {err}"),
+                FontId::proportional(14.0),
+                Color32::from_rgb(248, 113, 113),
+            );
+        } else {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Decoding image...",
+                FontId::proportional(14.0),
+                Color32::from_rgb(148, 163, 184),
+            );
+        }
+
+        if let Some(title) = banner {
+            draw_pill(
+                ui.painter(),
+                rect.left_top() + Vec2::new(14.0, 14.0),
+                egui::Align2::LEFT_TOP,
+                &title,
+                Color32::from_rgba_unmultiplied(11, 15, 24, 210),
+                Color32::from_rgb(226, 232, 240),
+            );
+        }
+    }
+
+    pub(super) fn render_grid_view(&mut self, ui: &mut egui::Ui) {
+        let total = self.tab().visible_indices.len();
+        if total == 0 {
+            ui.centered_and_justified(|ui| {
+                ui.label("No images match the current filter.");
+            });
+            return;
+        }
+
+        let card_w = 210.0f32;
+        let card_h = 188.0f32;
+        let spacing = 12.0f32;
+        let avail_w = ui.available_width().max(card_w);
+        let cols = ((avail_w / (card_w + spacing)).floor() as usize).max(1);
+        let rows = total.div_ceil(cols);
+
+        let mut clicked_pos = None;
+        let mut double_clicked = false;
+        let mut quick_flag: Option<(usize, CullFlag)> = None;
+        let mut context_action: Option<ThumbContextAction> = None;
+        let mut missing_enqueue: Vec<(usize, PathBuf, String)> = Vec::new();
+        let selected_pos = self.tab().selected_visible_pos;
+
+        egui::ScrollArea::vertical()
+            .id_salt(("grid_scroll", self.tab().id))
+            .show_rows(ui, card_h + spacing, rows, |ui, row_range| {
+                let vis_start = row_range.start * cols;
+                let vis_end = (row_range.end * cols).min(total.saturating_sub(1));
+                self.pipeline.update_visible_thumb_range(vis_start, vis_end);
+
+                for r in row_range {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        for c in 0..cols {
+                            let vis_pos = r * cols + c;
+                            if vis_pos >= total {
+                                break;
+                            }
+                            let entry_idx = self.tabs[self.active_tab_idx].visible_indices[vis_pos];
+                            let entry = &self.tabs[self.active_tab_idx].all_entries[entry_idx];
+                            let is_sel = vis_pos == selected_pos;
+
+                            let (card_rect, resp) =
+                                ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+                            if resp.clicked() {
+                                clicked_pos = Some(vis_pos);
+                            }
+                            if resp.double_clicked() {
+                                clicked_pos = Some(vis_pos);
+                                double_clicked = true;
+                            }
+                            resp.context_menu(|ui| {
+                                render_thumb_context_menu(ui, entry_idx, entry, &mut context_action);
+                            });
+
+                            let border = if is_sel {
+                                Color32::from_rgb(56, 189, 248)
+                            } else {
+                                match entry.flag {
+                                    CullFlag::Picked => Color32::from_rgb(16, 185, 129),
+                                    CullFlag::Rejected => Color32::from_rgb(239, 68, 68),
+                                    CullFlag::Unmarked => Color32::from_rgb(42, 54, 74),
+                                }
+                            };
+
+                            ui.painter().rect_filled(
+                                card_rect,
+                                CornerRadius::same(8),
+                                Color32::from_rgb(18, 24, 36),
+                            );
+
+                            let img_rect = Rect::from_min_max(
+                                card_rect.min + Vec2::new(6.0, 6.0),
+                                Pos2::new(card_rect.max.x - 6.0, card_rect.max.y - 34.0),
+                            );
+                            if let Some(tex) = self.thumb_textures.get(&entry.path) {
+                                paint_fit_texture(ui.painter(), img_rect, tex);
+                            } else {
+                                if let Some(cached_frame) =
+                                    self.pipeline.get_cached_thumbnail(&entry.path)
+                                {
+                                    self.pending_thumb_frames
+                                        .entry(entry.path.clone())
+                                        .or_insert(cached_frame);
+                                } else {
+                                    missing_enqueue.push((
+                                        vis_pos,
+                                        entry.path.clone(),
+                                        entry.fingerprint(),
+                                    ));
+                                }
+                                ui.painter().rect_filled(
+                                    img_rect,
+                                    CornerRadius::same(4),
+                                    Color32::from_rgb(25, 32, 46),
+                                );
+                            }
+
+                            let footer_rect = Rect::from_min_max(
+                                Pos2::new(card_rect.min.x + 8.0, card_rect.max.y - 30.0),
+                                card_rect.max - Vec2::new(8.0, 4.0),
+                            );
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(truncate_middle(&entry.file_name, 14))
+                                            .size(11.5),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("✕").clicked() {
+                                                quick_flag = Some((entry_idx, CullFlag::Rejected));
+                                            }
+                                            if ui.small_button("✓").clicked() {
+                                                quick_flag = Some((entry_idx, CullFlag::Picked));
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+
+                            ui.painter().rect_stroke(
+                                card_rect,
+                                CornerRadius::same(8),
+                                Stroke::new(if is_sel { 2.5 } else { 1.0 }, border),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                    });
+                    ui.add_space(spacing);
+                }
+            });
+
+        if !missing_enqueue.is_empty() {
+            self.pipeline
+                .enqueue_thumbnails(self.thumb_epoch, &missing_enqueue);
+        }
+
+        if let Some((idx, flag)) = quick_flag {
+            if self.tab().selected_all_index() == Some(idx) {
+                self.set_current_flag(flag);
+            } else {
+                let tab = self.tab_mut();
+                if let Some(e) = tab.all_entries.get_mut(idx) {
+                    e.flag = flag;
+                    tab.session_dirty = true;
+                }
+                if tab.filter_mode != FilterMode::All {
+                    tab.rebuild_visible_list(None);
+                }
+            }
+        }
+        if let Some(pos) = clicked_pos {
+            self.select_pos(pos, true);
+            if double_clicked {
+                if let Some(path) = self.tab().selected_entry().map(|e| e.path.clone()) {
+                    self.open_in_configured_double_click_app(&path);
+                }
+            }
+        }
+        if let Some(action) = context_action {
+            self.apply_thumb_context_action(action);
+        }
+    }
+
+    pub(super) fn apply_thumb_context_action(&mut self, action: ThumbContextAction) {
+        match action {
+            ThumbContextAction::SetFlag(idx, flag) => {
+                let tab = self.tab_mut();
+                if let Some(e) = tab.all_entries.get_mut(idx) {
+                    e.flag = flag;
+                    tab.session_dirty = true;
+                }
+                if tab.filter_mode != FilterMode::All {
+                    tab.rebuild_visible_list(None);
+                    self.trigger_current_decode();
+                }
+            }
+            ThumbContextAction::SetRating(idx, rating) => {
+                let tab = self.tab_mut();
+                if let Some(e) = tab.all_entries.get_mut(idx) {
+                    e.rating = rating.min(5);
+                    tab.session_dirty = true;
+                }
+                if matches!(tab.filter_mode, FilterMode::MinStars(_)) {
+                    tab.rebuild_visible_list(None);
+                    self.trigger_current_decode();
+                }
+            }
+            ThumbContextAction::PinCompare(path, name) => {
+                let focus = self
+                    .tab()
+                    .all_entries
+                    .iter()
+                    .find(|e| e.path == path)
+                    .and_then(|e| e.exif.focus_point);
+                self.pin_compare_image(path, focus);
+                self.set_toast(format!("Pinned {name} for Compare"), false);
+            }
+            ThumbContextAction::EditInRawSuiteDevelop(path) => {
+                self.launch_rawsuite_develop(&path);
+            }
+            ThumbContextAction::EditInLightroom(path) => {
+                self.launch_lightroom(&path);
+            }
+            ThumbContextAction::OpenContainingFolder(path) => {
+                open_containing_folder(&path);
+            }
+            ThumbContextAction::TrashSingle(idx, path) => {
+                if let Some(vis_pos) = self
+                    .tab()
+                    .visible_indices
+                    .iter()
+                    .position(|&i| i == idx)
+                {
+                    self.select_pos(vis_pos, false);
+                }
+                self.pending_trash_modal = Some(PendingTrashModal {
+                    kind: TrashBatchKind::CurrentOnly,
+                    targets: vec![path],
+                });
+            }
+        }
+    }
+
+}
