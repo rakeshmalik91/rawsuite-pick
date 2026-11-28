@@ -889,9 +889,6 @@ impl RawSuitePickApp {
                     let session = load_folder_session(&self.app_paths, &folder);
                     apply_session_to_entries(&session, &mut entries);
                     self.tabs[tab_pos].trash_history = session.trash_history;
-                    if tab_pos == self.active_tab_idx && self.tabs.len() == 1 {
-                        self.auto_advance = session.auto_advance;
-                    }
                     sort_entries(&mut entries, self.tabs[tab_pos].sort_mode);
 
                     let restore_name = self.tabs[tab_pos]
@@ -3791,13 +3788,17 @@ impl RawSuitePickApp {
         }
 
         if let Some((idx, flag)) = quick_flag {
-            let tab = self.tab_mut();
-            if let Some(e) = tab.all_entries.get_mut(idx) {
-                e.flag = flag;
-                tab.session_dirty = true;
-            }
-            if tab.filter_mode != FilterMode::All {
-                tab.rebuild_visible_list(None);
+            if self.tab().selected_all_index() == Some(idx) {
+                self.set_current_flag(flag);
+            } else {
+                let tab = self.tab_mut();
+                if let Some(e) = tab.all_entries.get_mut(idx) {
+                    e.flag = flag;
+                    tab.session_dirty = true;
+                }
+                if tab.filter_mode != FilterMode::All {
+                    tab.rebuild_visible_list(None);
+                }
             }
         }
         if let Some(pos) = clicked_pos {
@@ -4354,6 +4355,25 @@ impl RawSuitePickApp {
                                                     });
                                             });
                                         });
+                                    });
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        RichText::new("Culling Behavior")
+                                            .strong()
+                                            .size(14.0),
+                                    );
+                                    ui.add_space(6.0);
+                                    card_frame().show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.checkbox(
+                                            &mut self.auto_advance,
+                                            "Auto-advance to next photo after flagging or rating [A]",
+                                        );
+                                        ui.label(
+                                            RichText::new("Automatically moves selection to the next image after Pick (P), Reject (X), Unmark (U), or Star Rating (1–5).")
+                                                .size(11.5)
+                                                .color(Color32::from_rgb(148, 163, 184)),
+                                        );
                                     });
                                 }
                                 PrefsTab::Workspace => {
