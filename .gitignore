@@ -27,6 +27,7 @@ rustc-ice-*.txt
 resources/*
 !resources/icons/
 !resources/test-images/
+!resources/media/
 
 # OS & editor junk
 .DS_Store

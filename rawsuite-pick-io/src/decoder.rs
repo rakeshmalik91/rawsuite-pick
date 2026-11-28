@@ -75,6 +75,84 @@ pub fn decode_thumbnail(
     })
 }
 
+/// Decodes a full-resolution image for export.
+///
+/// For RAW files, extracts and decodes the **largest embedded JPEG** (camera-processed, full-res)
+/// so the exported colors match the in-camera preview (and therefore the Pick viewport preview).
+/// Falls back to rawler full demosaic if no embedded JPEG is available.
+/// For standard image formats, decodes at full resolution with no downscaling.
+pub fn decode_for_export(
+    path: &Path,
+    cancel_flag: Option<&Arc<AtomicBool>>,
+) -> Result<DecodedFrame, String> {
+    let start = Instant::now();
+    if cancel_flag.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err("Cancelled".to_string());
+    }
+
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_raw = crate::scanner::is_raw_extension(&ext);
+
+    if is_raw {
+        // Try the largest embedded JPEG first — this preserves camera color rendering.
+        if let Some(preview) = extract_embedded_jpeg(path, EmbeddedJpegTarget::Largest) {
+            let (rgba, orig_w, orig_h) = decode_jpeg_bytes_rgba(&preview.jpeg_bytes, cancel_flag)?;
+            let orient = preview.orientation;
+            let source_note = "RAW Embedded JPEG (Full Export)";
+            drop(preview);
+            let oriented = apply_orientation_rgba(rgba, orient);
+            let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
+            let width = oriented.width();
+            let height = oriented.height();
+            let raw_bytes = oriented.into_raw();
+
+            return Ok(DecodedFrame {
+                path: path.to_path_buf(),
+                width,
+                height,
+                source_width: ow,
+                source_height: oh,
+                tier: DecodeTier::FullRes,
+                rgba: Arc::new(raw_bytes),
+                decode_ms: start.elapsed().as_secs_f32() * 1000.0,
+                source_kind: source_note.to_string(),
+                stats: None,
+                exif: None,
+            });
+        }
+
+        // No embedded JPEG — fall back to full rawler demosaic.
+        let (dyn_img, orient, note) = decode_via_rawler(path, true)?;
+        let (orig_w, orig_h) = dyn_img.dimensions();
+        let oriented = apply_orientation_rgba(dyn_img.into_rgba8(), orient);
+        let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
+        let width = oriented.width();
+        let height = oriented.height();
+        let raw_bytes = oriented.into_raw();
+
+        return Ok(DecodedFrame {
+            path: path.to_path_buf(),
+            width,
+            height,
+            source_width: ow,
+            source_height: oh,
+            tier: DecodeTier::FullRaw,
+            rgba: Arc::new(raw_bytes),
+            decode_ms: start.elapsed().as_secs_f32() * 1000.0,
+            source_kind: note.to_string(),
+            stats: None,
+            exif: None,
+        });
+    }
+
+    // Standard image formats — decode at full resolution (max_edge=0 means no limit).
+    decode_main_image(path, DecodeTier::FullRes, 0, 0, cancel_flag)
+}
+
 /// Decodes a main viewport image at `DecodeTier::Preview`, `FullRes`, or `FullRaw`.
 pub fn decode_main_image(
     path: &Path,

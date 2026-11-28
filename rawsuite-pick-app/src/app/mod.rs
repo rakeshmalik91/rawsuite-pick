@@ -1990,24 +1990,11 @@ impl RawSuitePickApp {
             .spawn(move || {
                 let t0 = Instant::now();
 
-                // Decode at full sensor resolution — not from the preview cache.
-                let ext = source_path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .map(|s| s.to_ascii_lowercase())
-                    .unwrap_or_default();
-                let is_raw = rawsuite_pick_io::scanner::is_raw_extension(&ext);
-                let tier = if is_raw {
-                    DecodeTier::FullRaw
-                } else {
-                    DecodeTier::FullRes
-                };
-
-                let decode_result = rawsuite_pick_io::decoder::decode_main_image(
+                // Decode at full resolution for export.
+                // For RAW files, uses the largest embedded JPEG (camera-processed colors
+                // matching the preview) rather than rawler demosaic (which looks dull).
+                let decode_result = rawsuite_pick_io::decoder::decode_for_export(
                     &source_path,
-                    tier,
-                    0, // max_gpu_dim = 0 → unlimited, no downscaling
-                    0, // preview_cap irrelevant for FullRes/FullRaw
                     None,
                 );
 
