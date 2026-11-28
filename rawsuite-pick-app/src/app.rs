@@ -313,6 +313,40 @@ impl FolderTab {
         self.session_dirty = true;
         self.rebuild_visible_list(prev_selected_name.as_deref());
     }
+
+    /// Updates the selected entry's flag and returns `(rebuilt_filter, should_step_next)`.
+    fn apply_flag(&mut self, flag: CullFlag, auto_advance: bool) -> (bool, bool) {
+        let Some(all_idx) = self.selected_all_index() else {
+            return (false, false);
+        };
+        if let Some(entry) = self.all_entries.get_mut(all_idx) {
+            entry.flag = flag;
+            self.session_dirty = true;
+        }
+        if self.filter_mode != FilterMode::All {
+            self.rebuild_visible_list(None);
+            (true, false)
+        } else {
+            (false, auto_advance)
+        }
+    }
+
+    /// Updates the selected entry's star rating and returns `(rebuilt_filter, should_step_next)`.
+    fn apply_rating(&mut self, rating: u8, auto_advance: bool) -> (bool, bool) {
+        let Some(all_idx) = self.selected_all_index() else {
+            return (false, false);
+        };
+        if let Some(entry) = self.all_entries.get_mut(all_idx) {
+            entry.rating = rating.min(5);
+            self.session_dirty = true;
+        }
+        if matches!(self.filter_mode, FilterMode::MinStars(_)) {
+            self.rebuild_visible_list(None);
+            (true, false)
+        } else {
+            (false, auto_advance && rating > 0)
+        }
+    }
 }
 
 pub struct RawSuitePickApp {
@@ -856,7 +890,7 @@ impl RawSuitePickApp {
                     apply_session_to_entries(&session, &mut entries);
                     self.tabs[tab_pos].trash_history = session.trash_history;
                     if tab_pos == self.active_tab_idx && self.tabs.len() == 1 {
-                        self.auto_advance = session.auto_advance || entries.is_empty();
+                        self.auto_advance = session.auto_advance;
                     }
                     sort_entries(&mut entries, self.tabs[tab_pos].sort_mode);
 
@@ -1519,35 +1553,21 @@ impl RawSuitePickApp {
     }
 
     fn set_current_flag(&mut self, flag: CullFlag) {
-        let Some(all_idx) = self.tab().selected_all_index() else {
-            return;
-        };
-        let tab = self.tab_mut();
-        if let Some(entry) = tab.all_entries.get_mut(all_idx) {
-            entry.flag = flag;
-            tab.session_dirty = true;
-        }
-        if tab.filter_mode != FilterMode::All {
-            tab.rebuild_visible_list(None);
+        let auto = self.auto_advance;
+        let (rebuilt, step_next) = self.tab_mut().apply_flag(flag, auto);
+        if rebuilt {
             self.trigger_current_decode();
-        } else if self.auto_advance {
+        } else if step_next {
             self.step_selection(1);
         }
     }
 
     fn set_current_rating(&mut self, rating: u8) {
-        let Some(all_idx) = self.tab().selected_all_index() else {
-            return;
-        };
-        let tab = self.tab_mut();
-        if let Some(entry) = tab.all_entries.get_mut(all_idx) {
-            entry.rating = rating.min(5);
-            tab.session_dirty = true;
-        }
-        if matches!(tab.filter_mode, FilterMode::MinStars(_)) {
-            tab.rebuild_visible_list(None);
+        let auto = self.auto_advance;
+        let (rebuilt, step_next) = self.tab_mut().apply_rating(rating, auto);
+        if rebuilt {
             self.trigger_current_decode();
-        } else if self.auto_advance && rating > 0 {
+        } else if step_next {
             self.step_selection(1);
         }
     }
@@ -5055,5 +5075,112 @@ mod tests {
         assert_eq!(rect.min.y, 23.0);
         assert_eq!(rect.width(), 100.0);
         assert_eq!(rect.height(), 80.0);
+    }
+
+    fn simulate_step(tab: &mut FolderTab, delta: isize) {
+        let len = tab.visible_indices.len();
+        if len > 0 {
+            tab.selected_visible_pos =
+                (tab.selected_visible_pos as isize + delta).clamp(0, len as isize - 1) as usize;
+        }
+    }
+
+    #[test]
+    fn flag_reject_and_pick_auto_advance_when_enabled() {
+        let mut tab = FolderTab::new(1, None);
+        tab.all_entries = vec![
+            make_test_entry(1, "A.ARW", CullFlag::Unmarked),
+            make_test_entry(2, "B.ARW", CullFlag::Unmarked),
+            make_test_entry(3, "C.ARW", CullFlag::Unmarked),
+        ];
+        tab.rebuild_visible_list(None);
+        assert_eq!(tab.selected_visible_pos, 0);
+
+        let (rebuilt, step) = tab.apply_flag(CullFlag::Rejected, true);
+        assert!(!rebuilt);
+        assert!(step);
+        simulate_step(&mut tab, 1);
+        assert_eq!(tab.all_entries[0].flag, CullFlag::Rejected);
+        assert_eq!(tab.selected_visible_pos, 1);
+
+        let (rebuilt, step) = tab.apply_flag(CullFlag::Picked, true);
+        assert!(!rebuilt);
+        assert!(step);
+        simulate_step(&mut tab, 1);
+        assert_eq!(tab.all_entries[1].flag, CullFlag::Picked);
+        assert_eq!(tab.selected_visible_pos, 2);
+
+        // At last item, step clamps cleanly without panic.
+        let (_, step) = tab.apply_flag(CullFlag::Rejected, true);
+        assert!(step);
+        simulate_step(&mut tab, 1);
+        assert_eq!(tab.selected_visible_pos, 2);
+    }
+
+    #[test]
+    fn flag_does_not_auto_advance_when_disabled() {
+        let mut tab = FolderTab::new(1, None);
+        tab.all_entries = vec![
+            make_test_entry(1, "A.ARW", CullFlag::Unmarked),
+            make_test_entry(2, "B.ARW", CullFlag::Unmarked),
+        ];
+        tab.rebuild_visible_list(None);
+
+        let (rebuilt, step) = tab.apply_flag(CullFlag::Rejected, false);
+        assert!(!rebuilt);
+        assert!(!step);
+        assert_eq!(tab.all_entries[0].flag, CullFlag::Rejected);
+        assert_eq!(tab.selected_visible_pos, 0);
+    }
+
+    #[test]
+    fn flag_in_unmarked_filter_advances_to_next_unmarked() {
+        let mut tab = FolderTab::new(1, None);
+        tab.filter_mode = FilterMode::Unmarked;
+        tab.all_entries = vec![
+            make_test_entry(1, "A.ARW", CullFlag::Unmarked),
+            make_test_entry(2, "B.ARW", CullFlag::Unmarked),
+            make_test_entry(3, "C.ARW", CullFlag::Unmarked),
+        ];
+        tab.rebuild_visible_list(None);
+        assert_eq!(tab.selected_entry().map(|e| e.file_name.as_str()), Some("A.ARW"));
+
+        let (rebuilt, step) = tab.apply_flag(CullFlag::Rejected, true);
+        assert!(rebuilt);
+        assert!(!step);
+        assert_eq!(tab.visible_indices.len(), 2);
+        assert_eq!(tab.selected_entry().map(|e| e.file_name.as_str()), Some("B.ARW"));
+    }
+
+    #[test]
+    fn rating_auto_advances_for_nonzero_and_stays_for_zero() {
+        let mut tab = FolderTab::new(1, None);
+        tab.all_entries = vec![
+            make_test_entry(1, "A.ARW", CullFlag::Unmarked),
+            make_test_entry(2, "B.ARW", CullFlag::Unmarked),
+            make_test_entry(3, "C.ARW", CullFlag::Unmarked),
+        ];
+        tab.rebuild_visible_list(None);
+
+        // Rating 0 clears stars without advancing.
+        let (rebuilt, step) = tab.apply_rating(0, true);
+        assert!(!rebuilt);
+        assert!(!step);
+        assert_eq!(tab.selected_visible_pos, 0);
+
+        // Rating 4 advances when auto_advance is true.
+        let (rebuilt, step) = tab.apply_rating(4, true);
+        assert!(!rebuilt);
+        assert!(step);
+        simulate_step(&mut tab, 1);
+        assert_eq!(tab.all_entries[0].rating, 4);
+        assert_eq!(tab.selected_visible_pos, 1);
+
+        // Rating 5 does not advance when auto_advance is false.
+        let (rebuilt, step) = tab.apply_rating(5, false);
+        assert!(!rebuilt);
+        assert!(!step);
+        assert_eq!(tab.all_entries[1].rating, 5);
+        assert_eq!(tab.selected_visible_pos, 1);
     }
 }

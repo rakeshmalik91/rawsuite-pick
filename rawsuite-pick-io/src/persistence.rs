@@ -238,13 +238,30 @@ pub struct SavedItemState {
     pub rating: u8,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderSession {
+    #[serde(default)]
     pub folder: String,
+    #[serde(default)]
     pub items: HashMap<String, SavedItemState>,
+    #[serde(default)]
     pub trash_history: Vec<TrashLogEntry>,
+    #[serde(default = "default_true")]
     pub auto_advance: bool,
+    #[serde(default)]
     pub last_selected_file: Option<String>,
+}
+
+impl Default for FolderSession {
+    fn default() -> Self {
+        Self {
+            folder: String::new(),
+            items: HashMap::new(),
+            trash_history: Vec::new(),
+            auto_advance: true,
+            last_selected_file: None,
+        }
+    }
 }
 
 pub fn app_data_root() -> PathBuf {
@@ -427,5 +444,25 @@ mod tests {
             assert!(detected.is_some(), "expected RawSuite: Develop to be auto-detected");
             assert!(detected.unwrap().is_file());
         }
+    }
+
+    #[test]
+    fn folder_session_defaults_auto_advance_to_true() {
+        let def = FolderSession::default();
+        assert!(def.auto_advance);
+
+        let partial = r#"{"folder":"C:/photos","items":{}}"#;
+        let parsed: FolderSession = serde_json::from_str(partial).expect("parse partial session");
+        assert!(parsed.auto_advance);
+
+        let paths = AppPaths {
+            sessions_dir: std::env::temp_dir().join(format!(
+                "rawsuite_pick_sess_def_{}",
+                std::process::id()
+            )),
+            thumb_cache_dir: std::env::temp_dir(),
+        };
+        let loaded = load_folder_session(&paths, Path::new("Z:/nonexistent_folder_xyz"));
+        assert!(loaded.auto_advance);
     }
 }
