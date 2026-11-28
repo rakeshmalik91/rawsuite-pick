@@ -3191,7 +3191,7 @@ impl RawSuitePickApp {
             return;
         }
 
-        let card_h = (ui.available_height() - 10.0).clamp(68.0, 220.0);
+        let card_h = filmstrip_card_height(ui.available_height());
         let card_w = (card_h * 1.16).clamp(84.0, 260.0);
         let spacing = 8.0f32;
         let step_w = card_w + spacing;
@@ -3234,7 +3234,7 @@ impl RawSuitePickApp {
 
                 let total_w = total as f32 * step_w;
                 let (strip_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(total_w, card_h + 6.0), Sense::hover());
+                    ui.allocate_exact_size(Vec2::new(total_w, card_h + 4.0), Sense::hover());
 
                 if self.scroll_filmstrip_to_selected {
                     let sel_rect = filmstrip_card_rect(
@@ -5043,6 +5043,11 @@ fn compute_main_decode_tier(
     }
 }
 
+fn filmstrip_card_height(available_height: f32) -> f32 {
+    // Reserve space for the non-floating scrollbar (~14px) + card padding so the panel remains resizable.
+    (available_height - 24.0).clamp(54.0, 220.0)
+}
+
 fn configure_always_visible_scrollbar(style: &mut egui::Style) {
     style.spacing.scroll.floating = false;
     style.spacing.scroll.bar_width = 10.0;
@@ -5285,5 +5290,14 @@ mod tests {
         assert!(style.spacing.scroll.bar_width >= 10.0);
         assert!(style.spacing.scroll.dormant_background_opacity >= 0.3);
         assert!(style.spacing.scroll.dormant_handle_opacity >= 0.7);
+    }
+
+    #[test]
+    fn filmstrip_card_height_leaves_room_for_non_floating_scrollbar() {
+        for avail in [80.0_f32, 110.0, 150.0, 220.0] {
+            let card_h = filmstrip_card_height(avail);
+            // card_h + 4px padding + ~14px non-floating scrollbar must fit inside avail
+            assert!(card_h + 18.0 <= avail, "card_h={card_h} overflows avail={avail}");
+        }
     }
 }
