@@ -15,7 +15,7 @@
 - [x] export should save the full resolution of ARW. exported image color looks dull, make it match the preview.
 - [ ] ui fixes
   - [x] move next image button to right edge of the bar
-  - [ ] not persisting right panel sections collpsed states (it was fixed earlier, but not working anymore)
+  - [x] not persisting right panel sections collpsed states (it was fixed earlier, but not working anymore)
 
 - [ ] fullscreen mode
   - [ ] let the image take fullscreen, make the whole fullscreen ui friendly for touch screen like share screen with an ipad. less and big buttons, with all unnecessary things removed

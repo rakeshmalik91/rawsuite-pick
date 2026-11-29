@@ -73,8 +73,8 @@ impl RawSuitePickApp {
 
             let gpu_inspect_open = self.section_open("gpu_inspect", true);
             let gpu_inspect_salt = ("persisted_section", "gpu_inspect");
-            let gpu_inspect_id = ui.make_persistent_id(gpu_inspect_salt);
-            egui::CollapsingHeader::new(RichText::new("GPU Quick Inspect").strong().size(12.5))
+            let gpu_inspect_response =
+                egui::CollapsingHeader::new(RichText::new("GPU Quick Inspect").strong().size(12.5))
                 .id_salt(gpu_inspect_salt)
                 .default_open(gpu_inspect_open)
                 .show(ui, |ui| {
@@ -90,14 +90,19 @@ impl RawSuitePickApp {
                         ui.checkbox(&mut self.inspection.checkerboard_alpha, "Alpha Grid");
                     });
                 });
-            self.sync_section_state(ui.ctx(), gpu_inspect_id, "gpu_inspect", gpu_inspect_open);
+            self.sync_section_state(
+                ui.ctx(),
+                gpu_inspect_response.header_response.id,
+                "gpu_inspect",
+                gpu_inspect_open,
+            );
 
             ui.separator();
 
             let file_exif_open = self.section_open("file_exif", true);
             let file_exif_salt = ("persisted_section", "file_exif");
-            let file_exif_id = ui.make_persistent_id(file_exif_salt);
-            egui::CollapsingHeader::new(RichText::new("File & EXIF").strong().size(12.5))
+            let file_exif_response =
+                egui::CollapsingHeader::new(RichText::new("File & EXIF").strong().size(12.5))
                 .id_salt(file_exif_salt)
                 .default_open(file_exif_open)
                 .show(ui, |ui| {
@@ -161,14 +166,19 @@ impl RawSuitePickApp {
                         );
                     }
                 });
-            self.sync_section_state(ui.ctx(), file_exif_id, "file_exif", file_exif_open);
+            self.sync_section_state(
+                ui.ctx(),
+                file_exif_response.header_response.id,
+                "file_exif",
+                file_exif_open,
+            );
 
             ui.separator();
 
             let cull_trash_open = self.section_open("cull_trash", true);
             let cull_trash_salt = ("persisted_section", "cull_trash");
-            let cull_trash_id = ui.make_persistent_id(cull_trash_salt);
-            egui::CollapsingHeader::new(RichText::new("Cull & Safe Trash Actions").strong().size(12.5))
+            let cull_trash_response =
+                egui::CollapsingHeader::new(RichText::new("Cull & Safe Trash Actions").strong().size(12.5))
                 .id_salt(cull_trash_salt)
                 .default_open(cull_trash_open)
                 .show(ui, |ui| {
@@ -233,13 +243,18 @@ impl RawSuitePickApp {
                         }
                     });
                 });
-            self.sync_section_state(ui.ctx(), cull_trash_id, "cull_trash", cull_trash_open);
+            self.sync_section_state(
+                ui.ctx(),
+                cull_trash_response.header_response.id,
+                "cull_trash",
+                cull_trash_open,
+            );
 
             ui.separator();
             let external_editor_open = self.section_open("external_editor", true);
             let external_editor_salt = ("persisted_section", "external_editor");
-            let external_editor_id = ui.make_persistent_id(external_editor_salt);
-            egui::CollapsingHeader::new(RichText::new("External Editor").strong().size(12.5))
+            let external_editor_response =
+                egui::CollapsingHeader::new(RichText::new("External Editor").strong().size(12.5))
                 .id_salt(external_editor_salt)
                 .default_open(external_editor_open)
                 .show(ui, |ui| {
@@ -272,17 +287,22 @@ impl RawSuitePickApp {
                         }
                     }
                 });
-            self.sync_section_state(ui.ctx(), external_editor_id, "external_editor", external_editor_open);
+            self.sync_section_state(
+                ui.ctx(),
+                external_editor_response.header_response.id,
+                "external_editor",
+                external_editor_open,
+            );
 
             ui.separator();
             let export_open = self.section_open("export", false);
             let export_salt = ("persisted_section", "export");
-            let export_id = ui.make_persistent_id(export_salt);
             let can_export = self.current_frame.as_ref().is_some_and(|f| {
                 selected_entry.as_ref().is_some_and(|e| e.path == f.path)
             });
             let mut req_quick_export: Option<ExportFormat> = None;
-            egui::CollapsingHeader::new(RichText::new("Export").strong().size(12.5))
+            let export_response =
+                egui::CollapsingHeader::new(RichText::new("Export").strong().size(12.5))
                 .id_salt(export_salt)
                 .default_open(export_open)
                 .show(ui, |ui| {
@@ -328,7 +348,12 @@ impl RawSuitePickApp {
                         req_quick_export = Some(ExportFormat::Tiff16);
                     }
                 });
-            self.sync_section_state(ui.ctx(), export_id, "export", export_open);
+            self.sync_section_state(
+                ui.ctx(),
+                export_response.header_response.id,
+                "export",
+                export_open,
+            );
             if let Some(fmt) = req_quick_export {
                 self.export_current_quick(&ui.ctx().clone(), fmt);
             }
@@ -341,8 +366,8 @@ impl RawSuitePickApp {
             let mut req_find_dups = false;
             let batch_tools_open = self.section_open("batch_tools", false);
             let batch_tools_salt = ("persisted_section", "batch_tools");
-            let batch_tools_id = ui.make_persistent_id(batch_tools_salt);
-            egui::CollapsingHeader::new(RichText::new("Batch Tools").strong().size(12.5))
+            let batch_tools_response =
+                egui::CollapsingHeader::new(RichText::new("Batch Tools").strong().size(12.5))
                 .id_salt(batch_tools_salt)
                 .default_open(batch_tools_open)
                 .show(ui, |ui| {
@@ -397,7 +422,12 @@ impl RawSuitePickApp {
                         req_trash = Some(TrashBatchKind::Duplicates);
                     }
                 });
-            self.sync_section_state(ui.ctx(), batch_tools_id, "batch_tools", batch_tools_open);
+            self.sync_section_state(
+                ui.ctx(),
+                batch_tools_response.header_response.id,
+                "batch_tools",
+                batch_tools_open,
+            );
             if req_rename {
                 self.start_rename_by_date_job(&ui.ctx().clone());
             }
