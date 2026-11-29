@@ -92,7 +92,27 @@ impl RawSuitePickApp {
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         self.last_viewport_size = rect.size();
 
-        if resp.hovered() {
+        let pinch = ui
+            .input(|i| i.multi_touch())
+            .filter(|touch| resp.hovered() && rect.contains(touch.center_pos));
+        if let Some(touch) = pinch {
+            let anchor = (touch.center_pos - rect.center()) / rect.size().max(Vec2::splat(1.0));
+            if apply_zoom_at_anchor(
+                &mut self.zoom,
+                &mut self.pan_norm,
+                anchor,
+                touch.zoom_delta,
+                0.25,
+                16.0,
+            ) {
+                self.fit_mode = (self.zoom - 1.0).abs() < 0.02;
+                if self.zoom >= 1.15 {
+                    self.trigger_current_decode();
+                }
+            }
+        }
+
+        if pinch.is_none() && resp.hovered() {
             let (scroll_y, scroll_x) =
                 ui.input(|i| (i.smooth_scroll_delta.y, i.smooth_scroll_delta.x));
             if scroll_y.abs() > 0.1 {
@@ -121,28 +141,30 @@ impl RawSuitePickApp {
                 self.last_wheel_swipe_at = Instant::now();
             }
         }
-        if resp.drag_started() {
-            self.swipe_accum_x = 0.0;
-            self.swipe_triggered = false;
-        }
-        if resp.dragged() {
-            if self.fit_mode {
-                self.swipe_accum_x += resp.drag_delta().x;
-                if !self.swipe_triggered && self.swipe_accum_x.abs() >= 60.0 {
-                    if self.swipe_accum_x < 0.0 {
-                        self.step_selection(1);
-                    } else {
-                        self.step_selection(-1);
-                    }
-                    self.swipe_triggered = true;
-                }
-            } else {
-                let delta = resp.drag_delta() / rect.size().max(Vec2::splat(1.0));
-                self.pan_norm += delta;
+        if pinch.is_none() {
+            if resp.drag_started() {
+                self.swipe_accum_x = 0.0;
+                self.swipe_triggered = false;
             }
-        }
-        if resp.double_clicked() {
-            self.toggle_100_percent_zoom(rect.size());
+            if resp.dragged() {
+                if self.fit_mode {
+                    self.swipe_accum_x += resp.drag_delta().x;
+                    if !self.swipe_triggered && self.swipe_accum_x.abs() >= 60.0 {
+                        if self.swipe_accum_x < 0.0 {
+                            self.step_selection(1);
+                        } else {
+                            self.step_selection(-1);
+                        }
+                        self.swipe_triggered = true;
+                    }
+                } else {
+                    let delta = resp.drag_delta() / rect.size().max(Vec2::splat(1.0));
+                    self.pan_norm += delta;
+                }
+            }
+            if resp.double_clicked() {
+                self.toggle_100_percent_zoom(rect.size());
+            }
         }
 
         ui.painter()
@@ -449,5 +471,70 @@ impl RawSuitePickApp {
             }
         }
     }
+}
 
+fn apply_zoom_at_anchor(
+    zoom: &mut f32,
+    pan: &mut Vec2,
+    anchor: Vec2,
+    zoom_delta: f32,
+    min_zoom: f32,
+    max_zoom: f32,
+) -> bool {
+    if !zoom_delta.is_finite() || zoom_delta <= 0.0 || !zoom.is_finite() || *zoom <= 0.0 {
+        return false;
+    }
+
+    let next_zoom = (*zoom * zoom_delta).clamp(min_zoom, max_zoom);
+    if (next_zoom - *zoom).abs() < f32::EPSILON {
+        return false;
+    }
+
+    let ratio = next_zoom / *zoom;
+    *pan = (*pan - anchor) * ratio + anchor;
+    *zoom = next_zoom;
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinch_zoom_keeps_the_image_point_under_the_gesture_center() {
+        let anchor = Vec2::new(0.23, -0.17);
+        let mut zoom = 1.4;
+        let mut pan = Vec2::new(-0.08, 0.12);
+        let image_point = (anchor - pan) / zoom;
+
+        assert!(apply_zoom_at_anchor(
+            &mut zoom, &mut pan, anchor, 1.8, 0.25, 16.0
+        ));
+
+        assert!(((anchor - pan) / zoom - image_point).length() < 1e-5);
+    }
+
+    #[test]
+    fn pinch_zoom_clamps_and_rejects_invalid_deltas() {
+        let mut zoom = 2.0;
+        let mut pan = Vec2::ZERO;
+
+        assert!(apply_zoom_at_anchor(
+            &mut zoom,
+            &mut pan,
+            Vec2::ZERO,
+            100.0,
+            0.25,
+            16.0
+        ));
+        assert_eq!(zoom, 16.0);
+        assert!(!apply_zoom_at_anchor(
+            &mut zoom,
+            &mut pan,
+            Vec2::ZERO,
+            f32::NAN,
+            0.25,
+            16.0
+        ));
+    }
 }

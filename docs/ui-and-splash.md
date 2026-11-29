@@ -25,7 +25,7 @@ On launch (unless `--no-splash` is passed), `RawSuitePickApp::render_splash_over
 
 1. **Top Toolbar + Tab Bar**: Folder tab opener, subfolder recursion toggle, view switcher (`Loupe`, `Grid`, `2-Up`), status/star filter pills, sort mode, filename search, `Full RAW [R]`, `Peak [K]`, `Clip [J]`, `Inspector [I]`, live RAM/VRAM telemetry badge, and shortcut help (`?`).
 2. **Main Canvas**:
-   - **Loupe (`E`)**: GPU-rendered full viewport with cursor-centered zoom, drag pan, and `1:1` (`Z`) / `Fit` (`F`).
+   - **Loupe (`E`)**: GPU-rendered full viewport with cursor-centered wheel zoom, pinch zoom anchored to the gesture center, drag pan, and `1:1` (`Z`) / `Fit` (`F`).
    - **Grid (`G`)**: Virtualized `ScrollArea::show_rows` multi-column contact sheet with visible-range priority decoding and per-card quick Pick/Reject buttons.
    - **2-Up Compare (`C`)**: Split-screen GPU comparison between `PINNED A` and `LIVE B`.
 3. **Right Inspector (`I`)**: Live RGB + Luminance histogram, Laplacian sharpness score bar, highlight/shadow clipping percentages, EV exposure trim slider, full EXIF metadata + pipeline timing table, live RAM/VRAM memory budget readout, batch safe-trash controls, Copy Picks / Export XMP buttons, and Recycle Bin activity log.
@@ -47,6 +47,7 @@ On launch (unless `--no-splash` is passed), `RawSuitePickApp::render_splash_over
 | `E` / `G` / `C` | Loupe / Grid / 2-Up Compare view |
 | `Shift + C` | Pin current image as Compare A |
 | `Z` / Double-click / `F` | Toggle `1:1` (100%) zoom / Fit to screen |
+| Two-finger pinch | Zoom around the pinch center in Loupe and Compare views |
 | `R` | Toggle Full RAW sensor demosaicing |
 | `K` / `J` | Toggle GPU Focus Peaking / Highlight & Shadow Clipping |
 | `I` / `A` | Toggle Inspector / Auto-Advance |
