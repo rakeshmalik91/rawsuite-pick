@@ -104,14 +104,11 @@ impl RawSuitePickApp {
             return;
         }
 
-        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
             id,
             is_ancestor || is_current,
         );
-        if is_ancestor {
-            state.set_open(true);
-        }
 
         let header_resp = state.show_header(ui, |ui| {
             let text = if is_current {

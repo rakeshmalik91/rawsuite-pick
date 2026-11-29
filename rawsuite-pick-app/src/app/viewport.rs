@@ -344,6 +344,8 @@ impl RawSuitePickApp {
                                 );
                             }
 
+                            paint_grid_rating_badge(ui.painter(), img_rect, entry.rating);
+
                             let footer_rect = Rect::from_min_max(
                                 Pos2::new(card_rect.min.x + 8.0, card_rect.max.y - 30.0),
                                 card_rect.max - Vec2::new(8.0, 4.0),
@@ -473,6 +475,40 @@ impl RawSuitePickApp {
     }
 }
 
+fn paint_grid_rating_badge(painter: &egui::Painter, img_rect: Rect, rating: u8) {
+    let rating = rating.min(5) as usize;
+    if rating == 0 {
+        return;
+    }
+
+    let star_step = 11.0;
+    let badge_size = Vec2::new(rating as f32 * star_step + 4.0, 16.0);
+    let badge_rect = Rect::from_min_size(
+        Pos2::new(
+            img_rect.max.x - badge_size.x - 4.0,
+            img_rect.max.y - badge_size.y - 4.0,
+        ),
+        badge_size,
+    );
+    painter.rect_filled(
+        badge_rect,
+        CornerRadius::same(4),
+        Color32::from_rgba_unmultiplied(15, 23, 42, 220),
+    );
+    for star in 0..rating {
+        paint_star(
+            painter,
+            Pos2::new(
+                badge_rect.min.x + 7.0 + star as f32 * star_step,
+                badge_rect.center().y,
+            ),
+            4.5,
+            Some(Color32::from_rgb(251, 191, 36)),
+            Stroke::NONE,
+        );
+    }
+}
+
 fn apply_zoom_at_anchor(
     zoom: &mut f32,
     pan: &mut Vec2,
@@ -536,5 +572,47 @@ mod tests {
             0.25,
             16.0
         ));
+    }
+
+    #[test]
+    fn grid_rating_badge_paints_one_star_per_rating_and_clamps_to_five() {
+        fn painted_star_count(rating: u8) -> usize {
+            let context = egui::Context::default();
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+                let img_rect = Rect::from_min_size(ui.min_rect().min, Vec2::new(200.0, 120.0));
+                paint_grid_rating_badge(ui.painter(), img_rect, rating);
+            });
+            let count = output
+                .shapes
+                .iter()
+                .filter(|shape| {
+                    matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.indices.len() == 30)
+                })
+                .count();
+            output.textures_delta.clear();
+            count
+        }
+
+        assert_eq!(painted_star_count(3), 3);
+        assert_eq!(painted_star_count(8), 5);
+    }
+
+    #[test]
+    fn grid_rating_badge_is_not_painted_for_unrated_images() {
+        let context = egui::Context::default();
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            let img_rect = Rect::from_min_size(ui.min_rect().min, Vec2::new(200.0, 120.0));
+            paint_grid_rating_badge(ui.painter(), img_rect, 0);
+        });
+        let star_count = output
+            .shapes
+            .iter()
+            .filter(
+                |shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.indices.len() == 30),
+            )
+            .count();
+
+        output.textures_delta.clear();
+        assert_eq!(star_count, 0);
     }
 }
