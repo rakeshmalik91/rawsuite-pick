@@ -9,7 +9,7 @@
 
 ### 28-11-2026
 
-- [ ] harden tests + add tests for any bugs that have been patched, for regression
+- [x] harden tests + add tests for any bugs that have been patched, for regression
 
 - [x] support export image, with same parameters available in RawSuite-Develop. persist selected settings
 - [x] export should save the full resolution of ARW. exported image color looks dull, make it match the preview.
@@ -18,8 +18,8 @@
   - [x] not persisting right panel sections collpsed states (it was fixed earlier, but not working anymore)
 
 - [ ] fullscreen mode
-  - [ ] let the image take fullscreen, make the whole fullscreen ui friendly for touch screen like share screen with an ipad. less and big buttons, with all unnecessary things removed
-  - [ ] make all panels and bars floating and dockable
+  - [x] let the image take fullscreen, make the whole fullscreen ui friendly for touch screen like share screen with an ipad. less and big buttons, with all unnecessary things removed
+  - [x] make all panels and bars floating and dockable
 
 ---
 

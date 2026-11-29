@@ -30,6 +30,7 @@ On launch (unless `--no-splash` is passed), `RawSuitePickApp::render_splash_over
    - **2-Up Compare (`C`)**: Split-screen GPU comparison between `PINNED A` and `LIVE B`.
 3. **Right Inspector (`I`)**: Live RGB + Luminance histogram, Laplacian sharpness score bar, highlight/shadow clipping percentages, EV exposure trim slider, full EXIF metadata + pipeline timing table, live RAM/VRAM memory budget readout, batch safe-trash controls, Copy Picks / Export XMP buttons, and Recycle Bin activity log.
 4. **Bottom Filmstrip**: Smooth horizontal virtualized thumbnail strip with mouse-wheel horizontal scroll, auto-centering, flag badges, `RAW` tags, and star indicators.
+5. **Fullscreen (`F11`)**: Expands the image/grid to the full viewport and replaces fixed chrome with large touch controls for navigation, zoom, views, flags, and ratings. Folders, Inspector, Filmstrip, and Workspaces open as movable, resizable floating windows; `Esc` or `Exit` returns to the regular layout.
 
 ## Keyboard Shortcuts
 
@@ -49,4 +50,5 @@ On launch (unless `--no-splash` is passed), `RawSuitePickApp::render_splash_over
 | `R` | Toggle Full RAW sensor demosaicing |
 | `K` / `J` | Toggle GPU Focus Peaking / Highlight & Shadow Clipping |
 | `I` / `A` | Toggle Inspector / Auto-Advance |
+| `F11` / `Esc` | Enter fullscreen / exit fullscreen |
 | `F1` / `?` | Toggle keyboard shortcut modal |

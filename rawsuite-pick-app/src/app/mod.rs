@@ -38,6 +38,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod filmstrip;
+mod fullscreen;
 mod folder_tree;
 mod inspector;
 mod modals;
@@ -439,6 +440,7 @@ pub struct RawSuitePickApp {
     filmstrip_height: f32,
     last_filmstrip_step_w: f32,
     is_fullscreen: bool,
+    fullscreen_panels: fullscreen::FullscreenPanelState,
     show_help_modal: bool,
     show_about_modal: bool,
     show_preferences_modal: bool,
@@ -613,6 +615,7 @@ impl RawSuitePickApp {
             filmstrip_height,
             last_filmstrip_step_w: 0.0,
             is_fullscreen: false,
+            fullscreen_panels: fullscreen::FullscreenPanelState::default(),
             show_help_modal: false,
             show_about_modal: false,
             show_preferences_modal: false,
@@ -1417,7 +1420,11 @@ impl RawSuitePickApp {
     }
 
     fn set_fullscreen(&mut self, ctx: &egui::Context, fullscreen: bool) {
+        if self.is_fullscreen == fullscreen {
+            return;
+        }
         self.is_fullscreen = fullscreen;
+        self.fullscreen_panels = fullscreen::FullscreenPanelState::default();
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
     }
 
@@ -1937,12 +1944,7 @@ impl RawSuitePickApp {
         key: &str,
         fallback: bool,
     ) {
-        let now_open = egui::collapsing_header::CollapsingState::load(ctx, id)
-            .map(|s| s.is_open())
-            .unwrap_or(fallback);
-        if self.section_open_states.get(key).copied() != Some(now_open) {
-            self.section_open_states.insert(key.to_string(), now_open);
-        }
+        sync_section_open_state(&mut self.section_open_states, ctx, id, key, fallback);
     }
 
     fn set_toast(&mut self, msg: impl Into<String>, is_error: bool) {
@@ -2066,7 +2068,7 @@ impl eframe::App for RawSuitePickApp {
 
         let prev_search = self.tab().search_query.clone();
 
-        if self.show_tab_bar {
+        if self.show_tab_bar && !self.is_fullscreen {
             egui::Panel::top("tab_strip")
                 .frame(
                     egui::Frame::new()
@@ -2078,7 +2080,7 @@ impl eframe::App for RawSuitePickApp {
                 });
         }
 
-        if self.show_top_toolbar {
+        if self.show_top_toolbar && !self.is_fullscreen {
             egui::Panel::top("top_toolbar")
                 .frame(
                     egui::Frame::new()
@@ -2095,7 +2097,7 @@ impl eframe::App for RawSuitePickApp {
             self.trigger_current_decode();
         }
 
-        if self.show_folder_tree {
+        if self.show_folder_tree && !self.is_fullscreen {
             let resp = egui::Panel::left("left_folder_tree")
                 .resizable(true)
                 .default_size(self.folder_tree_width)
@@ -2114,7 +2116,7 @@ impl eframe::App for RawSuitePickApp {
             }
         }
 
-        if self.show_inspector {
+        if self.show_inspector && !self.is_fullscreen {
             let resp = egui::Panel::right("right_inspector")
                 .resizable(true)
                 .default_size(self.inspector_width)
@@ -2134,7 +2136,7 @@ impl eframe::App for RawSuitePickApp {
             }
         }
 
-        if self.show_filmstrip {
+        if self.show_filmstrip && !self.is_fullscreen {
             let resp = egui::Panel::bottom("bottom_filmstrip")
                 .resizable(true)
                 .default_size(self.filmstrip_height)
@@ -2156,19 +2158,21 @@ impl eframe::App for RawSuitePickApp {
 
         let approx_vp = Vec2::new(
             (ctx.content_rect().width()
-                - if self.show_folder_tree {
+                - if self.show_folder_tree && !self.is_fullscreen {
                     self.folder_tree_width + 5.0
                 } else {
                     0.0
                 }
-                - if self.show_inspector {
+                - if self.show_inspector && !self.is_fullscreen {
                     self.inspector_width + 5.0
                 } else {
                     0.0
                 })
             .max(320.0),
             (ctx.content_rect().height()
-                - if self.show_filmstrip {
+                - if self.is_fullscreen {
+                    0.0
+                } else if self.show_filmstrip {
                     self.filmstrip_height + 134.0
                 } else {
                     134.0
@@ -2176,7 +2180,7 @@ impl eframe::App for RawSuitePickApp {
             .max(240.0),
         );
 
-        if self.show_action_dock {
+        if self.show_action_dock && !self.is_fullscreen {
             egui::Panel::bottom("action_dock")
                 .frame(
                     egui::Frame::new()
@@ -2200,6 +2204,9 @@ impl eframe::App for RawSuitePickApp {
                     self.render_grid_view(ui);
                 }
             });
+        if self.is_fullscreen {
+            self.render_fullscreen_overlays(&ctx);
+        }
 
         self.handle_keyboard(&ctx, actual_vp);
         self.render_modals(&ctx, frame);
@@ -2238,6 +2245,21 @@ impl eframe::App for RawSuitePickApp {
     fn on_exit(&mut self) {
         self.flush_all_sessions();
         let _ = save_user_profile(&self.profile);
+    }
+}
+
+fn sync_section_open_state(
+    states: &mut BTreeMap<String, bool>,
+    ctx: &egui::Context,
+    header_id: egui::Id,
+    key: &str,
+    fallback: bool,
+) {
+    let now_open = egui::collapsing_header::CollapsingState::load(ctx, header_id)
+        .map(|state| state.is_open())
+        .unwrap_or(fallback);
+    if states.get(key).copied() != Some(now_open) {
+        states.insert(key.to_string(), now_open);
     }
 }
 
@@ -2500,6 +2522,71 @@ mod tests {
             flag,
             rating: 0,
         }
+    }
+
+    fn render_persisted_header(
+        ctx: &egui::Context,
+        states: &mut BTreeMap<String, bool>,
+        events: Vec<egui::Event>,
+    ) -> Rect {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 400.0))),
+            events,
+            ..Default::default()
+        };
+        let mut header_rect = Rect::NOTHING;
+        let mut output = ctx.run_ui(input, |ui| {
+            let fallback = true;
+            let response = egui::CollapsingHeader::new("Details")
+                .id_salt(("persisted_section", "details"))
+                .default_open(states.get("details").copied().unwrap_or(fallback))
+                .show(ui, |_| {});
+            header_rect = response.header_response.rect;
+            sync_section_open_state(
+                states,
+                ui.ctx(),
+                response.header_response.id,
+                "details",
+                fallback,
+            );
+        });
+        output.textures_delta.clear();
+        header_rect
+    }
+
+    #[test]
+    fn collapsing_header_toggle_persists_from_the_header_widget_id() {
+        let ctx = egui::Context::default();
+        let mut states = BTreeMap::new();
+        let header_rect = render_persisted_header(&ctx, &mut states, Vec::new());
+        assert_eq!(states.get("details"), Some(&true));
+
+        let pointer = header_rect.center();
+        let _ = render_persisted_header(
+            &ctx,
+            &mut states,
+            vec![
+                egui::Event::PointerMoved(pointer),
+                egui::Event::PointerButton {
+                    pos: pointer,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = render_persisted_header(
+            &ctx,
+            &mut states,
+            vec![egui::Event::PointerButton {
+                pos: pointer,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+
+        assert_eq!(states.get("details"), Some(&false));
     }
 
     #[test]
