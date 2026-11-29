@@ -259,6 +259,7 @@ impl RawSuitePickApp {
                 .default_open(external_editor_open)
                 .show(ui, |ui| {
                     let selected_path_for_edit = self.tab().selected_entry().map(|e| e.path.clone());
+                    let active_folder_for_stacker = self.tab().folder.clone();
                     if ui
                         .add_enabled(
                             selected_path_for_edit.is_some(),
@@ -270,6 +271,20 @@ impl RawSuitePickApp {
                     {
                         if let Some(p) = &selected_path_for_edit {
                             self.launch_rawsuite_develop(p);
+                        }
+                    }
+                    ui.add_space(4.0);
+                    if ui
+                        .add_enabled(
+                            active_folder_for_stacker.is_some(),
+                            egui::Button::new("🌌 Open Folder in RawSuite: StarStacker")
+                                .min_size(Vec2::new(ui.available_width(), 30.0)),
+                        )
+                        .on_hover_text("Open the active folder in RawSuite - StarStacker")
+                        .clicked()
+                    {
+                        if let Some(folder) = &active_folder_for_stacker {
+                            self.launch_rawsuite_starstacker(folder);
                         }
                     }
                     ui.add_space(4.0);

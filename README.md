@@ -11,6 +11,7 @@ RawSuite: Pick is engineered for instant, zero-glitch image navigation and culli
 - **Bounded Memory Budgets**: Designed for multi-tab 25,000+ 61 MP workflows with hard LRU caps (`256 MB` thumb RAM, `768 MB` main RAM, `512 MB` main VRAM, `450` UI thumbnail textures, max `2` concurrent heavy 61 MP decodes) and compact `SCJ1` JPEG disk thumbnail caching.
 - **GPU-Accelerated Viewport (`wgpu`)**: Asynchronous `sc-gpu-upload` texture transfers onto your discrete GPU (supporting up to `16384 × 16384` px textures), linear-light EV exposure trim, highlight/shadow clipping alerts (`J`), and real-time Sobel focus peaking (`K`).
 - **Tactile Culling UI & Recycle-Bin Safety**: Large **Flag / Pick (`P`)**, **Unmark (`U`)**, **Reject (`X`)**, and **1–5 Star (`1`–`5`)** controls, Auto-Advance (`A`), **Grid (`G`)**, **2-Up Compare (`C`)**, live RGB+Luma histogram, Laplacian sharpness score, and OS Recycle-Bin-only trash actions (never permanently deletes).
+- **External App Integration**: Configure RawSuite: Develop, Lightroom, and RawSuite - StarStacker in Settings; open the active folder in StarStacker from the inspector or folder-tree context menu.
 
 ## Quick Start
 

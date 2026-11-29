@@ -14,9 +14,10 @@ use rawsuite_pick_core::model::{
     MemoryBudgetStats, SortMode, TrashBatchKind, TrashLogEntry, ViewMode,
 };
 use rawsuite_pick_io::persistence::{
-    apply_session_to_entries, autodetect_rawsuite_develop_path, autodetect_lightroom_path,
-    export_xmp_sidecars, load_folder_session, save_folder_session, save_user_profile, AppPaths,
-    ThumbDoubleClickTarget, UserProfile,
+    apply_session_to_entries, autodetect_rawsuite_develop_path,
+    autodetect_rawsuite_starstacker_path, autodetect_lightroom_path, export_xmp_sidecars,
+    load_folder_session, save_folder_session, save_user_profile, AppPaths, ThumbDoubleClickTarget,
+    UserProfile,
 };
 use rawsuite_pick_io::export::{
     ExportFormat, ExportFormatKind, ExportSettings, ExportTargetDirMode, copy_exif_from_source,
@@ -218,7 +219,7 @@ struct ExportJobResult {
 
 struct EditorLaunchState {
     editor_name: String,
-    image_name: String,
+    target_name: String,
     started_at: Instant,
     child: Option<std::process::Child>,
 }
@@ -450,6 +451,7 @@ pub struct RawSuitePickApp {
     export_rx: Receiver<ExportJobResult>,
     prefs_tab: PrefsTab,
     rawsuite_develop_path_buf: String,
+    rawsuite_starstacker_path_buf: String,
     lightroom_path_buf: String,
     thumb_double_click_app: ThumbDoubleClickTarget,
     section_open_states: BTreeMap<String, bool>,
@@ -489,7 +491,7 @@ pub struct RawSuitePickApp {
     pending_trash_modal: Option<PendingTrashModal>,
     active_trash_job: Option<ActiveTrashJob>,
     active_tool_job: Option<ActiveToolJob>,
-    rawsuite_develop_launch: Option<EditorLaunchState>,
+    external_app_launch: Option<EditorLaunchState>,
     last_folder_watch: Instant,
     folder_watch_in_flight: bool,
     toast: Option<ToastNotice>,
@@ -559,8 +561,18 @@ impl RawSuitePickApp {
             .as_ref()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
+        let detected_rawsuite_starstacker = profile
+            .rawsuite_starstacker_path
+            .clone()
+            .filter(|p| p.is_file())
+            .or_else(autodetect_rawsuite_starstacker_path);
+        let rawsuite_starstacker_path_buf = detected_rawsuite_starstacker
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
         let mut profile = profile;
         profile.rawsuite_develop_path = detected_rawsuite_develop;
+        profile.rawsuite_starstacker_path = detected_rawsuite_starstacker;
 
         let detected_lightroom = profile
             .lightroom_path
@@ -625,6 +637,7 @@ impl RawSuitePickApp {
             export_rx,
             prefs_tab: PrefsTab::ExternalEditors,
             rawsuite_develop_path_buf,
+            rawsuite_starstacker_path_buf,
             lightroom_path_buf,
             thumb_double_click_app,
             section_open_states,
@@ -659,7 +672,7 @@ impl RawSuitePickApp {
             pending_trash_modal: None,
             active_trash_job: None,
             active_tool_job: None,
-            rawsuite_develop_launch: None,
+            external_app_launch: None,
             last_folder_watch: Instant::now(),
             folder_watch_in_flight: false,
             toast: None,
@@ -1137,8 +1150,8 @@ impl RawSuitePickApp {
             }
         }
 
-        // Update RawSuite: Develop launch loading state
-        if let Some(launch) = &mut self.rawsuite_develop_launch {
+        // Update external-app launch loading state
+        if let Some(launch) = &mut self.external_app_launch {
             let elapsed = launch.started_at.elapsed();
             let exited_early = launch
                 .child
@@ -1148,7 +1161,7 @@ impl RawSuitePickApp {
             if (exited_early && elapsed >= Duration::from_millis(600))
                 || elapsed >= Duration::from_secs(3)
             {
-                self.rawsuite_develop_launch = None;
+                self.external_app_launch = None;
             } else {
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
@@ -1356,9 +1369,9 @@ impl RawSuitePickApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| "image".to_string());
-                self.rawsuite_develop_launch = Some(EditorLaunchState {
+                self.external_app_launch = Some(EditorLaunchState {
                     editor_name: "RawSuite: Develop".to_string(),
-                    image_name: name.clone(),
+                    target_name: name.clone(),
                     started_at: Instant::now(),
                     child: Some(child),
                 });
@@ -1366,6 +1379,65 @@ impl RawSuitePickApp {
             }
             Err(e) => {
                 self.set_toast(format!("Failed to launch RawSuite: Develop: {e}"), true);
+            }
+        }
+    }
+
+    fn launch_rawsuite_starstacker(&mut self, folder_path: &Path) {
+        if !folder_path.is_dir() {
+            self.set_toast(
+                format!(
+                    "Cannot open folder in RawSuite - StarStacker: {} is unavailable.",
+                    folder_path.display()
+                ),
+                true,
+            );
+            return;
+        }
+
+        let candidate = self
+            .profile
+            .rawsuite_starstacker_path
+            .clone()
+            .filter(|p| p.is_file())
+            .or_else(autodetect_rawsuite_starstacker_path);
+
+        let Some(exe) = candidate else {
+            self.show_preferences_modal = true;
+            self.prefs_tab = PrefsTab::ExternalEditors;
+            self.set_toast(
+                "RawSuite - StarStacker not found — select or Auto-Detect rawsuite-starstacker in Settings.",
+                true,
+            );
+            return;
+        };
+
+        self.profile.rawsuite_starstacker_path = Some(exe.clone());
+        self.rawsuite_starstacker_path_buf = exe.to_string_lossy().to_string();
+        self.profile_dirty = true;
+
+        match std::process::Command::new(&exe).arg(folder_path).spawn() {
+            Ok(child) => {
+                let name = folder_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| folder_path.display().to_string());
+                self.external_app_launch = Some(EditorLaunchState {
+                    editor_name: "RawSuite - StarStacker".to_string(),
+                    target_name: name.clone(),
+                    started_at: Instant::now(),
+                    child: Some(child),
+                });
+                self.set_toast(
+                    format!("Opening folder {name} in RawSuite - StarStacker..."),
+                    false,
+                );
+            }
+            Err(e) => {
+                self.set_toast(
+                    format!("Failed to launch RawSuite - StarStacker: {e}"),
+                    true,
+                );
             }
         }
     }
@@ -1397,9 +1469,9 @@ impl RawSuitePickApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| "image".to_string());
-                self.rawsuite_develop_launch = Some(EditorLaunchState {
+                self.external_app_launch = Some(EditorLaunchState {
                     editor_name: "Lightroom".to_string(),
-                    image_name: name.clone(),
+                    target_name: name.clone(),
                     started_at: Instant::now(),
                     child: Some(child),
                 });

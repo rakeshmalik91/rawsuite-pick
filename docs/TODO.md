@@ -16,6 +16,7 @@
 - [ ] ui fixes
   - [x] move next image button to right edge of the bar
   - [x] not persisting right panel sections collpsed states (it was fixed earlier, but not working anymore)
+  - [ ] stars not getting rendered
 
 - [ ] fullscreen mode
   - [x] let the image take fullscreen, make the whole fullscreen ui friendly for touch screen like share screen with an ipad. less and big buttons, with all unnecessary things removed

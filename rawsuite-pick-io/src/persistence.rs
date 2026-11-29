@@ -76,6 +76,8 @@ pub struct UserProfile {
     #[serde(default)]
     pub rawsuite_develop_path: Option<PathBuf>,
     #[serde(default)]
+    pub rawsuite_starstacker_path: Option<PathBuf>,
+    #[serde(default)]
     pub lightroom_path: Option<PathBuf>,
     #[serde(default)]
     pub subject_tracking_zoom: bool,
@@ -110,6 +112,7 @@ impl Default for UserProfile {
             last_opened_folders: Vec::new(),
             active_folder_index: 0,
             rawsuite_develop_path: None,
+            rawsuite_starstacker_path: None,
             lightroom_path: None,
             subject_tracking_zoom: false,
             thumb_double_click_app: ThumbDoubleClickTarget::RawSuiteDevelop,
@@ -121,12 +124,12 @@ impl Default for UserProfile {
 }
 
 /// Searches sibling project folders, executable directory, PATH, and standard install locations
-/// to auto-detect the RawSuite: Develop RAW editor binary (`rawsuite-develop`).
-pub fn autodetect_rawsuite_develop_path() -> Option<PathBuf> {
+/// for a RawSuite executable.
+fn autodetect_rawsuite_app_path(repository: &str, _install_directory: &str) -> Option<PathBuf> {
     let exe_name = if cfg!(windows) {
-        "rawsuite-develop.exe"
+        format!("{repository}.exe")
     } else {
-        "rawsuite-develop"
+        repository.to_string()
     };
 
     let mut roots: Vec<PathBuf> = Vec::new();
@@ -148,9 +151,11 @@ pub fn autodetect_rawsuite_develop_path() -> Option<PathBuf> {
 
     for root in &roots {
         for candidate in [
-            root.join(exe_name),
-            root.join("rawsuite-develop/target/release").join(exe_name),
-            root.join("rawsuite-develop/target/debug").join(exe_name),
+            root.join(&exe_name),
+            root.join(repository)
+                .join("target/release")
+                .join(&exe_name),
+            root.join(repository).join("target/debug").join(&exe_name),
         ] {
             if candidate.is_file() {
                 return Some(candidate);
@@ -160,9 +165,9 @@ pub fn autodetect_rawsuite_develop_path() -> Option<PathBuf> {
 
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let c = dir.join(exe_name);
-            if c.is_file() {
-                return Some(c);
+            let candidate = dir.join(&exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
@@ -171,15 +176,27 @@ pub fn autodetect_rawsuite_develop_path() -> Option<PathBuf> {
     {
         for env_key in ["LOCALAPPDATA", "ProgramFiles"] {
             if let Some(base) = std::env::var_os(env_key) {
-                let c = PathBuf::from(base).join("RawSuiteDevelop").join(exe_name);
-                if c.is_file() {
-                    return Some(c);
+                let candidate = PathBuf::from(base)
+                    .join(_install_directory)
+                    .join(&exe_name);
+                if candidate.is_file() {
+                    return Some(candidate);
                 }
             }
         }
     }
 
     None
+}
+
+/// Finds the RawSuite: Develop executable.
+pub fn autodetect_rawsuite_develop_path() -> Option<PathBuf> {
+    autodetect_rawsuite_app_path("rawsuite-develop", "RawSuiteDevelop")
+}
+
+/// Finds the RawSuite - StarStacker desktop executable.
+pub fn autodetect_rawsuite_starstacker_path() -> Option<PathBuf> {
+    autodetect_rawsuite_app_path("rawsuite-starstacker", "RawSuiteStarStacker")
 }
 
 /// Searches standard Adobe Lightroom Classic / Lightroom install locations.
@@ -420,6 +437,7 @@ mod tests {
         assert!(!def.subject_tracking_zoom);
         assert_eq!(def.thumb_double_click_app, ThumbDoubleClickTarget::RawSuiteDevelop);
         assert!(def.lightroom_path.is_none());
+        assert!(def.rawsuite_starstacker_path.is_none());
         assert_eq!(def.inspector_width, 275.0);
         assert_eq!(def.filmstrip_height, 116.0);
 
@@ -431,6 +449,7 @@ mod tests {
         assert!(parsed.show_focus_point);
         assert!(!parsed.subject_tracking_zoom);
         assert_eq!(parsed.thumb_double_click_app, ThumbDoubleClickTarget::RawSuiteDevelop);
+        assert!(parsed.rawsuite_starstacker_path.is_none());
         assert!(parsed.section_open_states.is_empty());
         assert_eq!(parsed.inspector_width, 275.0);
         assert_eq!(parsed.filmstrip_height, 116.0);
@@ -439,6 +458,9 @@ mod tests {
         custom.subject_tracking_zoom = true;
         custom.thumb_double_click_app = ThumbDoubleClickTarget::Lightroom;
         custom.lightroom_path = Some(PathBuf::from("C:/Program Files/Adobe/Lightroom.exe"));
+        custom.rawsuite_starstacker_path = Some(PathBuf::from(
+            "C:/Program Files/RawSuiteStarStacker/rawsuite-starstacker.exe",
+        ));
         custom.section_open_states.insert("cull_trash".to_string(), false);
         custom.section_open_states.insert("batch_tools".to_string(), true);
         let json = serde_json::to_string(&custom).expect("serialize profile");
@@ -446,6 +468,10 @@ mod tests {
         assert!(roundtrip.subject_tracking_zoom);
         assert_eq!(roundtrip.thumb_double_click_app, ThumbDoubleClickTarget::Lightroom);
         assert_eq!(roundtrip.lightroom_path, custom.lightroom_path);
+        assert_eq!(
+            roundtrip.rawsuite_starstacker_path,
+            custom.rawsuite_starstacker_path
+        );
         assert_eq!(roundtrip.section_open_states.get("cull_trash"), Some(&false));
         assert_eq!(roundtrip.section_open_states.get("batch_tools"), Some(&true));
     }
@@ -456,6 +482,20 @@ mod tests {
         if sibling.is_file() {
             let detected = autodetect_rawsuite_develop_path();
             assert!(detected.is_some(), "expected RawSuite: Develop to be auto-detected");
+            assert!(detected.unwrap().is_file());
+        }
+    }
+
+    #[test]
+    fn autodetect_rawsuite_starstacker_finds_sibling_release_if_present() {
+        let sibling =
+            Path::new("../rawsuite-starstacker/target/release/rawsuite-starstacker.exe");
+        if sibling.is_file() {
+            let detected = autodetect_rawsuite_starstacker_path();
+            assert!(
+                detected.is_some(),
+                "expected RawSuite - StarStacker to be auto-detected"
+            );
             assert!(detected.unwrap().is_file());
         }
     }

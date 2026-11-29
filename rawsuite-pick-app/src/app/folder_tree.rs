@@ -94,6 +94,11 @@ impl RawSuitePickApp {
                         self.open_folder_tab(path.to_path_buf(), true, ctx.clone());
                         ui.close();
                     }
+                    ui.separator();
+                    if ui.button("Open Folder in RawSuite: StarStacker").clicked() {
+                        self.launch_rawsuite_starstacker(path);
+                        ui.close();
+                    }
                 });
             });
             return;
@@ -130,6 +135,11 @@ impl RawSuitePickApp {
                 }
                 if ui.button("Open in New Tab").clicked() {
                     self.open_folder_tab(path.to_path_buf(), true, ctx.clone());
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Open Folder in RawSuite: StarStacker").clicked() {
+                    self.launch_rawsuite_starstacker(path);
                     ui.close();
                 }
                 ui.separator();

@@ -83,9 +83,9 @@ impl RawSuitePickApp {
             }
         }
 
-        if let Some(launch) = &self.rawsuite_develop_launch {
+        if let Some(launch) = &self.external_app_launch {
             let editor = launch.editor_name.clone();
-            let name = launch.image_name.clone();
+            let name = launch.target_name.clone();
             let mut dismiss = ctx.input(|i| i.key_pressed(egui::Key::Escape));
             egui::Window::new(format!("Opening in {editor}"))
                 .collapsible(false)
@@ -102,7 +102,7 @@ impl RawSuitePickApp {
                                     .strong(),
                             );
                             ui.label(
-                                RichText::new("Launching external RAW editor...")
+                                RichText::new("Launching external application...")
                                     .size(11.5)
                                     .color(Color32::from_rgb(160, 170, 185)),
                             );
@@ -116,7 +116,7 @@ impl RawSuitePickApp {
                     });
                 });
             if dismiss {
-                self.rawsuite_develop_launch = None;
+                self.external_app_launch = None;
             }
         }
 
@@ -312,7 +312,7 @@ impl RawSuitePickApp {
                                 PrefsTab::ExternalEditors => {
                                     ui.label(RichText::new("External Editors").strong().size(18.0));
                                     ui.label(
-                                        RichText::new("Configure external RAW editors and double-click launch behavior.")
+                                        RichText::new("Configure external RAW editors, StarStacker, and double-click launch behavior.")
                                             .size(12.0)
                                             .color(Color32::from_rgb(148, 163, 184)),
                                     );
@@ -374,6 +374,74 @@ impl RawSuitePickApp {
                                                     self.set_toast("Detected RawSuite: Develop executable.", false);
                                                 } else {
                                                     self.set_toast("Could not auto-detect RawSuite: Develop.", true);
+                                                }
+                                            }
+                                        });
+                                    });
+
+                                    ui.add_space(8.0);
+                                    card_frame().show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new("RawSuite - StarStacker").strong().size(13.5));
+                                            let valid = self
+                                                .profile
+                                                .rawsuite_starstacker_path
+                                                .as_ref()
+                                                .is_some_and(|p| p.is_file());
+                                            if valid {
+                                                ui.label(
+                                                    RichText::new("● Connected")
+                                                        .size(11.5)
+                                                        .color(Color32::from_rgb(52, 211, 153)),
+                                                );
+                                            } else {
+                                                ui.label(
+                                                    RichText::new("● Not found")
+                                                        .size(11.5)
+                                                        .color(Color32::from_rgb(251, 191, 36)),
+                                                );
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            let edit = ui.add(
+                                                egui::TextEdit::singleline(&mut self.rawsuite_starstacker_path_buf)
+                                                    .hint_text("Path to rawsuite-starstacker executable...")
+                                                    .desired_width((ui.available_width() - 170.0).max(160.0)),
+                                            );
+                                            if edit.changed() {
+                                                let trimmed = self.rawsuite_starstacker_path_buf.trim();
+                                                self.profile.rawsuite_starstacker_path = if trimmed.is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(PathBuf::from(trimmed))
+                                                };
+                                                self.profile_dirty = true;
+                                            }
+                                            if ui.button("Browse...").clicked() {
+                                                if let Some(file) = rfd::FileDialog::new().pick_file() {
+                                                    self.rawsuite_starstacker_path_buf =
+                                                        file.to_string_lossy().to_string();
+                                                    self.profile.rawsuite_starstacker_path = Some(file);
+                                                    self.profile_dirty = true;
+                                                }
+                                            }
+                                            if ui.button("Auto-Detect").clicked() {
+                                                if let Some(found) = autodetect_rawsuite_starstacker_path() {
+                                                    self.rawsuite_starstacker_path_buf =
+                                                        found.to_string_lossy().to_string();
+                                                    self.profile.rawsuite_starstacker_path = Some(found);
+                                                    self.profile_dirty = true;
+                                                    self.set_toast(
+                                                        "Detected RawSuite - StarStacker executable.",
+                                                        false,
+                                                    );
+                                                } else {
+                                                    self.set_toast(
+                                                        "Could not auto-detect RawSuite - StarStacker.",
+                                                        true,
+                                                    );
                                                 }
                                             }
                                         });
