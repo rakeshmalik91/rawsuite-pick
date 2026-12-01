@@ -10,7 +10,9 @@ impl RawSuitePickApp {
         let mut req_trash: Option<TrashBatchKind> = None;
         let mut copy_dest: Option<PathBuf> = None;
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .wheel_scroll_multiplier(Vec2::new(1.0, 10.0))
+            .show(ui, |ui| {
             ui.heading(RichText::new("Inspector").size(15.0));
             ui.add_space(6.0);
 
@@ -35,7 +37,7 @@ impl RawSuitePickApp {
                                 .strong()
                                 .color(sharp_color),
                         );
-                    });
+                        });
                     ui.add(
                         egui::ProgressBar::new((sharp / 100.0).clamp(0.0, 1.0))
                             .fill(sharp_color)

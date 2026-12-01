@@ -199,6 +199,7 @@ impl RawSuitePickApp {
                 });
                 ui.separator();
                 egui::ScrollArea::both()
+                    .wheel_scroll_multiplier(Vec2::new(10.0, 10.0))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         #[cfg(windows)]
