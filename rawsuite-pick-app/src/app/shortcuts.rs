@@ -29,7 +29,9 @@ impl RawSuitePickApp {
         let input = ctx.input(|i| i.clone());
 
         #[cfg(windows)]
-        if input.modifiers.ctrl && input.key_pressed(egui::Key::C) {
+        if input.events.iter().any(|e| matches!(e, egui::Event::Copy))
+            || (input.modifiers.ctrl && input.key_pressed(egui::Key::C))
+        {
             self.copy_active_file_to_clipboard();
             return;
         }
@@ -241,19 +243,13 @@ impl RawSuitePickApp {
             }
         };
         if let Err(error) =
-            clipboard_win::Setter::write_clipboard(&clipboard_win::formats::FileList, &paths)
+            clipboard_win::raw::set_file_list_with(&paths, clipboard_win::options::DoClear)
         {
             self.set_toast(format!("Could not copy the active file: {error}"), true);
             return;
         }
         drop(clipboard);
-        self.set_toast(
-            format!(
-                "Copied {}. Paste in File Explorer to copy it.",
-                entry.file_name
-            ),
-            false,
-        );
+        self.set_toast(format!("File copied: {}", entry.file_name), false);
     }
 }
 
