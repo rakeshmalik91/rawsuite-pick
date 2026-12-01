@@ -2552,6 +2552,22 @@ fn paint_fit_texture(painter: &egui::Painter, rect: Rect, tex: &egui::TextureHan
     );
 }
 
+fn paint_video_thumb_badge(painter: &egui::Painter, rect: Rect) {
+    let center = rect.center();
+    painter.circle_filled(
+        center,
+        13.0,
+        Color32::from_rgba_unmultiplied(8, 12, 20, 210),
+    );
+    painter.text(
+        center + Vec2::new(1.0, 0.0),
+        egui::Align2::CENTER_CENTER,
+        "▶",
+        FontId::proportional(13.0),
+        Color32::from_rgb(191, 219, 254),
+    );
+}
+
 fn draw_pill(
     painter: &egui::Painter,
     anchor_pos: Pos2,

@@ -28,6 +28,11 @@ impl RawSuitePickApp {
 
         let input = ctx.input(|i| i.clone());
 
+        #[cfg(windows)]
+        if input.modifiers.ctrl && input.key_pressed(egui::Key::C) {
+            self.copy_active_file_to_clipboard();
+            return;
+        }
         if input.modifiers.ctrl && input.key_pressed(egui::Key::O) {
             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                 self.open_folder_in_active_tab(folder, ctx.clone());
@@ -169,7 +174,7 @@ impl RawSuitePickApp {
             };
         } else if input.key_pressed(egui::Key::E) {
             self.view_mode = ViewMode::Loupe;
-        } else if input.key_pressed(egui::Key::C) {
+        } else if input.key_pressed(egui::Key::C) && !input.modifiers.ctrl {
             if input.modifiers.shift {
                 if let Some(sel) = self.tab().selected_entry().cloned() {
                     self.pin_compare_image(sel.path, sel.exif.focus_point);
@@ -206,5 +211,87 @@ impl RawSuitePickApp {
         } else if input.key_pressed(egui::Key::A) {
             self.auto_advance = !self.auto_advance;
         }
+    }
+
+    #[cfg(windows)]
+    fn copy_active_file_to_clipboard(&mut self) {
+        let Some(entry) = self.tab().selected_entry().cloned() else {
+            self.set_toast("No active file to copy.", true);
+            return;
+        };
+        let Some(path) = windows_clipboard_path(&entry.path) else {
+            self.set_toast("Could not resolve the active file path for Explorer.", true);
+            return;
+        };
+
+        if !std::path::Path::new(&path).is_file() {
+            self.set_toast("The active file no longer exists.", true);
+            return;
+        }
+
+        let paths = [path];
+        let clipboard = match clipboard_win::Clipboard::new_attempts(10) {
+            Ok(clipboard) => clipboard,
+            Err(error) => {
+                self.set_toast(
+                    format!("Could not open the Windows clipboard: {error}"),
+                    true,
+                );
+                return;
+            }
+        };
+        if let Err(error) =
+            clipboard_win::Setter::write_clipboard(&clipboard_win::formats::FileList, &paths)
+        {
+            self.set_toast(format!("Could not copy the active file: {error}"), true);
+            return;
+        }
+        drop(clipboard);
+        self.set_toast(
+            format!(
+                "Copied {}. Paste in File Explorer to copy it.",
+                entry.file_name
+            ),
+            false,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn windows_clipboard_path(path: &std::path::Path) -> Option<String> {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let path = path.to_string_lossy();
+    let path = if let Some(path) = path.strip_prefix("\\\\?\\UNC\\") {
+        format!("\\\\{path}")
+    } else if let Some(path) = path.strip_prefix("\\\\?\\") {
+        path.to_string()
+    } else {
+        path.into_owned()
+    };
+    std::path::Path::new(&path).is_absolute().then_some(path)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_clipboard_path_strips_extended_drive_prefix() {
+        assert_eq!(
+            windows_clipboard_path(std::path::Path::new(r"\\?\C:\Users\test\photo.jpg")),
+            Some(r"C:\Users\test\photo.jpg".to_string())
+        );
+    }
+
+    #[test]
+    fn windows_clipboard_path_converts_extended_unc_prefix() {
+        assert_eq!(
+            windows_clipboard_path(std::path::Path::new(r"\\?\UNC\server\share\photo.jpg")),
+            Some(r"\\server\share\photo.jpg".to_string())
+        );
     }
 }

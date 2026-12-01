@@ -30,7 +30,7 @@ On launch (unless `--no-splash` is passed), `RawSuitePickApp::render_splash_over
    - **2-Up Compare (`C`)**: Split-screen GPU comparison between `PINNED A` and `LIVE B`.
 3. **Right Inspector (`I`)**: Live RGB + Luminance histogram, Laplacian sharpness score bar, highlight/shadow clipping percentages, EV exposure trim slider, full EXIF metadata + pipeline timing table, live RAM/VRAM memory budget readout, batch safe-trash controls, Copy Picks / Export XMP buttons, and Recycle Bin activity log. Folder-tree and Inspector wheel scrolling is accelerated 10×.
 4. **Bottom Filmstrip**: Smooth horizontal virtualized thumbnail strip with mouse-wheel horizontal scroll, auto-centering, flag badges, `RAW` tags, video badges, and star indicators.
-5. **Video Playback**: MP4, MOV, M4V, AVI, MKV, WebM, MTS/M2TS, MPG/MPEG, 3GP, WMV, FLV, VOB, and OGV files appear in folder navigation and play in Loupe. Playback uses FFmpeg/FFprobe from `PATH`, or paths provided through `RAWSUITE_FFMPEG` and `RAWSUITE_FFPROBE`; playback is silent.
+5. **Video Playback**: MP4, MOV, M4V, AVI, MKV, WebM, MTS/M2TS, MPG/MPEG, 3GP, WMV, FLV, VOB, and OGV files appear in folder navigation, show first-frame thumbnails in the filmstrip/grid, and play in Loupe. Playback uses FFmpeg/FFprobe and thumbnails use FFmpeg from `PATH`; playback can use executable overrides `RAWSUITE_FFMPEG` and `RAWSUITE_FFPROBE`, and thumbnail generation uses `RAWSUITE_FFMPEG`. Playback is silent.
 6. **Fullscreen (`F11`)**: Expands the image/grid to the full viewport and replaces fixed chrome with large touch controls for navigation, zoom, views, flags, and ratings. Folders, Inspector, Filmstrip, and Workspaces open as movable, resizable floating windows; `Esc` or `Exit` returns to the regular layout.
 7. **System Tray**: Minimizing the window hides it to the tray. Click the tray icon or choose Open to restore it; choose Exit in the tray menu to close the app.
 
@@ -41,6 +41,7 @@ On launch (unless `--no-splash` is passed), `RawSuitePickApp::render_splash_over
 | `Ctrl + O` / `Ctrl + T` | Open folder in new tab |
 | `Ctrl + W` | Close current folder tab |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Next / Previous folder tab |
+| `Ctrl + C` (Windows) | Copy active file to the clipboard for pasting in File Explorer |
 | `←` / `→` / `Space` | Previous / Next photo |
 | `PageUp` / `PageDown` / `Home` / `End` | Jump 10 photos or jump to start/end |
 | `P` / `X` / `U` | Flag (Pick) / Reject / Unmark |

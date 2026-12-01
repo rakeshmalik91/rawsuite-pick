@@ -10,6 +10,7 @@ use rawsuite_pick_core::model::{DecodeTier, DecodedFrame, ImageStats, Orientatio
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -42,15 +43,19 @@ pub fn decode_thumbnail(
         return Err("Cancelled".to_string());
     }
 
-    let (rgba, src_w, src_h, source_kind) = decode_to_rgba_bounded(
-        path,
-        max_edge,
-        false,
-        false,
-        true,
-        EmbeddedJpegTarget::FastThumb,
-        cancel_flag,
-    )?;
+    let (rgba, src_w, src_h, source_kind) = if is_video_path(path) {
+        decode_video_thumbnail(path, max_edge)?
+    } else {
+        decode_to_rgba_bounded(
+            path,
+            max_edge,
+            false,
+            false,
+            true,
+            EmbeddedJpegTarget::FastThumb,
+            cancel_flag,
+        )?
+    };
 
     let width = rgba.width();
     let height = rgba.height();
@@ -73,6 +78,90 @@ pub fn decode_thumbnail(
         stats: None,
         exif: None,
     })
+}
+
+fn is_video_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            crate::scanner::is_video_extension(&extension.to_ascii_lowercase())
+        })
+}
+
+fn decode_video_thumbnail(
+    path: &Path,
+    max_edge: u32,
+) -> Result<(RgbaImage, u32, u32, String), String> {
+    let ffmpeg = find_ffmpeg_for_thumbnail()?;
+    let mut command = Command::new(ffmpeg);
+    command
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+        .arg(path)
+        .args(["-an", "-frames:v", "1", "-vf"])
+        .arg(format!(
+            "scale={max_edge}:{max_edge}:force_original_aspect_ratio=decrease"
+        ))
+        .args(["-f", "image2pipe", "-vcodec", "png", "pipe:1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_hidden_console(&mut command);
+    let output = command
+        .output()
+        .map_err(|error| format!("Failed to start FFmpeg for video thumbnail: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "FFmpeg could not create a video thumbnail: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+
+    let thumbnail = image::load_from_memory(&output.stdout)
+        .map_err(|error| format!("FFmpeg returned an invalid video thumbnail: {error}"))?
+        .into_rgba8();
+    let width = thumbnail.width();
+    let height = thumbnail.height();
+    Ok((
+        thumbnail,
+        width,
+        height,
+        "Video thumbnail (FFmpeg)".to_string(),
+    ))
+}
+
+fn find_ffmpeg_for_thumbnail() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("RAWSUITE_FFMPEG").map(PathBuf::from)
+        && path.is_file()
+    {
+        return Ok(path);
+    }
+
+    let executable = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    if let Some(path) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|directory| directory.join(executable))
+        .find(|path| path.is_file())
+    {
+        return Ok(path);
+    }
+
+    Err(
+        "ffmpeg was not found. Install FFmpeg and add it to PATH, or configure RAWSUITE_FFMPEG."
+            .to_string(),
+    )
+}
+
+fn configure_hidden_console(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 /// Decodes a full-resolution image for export.
@@ -669,4 +758,49 @@ fn write_disk_thumb(
     writer.write_all(&src_h.to_le_bytes())?;
     writer.write_all(&jpeg_buf)?;
     writer.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_first_video_frame_to_an_aspect_preserving_thumbnail() {
+        let Ok(ffmpeg) = find_ffmpeg_for_thumbnail() else {
+            return;
+        };
+        let path = std::env::temp_dir().join(format!(
+            "rawsuite-pick-video-thumb-test-{}.avi",
+            std::process::id()
+        ));
+        let mut command = Command::new(ffmpeg);
+        command
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=640x360:d=1:r=2",
+                "-c:v",
+                "mpeg4",
+                "-threads",
+                "1",
+                "-y",
+            ])
+            .arg(&path);
+        configure_hidden_console(&mut command);
+        let generated = command.status().expect("generate video thumbnail fixture");
+        assert!(generated.success());
+
+        let thumbnail = decode_thumbnail(&path, "video-thumb-test", 320, None, None)
+            .expect("decode first video frame");
+        let _ = std::fs::remove_file(path);
+
+        assert_eq!((thumbnail.width, thumbnail.height), (320, 180));
+        assert_eq!(thumbnail.tier, DecodeTier::Thumbnail);
+        assert!(thumbnail.source_kind.starts_with("Video thumbnail"));
+        assert!(thumbnail.rgba[0] > thumbnail.rgba[1]);
+    }
 }

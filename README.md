@@ -1,38 +1,65 @@
+<p align="left">
+  <img src="resources/icons/rawsuite-pick-128.png" alt="RawSuite: Pick" width="72" />
+</p>
+
 # RawSuite: Pick
 
-**High-performance, single-instance, multi-tab GPU-accelerated RAW & photo culling desktop app built in Rust.**
+A high-performance, single-instance, multi-tab GPU-accelerated RAW & photo culling desktop app written in Rust using `wgpu` shaders and `eframe`/`egui`.
 
-RawSuite: Pick is engineered for instant, zero-glitch image navigation and culling across **25,000+ 61 MP camera RAW and JPEG photos**—combining seek-based embedded RAW extraction, multicore SIMD decoding, bounded RAM/VRAM caches, directional lookahead prefetching, and a custom `wgpu` inspection shader.
+Engineered for instant, zero-glitch navigation and culling across **25,000+ 61 MP camera RAW and JPEG photos** — combining seek-based embedded RAW extraction, multicore SIMD decoding, bounded RAM/VRAM caches, and directional lookahead prefetching.
 
 ## Key Features
 
-- **Single-Instance & Multi-Folder Tabs**: Launching RawSuite: Pick with new folder paths automatically forwards them to the already-running instance and opens them in tabs (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`).
-- **Ultra-Fast Seek-Based RAW Pipeline**: Reads only the 256 KB header and seeks directly to embedded JPEG previews inside `.ARW`, `.CR2`, `.CR3`, `.NEF`, `.RAF`, `.DNG`, `.ORF`, `.RW2`, and other RAW containers (choosing medium 1616×1080 previews for instant thumbnails and full 60 MP previews for inspection)—plus on-demand 16-bit full RAW sensor demosaicing (`R`) via `rawler`.
-- **Bounded Memory Budgets**: Designed for multi-tab 25,000+ 61 MP workflows with hard LRU caps (`256 MB` thumb RAM, `768 MB` main RAM, `512 MB` main VRAM, `450` UI thumbnail textures, max `2` concurrent heavy 61 MP decodes) and compact `SCJ1` JPEG disk thumbnail caching.
-- **GPU-Accelerated Viewport (`wgpu`)**: Asynchronous `sc-gpu-upload` texture transfers onto your discrete GPU (supporting up to `16384 × 16384` px textures), linear-light EV exposure trim, highlight/shadow clipping alerts (`J`), and real-time Sobel focus peaking (`K`).
-- **Video Browsing**: Browse and play common video files in the Loupe viewer, alongside photos in folder navigation. FFmpeg and FFprobe must be available on `PATH`; `RAWSUITE_FFMPEG` and `RAWSUITE_FFPROBE` can specify executable paths.
-- **Tactile Culling UI & Recycle-Bin Safety**: Large **Flag / Pick (`P`)**, **Unmark (`U`)**, **Reject (`X`)**, and **1–5 Star (`1`–`5`)** controls, Auto-Advance (`A`), **Grid (`G`)**, **2-Up Compare (`C`)**, live RGB+Luma histogram, Laplacian sharpness score, and OS Recycle-Bin-only trash actions (never permanently deletes).
-- **External App Integration**: Configure RawSuite: Develop, Lightroom, and RawSuite - StarStacker in Settings; open the active folder in StarStacker from the inspector or folder-tree context menu.
-- **System Tray**: Minimizing Pick hides it to the tray; click the tray icon or choose Open to restore it. Choose Exit from the tray menu to close the app.
-- **Optional Swipe Navigation**: Horizontal wheel and drag navigation are disabled by default and can be enabled in Settings.
-
-## Quick Start
-
-```powershell
-# Run in release mode (recommended for full SIMD & GPU speed)
-cargo run --release
-
-# Open one or multiple folders as tabs directly
-cargo run --release -- "D:\Photos\Shoot-A" "D:\Photos\Shoot-B"
-
-# Skip splash screen
-cargo run --release -- --no-splash "D:\Photos\Shoot-A"
-```
+- **Single-Instance & Multi-Folder Tabs**: Launching RawSuite: Pick with new folder paths forwards them to the running instance and opens them in tabs (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`).
+- **Ultra-Fast Seek-Based RAW Pipeline**: Reads only the 256 KB header and seeks directly to embedded JPEG previews inside `.ARW`, `.CR2`, `.CR3`, `.NEF`, `.RAF`, `.DNG`, `.ORF`, `.RW2`, and other RAW containers — plus on-demand 16-bit full RAW sensor demosaicing (`R`) via `rawler`.
+- **Bounded Memory Budgets**: Hard LRU caps (`256 MB` thumb RAM, `768 MB` main RAM, `512 MB` main VRAM, `450` UI thumbnail textures, max `2` concurrent heavy 61 MP decodes) and compact `SCJ1` disk thumbnail caching.
+- **GPU-Accelerated Viewport (`wgpu`)**: Asynchronous texture uploads, linear-light EV exposure trim, highlight/shadow clipping alerts (`J`), Sobel focus peaking (`K`), pinch-to-zoom, and live RGB+Luma histogram.
+- **Tactile Culling, Fullscreen & Recycle-Bin Safety**: **Pick (`P`)**, **Unmark (`U`)**, **Reject (`X`)**, **1–5 Star (`1`–`5`)**, Auto-Advance (`A`), **Grid (`G`)**, **2-Up Compare (`C`)**, touch-friendly fullscreen workspace (`F11`), `Ctrl+C` File Explorer clipboard copy, and OS Recycle-Bin-only trash actions.
+- **Video Browsing & Thumbnails**: Browse, thumbnail, and play common video files in the Loupe viewer alongside photos (requires `ffmpeg`/`ffprobe` on `PATH` or via `RAWSUITE_FFMPEG` / `RAWSUITE_FFPROBE`).
+- **Export, External App Handoff & System Tray**: Export with embedded-JPEG color matching, persisted export settings, and EXIF preservation; launch RawSuite: Develop, Lightroom, or RawSuite - StarStacker; minimize to system tray; optional horizontal swipe navigation (disabled by default).
 
 ## Documentation
 
-- [Architecture, Concurrency & Memory Budgets](docs/architecture.md)
-- [Image & RAW Decoding Pipeline](docs/image-pipeline.md)
-- [GPU Rendering & Inspection Shaders](docs/gpu-rendering.md)
-- [Culling Workflow, Trash Safety & Persistence](docs/culling-and-trash.md)
-- [UI Design, Multi-Tabs, Icons & Splash Screen](docs/ui-and-splash.md)
+- **Architecture, Concurrency & Memory Budgets:** [docs/architecture.md](docs/architecture.md)
+- **Image & RAW Decoding Pipeline:** [docs/image-pipeline.md](docs/image-pipeline.md)
+- **GPU Rendering & Inspection Shaders:** [docs/gpu-rendering.md](docs/gpu-rendering.md)
+- **Culling Workflow, Trash Safety & Persistence:** [docs/culling-and-trash.md](docs/culling-and-trash.md)
+- **UI Design, Multi-Tabs, Icons & Splash Screen:** [docs/ui-and-splash.md](docs/ui-and-splash.md)
+
+## Workspace Crates
+
+| Crate | Purpose |
+| :--- | :--- |
+| `rawsuite-pick-core` | Pure-Rust domain model, culling state (`PickFlag`, star ratings, `SCJ1` cache index), bounded memory budgets, and directional prefetch scheduling. |
+| `rawsuite-pick-io` | Seek-based embedded RAW preview extraction, on-demand full RAW demosaicing via `rawler`, EXIF/focus-point parsing, `.xmp` sidecar persistence, EXIF-preserving export, and FFmpeg/FFprobe video thumbnails/frames. |
+| `rawsuite-pick-gpu` | Portable `wgpu` inspection pipeline with linear-light EV exposure trim, highlight/shadow clipping alerts (`J`), Sobel focus peaking (`K`), and RGB+Luma histogram computation. |
+| `rawsuite-pick-app` | `eframe`/`egui` single-instance, multi-tab desktop application with Grid (`G`), Loupe, 2-Up Compare (`C`), touch-friendly fullscreen, tactile culling controls, external app handoff, and system tray support. |
+
+## Build & Test
+
+```powershell
+cargo test --workspace
+cargo check --workspace --all-targets
+cargo build --release --workspace
+```
+
+Release binaries are written to `target/release/rawsuite-pick.exe` (Windows GUI subsystem, no terminal window).
+
+## Quick Start
+
+Launch the desktop app:
+
+```powershell
+# Run in release mode (recommended for full SIMD & GPU speed)
+cargo run --release -p rawsuite-pick-app
+
+# Open one or multiple folders as tabs directly
+cargo run --release -p rawsuite-pick-app -- "D:\Photos\Shoot-A" "D:\Photos\Shoot-B"
+
+# Skip splash screen
+cargo run --release -p rawsuite-pick-app -- --no-splash "D:\Photos\Shoot-A"
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

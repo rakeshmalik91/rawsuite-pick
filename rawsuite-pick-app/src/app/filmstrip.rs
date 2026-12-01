@@ -129,22 +129,9 @@ impl RawSuitePickApp {
                             card_rect.min + Vec2::new(4.0, 4.0),
                             Pos2::new(card_rect.max.x - 4.0, card_rect.max.y - 22.0),
                         );
-                        if entry.is_video {
-                            ui.painter().rect_filled(
-                                thumb_area,
-                                CornerRadius::same(4),
-                                Color32::from_rgb(25, 32, 46),
-                            );
-                            ui.painter().text(
-                                thumb_area.center(),
-                                egui::Align2::CENTER_CENTER,
-                                "▶ VIDEO",
-                                FontId::proportional(13.0),
-                                Color32::from_rgb(147, 197, 253),
-                            );
-                        } else if let Some(tex) = self.thumb_textures.get(&entry.path) {
+                        if let Some(tex) = self.thumb_textures.get(&entry.path) {
                             paint_fit_texture(ui.painter(), thumb_area, tex);
-                        } else if !entry.is_video {
+                        } else {
                             if let Some(cached_frame) =
                                 self.pipeline.get_cached_thumbnail(&entry.path)
                             {
@@ -163,6 +150,9 @@ impl RawSuitePickApp {
                                 CornerRadius::same(4),
                                 Color32::from_rgb(25, 32, 46),
                             );
+                        }
+                        if entry.is_video {
+                            paint_video_thumb_badge(ui.painter(), thumb_area);
                         }
 
                         if entry.flag != CullFlag::Unmarked {

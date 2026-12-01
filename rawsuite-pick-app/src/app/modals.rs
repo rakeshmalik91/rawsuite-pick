@@ -196,6 +196,10 @@ impl RawSuitePickApp {
                                     "Open in tab / New tab / Close tab",
                                 ),
                                 (
+                                    "Ctrl + C",
+                                    "Copy active file for pasting in File Explorer (Windows)",
+                                ),
+                                (
                                     "Ctrl + E / Ctrl + ,",
                                     "Edit in RawSuite: Develop / Settings",
                                 ),
@@ -235,9 +239,11 @@ impl RawSuitePickApp {
                         ui.add_space(10.0);
                         ui.label(RichText::new("Rakesh Malik © 2026").strong().size(13.0));
                         ui.label(
-                            RichText::new("Co-authored by Gemini 4 Hydrogen")
-                                .size(12.0)
-                                .color(Color32::from_rgb(148, 163, 184)),
+                            RichText::new(
+                                "Co-authored by Gemini 4 Hydrogen & GitHub Copilot Fusion",
+                            )
+                            .size(12.0)
+                            .color(Color32::from_rgb(148, 163, 184)),
                         );
                         ui.add_space(10.0);
                         ui.label(

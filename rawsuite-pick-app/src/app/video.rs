@@ -148,7 +148,8 @@ fn play_video(
         let output_width = ((width as f64 * scale).round() as u32).max(1);
         let output_height = ((height as f64 * scale).round() as u32).max(1);
         let ffmpeg = find_ffmpeg()?;
-        let mut child = Command::new(ffmpeg)
+        let mut command = Command::new(ffmpeg);
+        command
             .args([
                 "-hide_banner",
                 "-loglevel",
@@ -166,7 +167,9 @@ fn play_video(
                 "-pix_fmt", "rgba", "-f", "rawvideo", "-vsync", "0", "pipe:1",
             ])
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        configure_hidden_console(&mut command);
+        let mut child = command
             .spawn()
             .map_err(|error| format!("Failed to start FFmpeg: {error}"))?;
         let mut stdout = child
@@ -225,7 +228,8 @@ fn play_video(
 
 fn probe_video(path: &Path) -> Result<(u32, u32, Option<f64>), String> {
     let ffprobe = find_ffprobe()?;
-    let output = Command::new(ffprobe)
+    let mut command = Command::new(ffprobe);
+    command
         .args([
             "-v",
             "error",
@@ -236,7 +240,9 @@ fn probe_video(path: &Path) -> Result<(u32, u32, Option<f64>), String> {
             "-of",
             "json",
         ])
-        .arg(path)
+        .arg(path);
+    configure_hidden_console(&mut command);
+    let output = command
         .output()
         .map_err(|error| format!("Failed to run FFprobe: {error}"))?;
     if !output.status.success() {
@@ -271,6 +277,17 @@ fn probe_video(path: &Path) -> Result<(u32, u32, Option<f64>), String> {
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite() && *value > 0.0);
     Ok((width, height, duration))
+}
+
+fn configure_hidden_console(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 fn find_ffmpeg() -> Result<PathBuf, String> {

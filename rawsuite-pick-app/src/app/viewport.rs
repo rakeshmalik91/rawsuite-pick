@@ -174,18 +174,16 @@ impl RawSuitePickApp {
         if let Some(frame) = frame_opt {
             if frame.source_kind == "Video" {
                 if let Some(texture) = &self.video_texture {
-                    let vp_size = rect.size().max(Vec2::splat(1.0));
-                    let fit_scale = (vp_size.x / frame.width.max(1) as f32)
-                        .min(vp_size.y / frame.height.max(1) as f32);
-                    let uv_scale = Vec2::new(
-                        frame.width as f32 * fit_scale * self.zoom / vp_size.x,
-                        frame.height as f32 * fit_scale * self.zoom / vp_size.y,
-                    );
-                    let uv_offset = Vec2::splat(0.5) - uv_scale * 0.5 + self.pan_norm;
-                    ui.painter().image(
-                        texture.id(),
+                    let image_rect = video_draw_rect(
                         rect,
-                        Rect::from_min_size(Pos2::new(uv_offset.x, uv_offset.y), uv_scale),
+                        Vec2::new(frame.width as f32, frame.height as f32),
+                        self.zoom,
+                        self.pan_norm,
+                    );
+                    ui.painter().with_clip_rect(rect).image(
+                        texture.id(),
+                        image_rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                         Color32::WHITE,
                     );
                 } else {
@@ -397,22 +395,9 @@ impl RawSuitePickApp {
                                 card_rect.min + Vec2::new(6.0, 6.0),
                                 Pos2::new(card_rect.max.x - 6.0, card_rect.max.y - 34.0),
                             );
-                            if entry.is_video {
-                                ui.painter().rect_filled(
-                                    img_rect,
-                                    CornerRadius::same(4),
-                                    Color32::from_rgb(25, 32, 46),
-                                );
-                                ui.painter().text(
-                                    img_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    "▶ VIDEO",
-                                    FontId::proportional(17.0),
-                                    Color32::from_rgb(147, 197, 253),
-                                );
-                            } else if let Some(tex) = self.thumb_textures.get(&entry.path) {
+                            if let Some(tex) = self.thumb_textures.get(&entry.path) {
                                 paint_fit_texture(ui.painter(), img_rect, tex);
-                            } else if !entry.is_video {
+                            } else {
                                 if let Some(cached_frame) =
                                     self.pipeline.get_cached_thumbnail(&entry.path)
                                 {
@@ -431,6 +416,9 @@ impl RawSuitePickApp {
                                     CornerRadius::same(4),
                                     Color32::from_rgb(25, 32, 46),
                                 );
+                            }
+                            if entry.is_video {
+                                paint_video_thumb_badge(ui.painter(), img_rect);
                             }
 
                             paint_grid_rating_badge(ui.painter(), img_rect, entry.rating);
@@ -559,6 +547,14 @@ impl RawSuitePickApp {
     }
 }
 
+fn video_draw_rect(rect: Rect, image_size: Vec2, zoom: f32, pan_norm: Vec2) -> Rect {
+    let viewport_size = rect.size().max(Vec2::splat(1.0));
+    let image_size = image_size.max(Vec2::splat(1.0));
+    let fit_scale = (viewport_size.x / image_size.x).min(viewport_size.y / image_size.y);
+    let draw_size = image_size * fit_scale * zoom;
+    Rect::from_center_size(rect.center() + pan_norm * viewport_size, draw_size)
+}
+
 fn paint_grid_rating_badge(painter: &egui::Painter, img_rect: Rect, rating: u8) {
     let rating = rating.min(5) as usize;
     if rating == 0 {
@@ -619,6 +615,17 @@ fn apply_zoom_at_anchor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_preview_fits_inside_viewport_without_distorting_aspect_ratio() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(860.0, 540.0));
+        let image = video_draw_rect(viewport, Vec2::new(1920.0, 1080.0), 1.0, Vec2::ZERO);
+
+        assert!((image.width() - 860.0).abs() < 1e-4);
+        assert!(image.height() < viewport.height());
+        assert!((image.width() / image.height() - 16.0 / 9.0).abs() < 1e-4);
+        assert_eq!(image.center(), viewport.center());
+    }
 
     #[test]
     fn pinch_zoom_keeps_the_image_point_under_the_gesture_center() {
