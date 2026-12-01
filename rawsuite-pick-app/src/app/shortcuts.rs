@@ -109,7 +109,11 @@ impl RawSuitePickApp {
 
         if input.key_pressed(egui::Key::P) {
             if input.modifiers.shift {
-                if self.tab().selected_entry().is_some_and(|e| e.flag == CullFlag::Picked) {
+                if self
+                    .tab()
+                    .selected_entry()
+                    .is_some_and(|e| e.flag == CullFlag::Picked)
+                {
                     self.set_current_flag(CullFlag::Unmarked);
                 }
             } else {
@@ -117,7 +121,11 @@ impl RawSuitePickApp {
             }
         } else if input.key_pressed(egui::Key::X) {
             if input.modifiers.shift {
-                if self.tab().selected_entry().is_some_and(|e| e.flag == CullFlag::Rejected) {
+                if self
+                    .tab()
+                    .selected_entry()
+                    .is_some_and(|e| e.flag == CullFlag::Rejected)
+                {
                     self.set_current_flag(CullFlag::Unmarked);
                 }
             } else {
@@ -199,5 +207,4 @@ impl RawSuitePickApp {
             self.auto_advance = !self.auto_advance;
         }
     }
-
 }

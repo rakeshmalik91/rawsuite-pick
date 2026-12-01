@@ -1,0 +1,385 @@
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
+use eframe::egui;
+use parking_lot::Mutex;
+use rawsuite_pick_core::model::{DecodeTier, DecodedFrame};
+use serde_json::Value;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+enum Request {
+    Play {
+        generation: u64,
+        path: PathBuf,
+        max_edge: u32,
+    },
+    Stop,
+    Shutdown,
+}
+
+pub(super) struct VideoFrame {
+    pub generation: u64,
+    pub frame: DecodedFrame,
+}
+
+pub(super) enum VideoStatus {
+    Ready {
+        generation: u64,
+        duration: Option<f64>,
+    },
+    Failed {
+        generation: u64,
+        message: String,
+    },
+    Ended {
+        generation: u64,
+    },
+}
+
+pub(super) struct VideoPlayback {
+    request_tx: Sender<Request>,
+    frame_rx: Receiver<VideoFrame>,
+    status_rx: Receiver<VideoStatus>,
+    child: Arc<Mutex<Option<Child>>>,
+    generation: Arc<AtomicU64>,
+}
+
+impl VideoPlayback {
+    pub(super) fn new(ctx: egui::Context) -> Result<Self, std::io::Error> {
+        let (request_tx, request_rx) = unbounded();
+        let (frame_tx, frame_rx) = bounded(1);
+        let (status_tx, status_rx) = unbounded();
+        let child = Arc::new(Mutex::new(None));
+        let generation = Arc::new(AtomicU64::new(0));
+        let worker_child = Arc::clone(&child);
+        let worker_generation = Arc::clone(&generation);
+
+        std::thread::Builder::new()
+            .name("rawsuite-pick-video".into())
+            .spawn(move || {
+                while let Ok(request) = request_rx.recv() {
+                    match request {
+                        Request::Play {
+                            generation,
+                            path,
+                            max_edge,
+                        } => play_video(
+                            &ctx,
+                            generation,
+                            path,
+                            max_edge,
+                            &worker_generation,
+                            &worker_child,
+                            &frame_tx,
+                            &status_tx,
+                        ),
+                        Request::Stop => {}
+                        Request::Shutdown => break,
+                    }
+                }
+            })?;
+
+        Ok(Self {
+            request_tx,
+            frame_rx,
+            status_rx,
+            child,
+            generation,
+        })
+    }
+
+    pub(super) fn play(&self, path: PathBuf, max_edge: u32) -> u64 {
+        self.stop();
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.request_tx.send(Request::Play {
+            generation,
+            path,
+            max_edge,
+        });
+        generation
+    }
+
+    pub(super) fn stop(&self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        if let Some(child) = self.child.lock().as_mut() {
+            let _ = child.kill();
+        }
+        let _ = self.request_tx.send(Request::Stop);
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn poll_frames(&self) -> Vec<VideoFrame> {
+        self.frame_rx.try_iter().collect()
+    }
+
+    pub(super) fn poll_status(&self) -> Vec<VideoStatus> {
+        self.status_rx.try_iter().collect()
+    }
+}
+
+impl Drop for VideoPlayback {
+    fn drop(&mut self) {
+        self.stop();
+        let _ = self.request_tx.send(Request::Shutdown);
+    }
+}
+
+fn play_video(
+    ctx: &egui::Context,
+    generation: u64,
+    path: PathBuf,
+    max_edge: u32,
+    current_generation: &AtomicU64,
+    shared_child: &Mutex<Option<Child>>,
+    frame_tx: &Sender<VideoFrame>,
+    status_tx: &Sender<VideoStatus>,
+) {
+    let result = (|| {
+        let (width, height, duration) = probe_video(&path)?;
+        let scale = (max_edge as f64 / width as f64)
+            .min(max_edge as f64 / height as f64)
+            .min(1.0);
+        let output_width = ((width as f64 * scale).round() as u32).max(1);
+        let output_height = ((height as f64 * scale).round() as u32).max(1);
+        let ffmpeg = find_ffmpeg()?;
+        let mut child = Command::new(ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-re",
+                "-i",
+            ])
+            .arg(&path)
+            .args(["-an", "-vf"])
+            .arg(format!(
+                "scale={output_width}:{output_height}:flags=bilinear"
+            ))
+            .args([
+                "-pix_fmt", "rgba", "-f", "rawvideo", "-vsync", "0", "pipe:1",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("Failed to start FFmpeg: {error}"))?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "FFmpeg did not provide a video output stream".to_string())?;
+        *shared_child.lock() = Some(child);
+
+        let _ = status_tx.send(VideoStatus::Ready {
+            generation,
+            duration,
+        });
+        let frame_size = output_width as usize * output_height as usize * 4;
+        loop {
+            let mut rgba = vec![0; frame_size];
+            if stdout.read_exact(&mut rgba).is_err() {
+                break;
+            }
+            if current_generation.load(Ordering::Relaxed) != generation {
+                break;
+            }
+            let frame = DecodedFrame {
+                path: path.clone(),
+                width: output_width,
+                height: output_height,
+                source_width: width,
+                source_height: height,
+                tier: DecodeTier::Preview,
+                rgba: Arc::new(rgba),
+                decode_ms: 0.0,
+                source_kind: "Video".to_string(),
+                stats: None,
+                exif: None,
+            };
+            let _ = frame_tx.try_send(VideoFrame { generation, frame });
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        if let Some(mut process) = shared_child.lock().take() {
+            let _ = process.wait();
+        }
+        Ok(())
+    })();
+
+    if let Err(message) = result {
+        let _ = status_tx.send(VideoStatus::Failed {
+            generation,
+            message,
+        });
+        return;
+    }
+    if current_generation.load(Ordering::Relaxed) == generation {
+        let _ = status_tx.send(VideoStatus::Ended { generation });
+        ctx.request_repaint();
+    }
+}
+
+fn probe_video(path: &Path) -> Result<(u32, u32, Option<f64>), String> {
+    let ffprobe = find_ffprobe()?;
+    let output = Command::new(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,duration:format=duration",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .map_err(|error| format!("Failed to run FFprobe: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "FFprobe could not read this video: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let data: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("FFprobe returned invalid metadata: {error}"))?;
+    let stream = data
+        .get("streams")
+        .and_then(Value::as_array)
+        .and_then(|streams| streams.first())
+        .ok_or_else(|| "No video stream was found in the selected file".to_string())?;
+    let width = stream
+        .get("width")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .ok_or_else(|| "Video stream has an invalid width".to_string())?;
+    let height = stream
+        .get("height")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .ok_or_else(|| "Video stream has an invalid height".to_string())?;
+    let duration = stream
+        .get("duration")
+        .and_then(Value::as_str)
+        .or_else(|| data.get("format")?.get("duration")?.as_str())
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0);
+    Ok((width, height, duration))
+}
+
+fn find_ffmpeg() -> Result<PathBuf, String> {
+    find_program("RAWSUITE_FFMPEG", "ffmpeg")
+}
+
+fn find_ffprobe() -> Result<PathBuf, String> {
+    if let Some(ffmpeg) = std::env::var_os("RAWSUITE_FFMPEG") {
+        let mut sibling = PathBuf::from(ffmpeg);
+        sibling.set_file_name(if cfg!(windows) {
+            "ffprobe.exe"
+        } else {
+            "ffprobe"
+        });
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+    }
+    find_program("RAWSUITE_FFPROBE", "ffprobe")
+}
+
+fn find_program(override_var: &str, name: &str) -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os(override_var).map(PathBuf::from)
+        && path.is_file()
+    {
+        return Ok(path);
+    }
+    let executable = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    if let Some(path) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(&executable))
+        .find(|path| path.is_file())
+    {
+        return Ok(path);
+    }
+    Err(format!(
+        "{name} was not found. Install FFmpeg and add it to PATH, or configure RAWSUITE_{}.",
+        name.to_ascii_uppercase()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+    use std::time::Instant;
+
+    #[test]
+    fn playback_decodes_frames_when_ffmpeg_is_available() {
+        let Ok(ffmpeg) = find_ffmpeg() else {
+            return;
+        };
+        if find_ffprobe().is_err() {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!(
+            "rawsuite-pick-video-test-{}.avi",
+            std::process::id()
+        ));
+        let generated = Command::new(ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=64x48:d=1:r=2",
+                "-c:v",
+                "mpeg4",
+                "-threads",
+                "1",
+                "-y",
+            ])
+            .arg(&path)
+            .status()
+            .expect("run ffmpeg test fixture generator");
+        assert!(generated.success());
+
+        let playback = VideoPlayback::new(egui::Context::default()).expect("start worker");
+        let generation = playback.play(path.clone(), 128);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let frame = loop {
+            if let Some(frame) = playback.poll_frames().into_iter().next() {
+                break Some(frame);
+            }
+            if playback
+                .poll_status()
+                .iter()
+                .any(|status| matches!(status, VideoStatus::Failed { .. }))
+            {
+                break None;
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        playback.stop();
+        drop(playback);
+        let _ = std::fs::remove_file(&path);
+
+        let frame = frame.expect("video decoder should produce a frame");
+        assert_eq!(frame.generation, generation);
+        assert_eq!(frame.frame.width, 64);
+        assert_eq!(frame.frame.height, 48);
+        assert_eq!(frame.frame.rgba.len(), 64 * 48 * 4);
+    }
+}

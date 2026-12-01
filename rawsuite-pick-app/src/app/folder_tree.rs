@@ -59,7 +59,8 @@ impl RawSuitePickApp {
     ) {
         let dir_canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let is_current = current_canon == Some(dir_canon.as_path());
-        let is_ancestor = current_canon.is_some_and(|c| c.starts_with(&dir_canon) && c != dir_canon);
+        let is_ancestor =
+            current_canon.is_some_and(|c| c.starts_with(&dir_canon) && c != dir_canon);
         let (subdirs, photo_count) = self.cached_dir_info(path);
         let display_label = if photo_count > 0 {
             format!("{label} ({photo_count})")
@@ -72,7 +73,9 @@ impl RawSuitePickApp {
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
                 let text = if is_current {
-                    RichText::new(&display_label).strong().color(Color32::from_rgb(100, 180, 255))
+                    RichText::new(&display_label)
+                        .strong()
+                        .color(Color32::from_rgb(100, 180, 255))
                 } else {
                     RichText::new(&display_label)
                 };
@@ -112,7 +115,9 @@ impl RawSuitePickApp {
 
         let header_resp = state.show_header(ui, |ui| {
             let text = if is_current {
-                RichText::new(&display_label).strong().color(Color32::from_rgb(100, 180, 255))
+                RichText::new(&display_label)
+                    .strong()
+                    .color(Color32::from_rgb(100, 180, 255))
             } else {
                 RichText::new(&display_label)
             };

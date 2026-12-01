@@ -8,13 +8,16 @@ use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use eframe::wgpu;
 use parking_lot::Mutex;
 use rawsuite_pick_app::app::RawSuitePickApp;
+use rawsuite_pick_app::single_instance::{InstanceStart, acquire_or_forward};
 use rawsuite_pick_io::persistence::{app_data_root, load_user_profile, user_profile_path};
-use rawsuite_pick_app::single_instance::{acquire_or_forward, InstanceStart};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Parser, Debug)]
-#[command(name = "rawsuite-pick", about = "RawSuite: Pick — Ultra-fast GPU-accelerated RAW & photo culling app")]
+#[command(
+    name = "rawsuite-pick",
+    about = "RawSuite: Pick — Ultra-fast GPU-accelerated RAW & photo culling app"
+)]
 struct Cli {
     /// Optional folder path(s) to open immediately in tabs
     folders: Vec<PathBuf>,
@@ -51,9 +54,7 @@ fn init_file_logger() {
             .with_writer(std::sync::Mutex::new(file))
             .try_init();
     } else {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .try_init();
+        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
     }
 
     let prev_hook = std::panic::take_hook();

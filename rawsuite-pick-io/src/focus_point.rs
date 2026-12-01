@@ -4,8 +4,8 @@
 //! handler module because MakerNote binary layouts, header prefixes, offset bases, and
 //! tag IDs differ per maker. Standard EXIF `SubjectArea` (`0x9214`) is used as fallback.
 
-use rawsuite_pick_core::model::{FocusPoint, Orientation};
 use exif::{Exif, In, Tag};
+use rawsuite_pick_core::model::{FocusPoint, Orientation};
 
 /// Extracts an orientation-corrected normalized `FocusPoint` (`0.0..=1.0`) if present.
 pub fn extract_focus_point(exif: &Exif, orientation_tag: u16) -> Option<FocusPoint> {
@@ -27,7 +27,10 @@ pub fn extract_focus_point(exif: &Exif, orientation_tag: u16) -> Option<FocusPoi
     }
     .or_else(|| standard::extract_subject_area(exif))?;
 
-    Some(apply_orientation(raw_fp, Orientation::from_u16(orientation_tag)))
+    Some(apply_orientation(
+        raw_fp,
+        Orientation::from_u16(orientation_tag),
+    ))
 }
 
 fn apply_orientation(fp: FocusPoint, orientation: Orientation) -> FocusPoint {
@@ -165,11 +168,7 @@ mod tiff_reader {
         out
     }
 
-    pub fn read_u16_array(
-        buf: &[u8],
-        entry: &IfdEntry,
-        endian: Endian,
-    ) -> Option<Vec<u16>> {
+    pub fn read_u16_array(buf: &[u8], entry: &IfdEntry, endian: Endian) -> Option<Vec<u16>> {
         // TIFF type 3 = SHORT (2 bytes), type 4 = LONG (4 bytes)
         let elem_size = match entry.field_type {
             3 => 2usize,
@@ -212,8 +211,8 @@ mod tiff_reader {
 /// Sony ARW / JPEG MakerNote handler (`FocusLocation` tag `0x2027`).
 pub mod sony {
     use super::tiff_reader::{detect_tiff_endian, iter_ifd, read_maker_note, read_u16_array};
-    use rawsuite_pick_core::model::FocusPoint;
     use exif::Exif;
+    use rawsuite_pick_core::model::FocusPoint;
 
     const TAG_FOCUS_LOCATION: u16 = 0x2027;
 
@@ -259,10 +258,10 @@ pub mod sony {
 /// Nikon NEF / JPEG MakerNote handler (`AFInfo2` tag `0x00B7`).
 pub mod nikon {
     use super::tiff_reader::{
-        detect_tiff_endian, iter_ifd, read_maker_note, read_raw_bytes, read_u16, read_u32, Endian,
+        Endian, detect_tiff_endian, iter_ifd, read_maker_note, read_raw_bytes, read_u16, read_u32,
     };
-    use rawsuite_pick_core::model::FocusPoint;
     use exif::Exif;
+    use rawsuite_pick_core::model::FocusPoint;
 
     const TAG_AF_INFO_2: u16 = 0x00B7;
 
@@ -330,8 +329,8 @@ pub mod canon {
     use super::tiff_reader::{
         detect_tiff_endian, iter_ifd, read_i16, read_maker_note, read_u16, read_u16_array,
     };
-    use rawsuite_pick_core::model::FocusPoint;
     use exif::Exif;
+    use rawsuite_pick_core::model::FocusPoint;
 
     const TAG_AF_INFO: u16 = 0x0012;
     const TAG_AF_INFO_2: u16 = 0x0026;
@@ -366,10 +365,16 @@ pub mod canon {
                             // Use first active point (center-relative signed coordinates in Canon AFInfo)
                             let raw_bytes_start = entry.value_or_offset as usize;
                             if raw_bytes_start + (y_off + 1) * 2 <= tiff_buf.len() {
-                                let cx = read_i16(tiff_buf, raw_bytes_start + x_off * 2, endian)? as f32;
-                                let cy = read_i16(tiff_buf, raw_bytes_start + y_off * 2, endian)? as f32;
-                                let bw = read_u16(tiff_buf, raw_bytes_start + widths_off * 2, endian)? as f32;
-                                let bh = read_u16(tiff_buf, raw_bytes_start + heights_off * 2, endian)? as f32;
+                                let cx =
+                                    read_i16(tiff_buf, raw_bytes_start + x_off * 2, endian)? as f32;
+                                let cy =
+                                    read_i16(tiff_buf, raw_bytes_start + y_off * 2, endian)? as f32;
+                                let bw =
+                                    read_u16(tiff_buf, raw_bytes_start + widths_off * 2, endian)?
+                                        as f32;
+                                let bh =
+                                    read_u16(tiff_buf, raw_bytes_start + heights_off * 2, endian)?
+                                        as f32;
                                 return Some(FocusPoint {
                                     norm_x: (0.5 + cx / af_w).clamp(0.0, 1.0),
                                     norm_y: (0.5 - cy / af_h).clamp(0.0, 1.0),
@@ -397,10 +402,10 @@ pub mod canon {
 /// Fujifilm RAF / JPEG MakerNote handler (`FocusPixel` tag `0x1023`).
 pub mod fujifilm {
     use super::tiff_reader::{
-        image_dimensions_from_exif, iter_ifd, read_maker_note, read_u16_array, read_u32, Endian,
+        Endian, image_dimensions_from_exif, iter_ifd, read_maker_note, read_u16_array, read_u32,
     };
-    use rawsuite_pick_core::model::FocusPoint;
     use exif::Exif;
+    use rawsuite_pick_core::model::FocusPoint;
 
     const TAG_FOCUS_PIXEL: u16 = 0x1023;
 
@@ -437,8 +442,8 @@ pub mod fujifilm {
 /// Standard EXIF `SubjectArea` (`0x9214`) fallback (Apple, Leica, Pentax, standard JPEGs).
 pub mod standard {
     use super::tiff_reader::image_dimensions_from_exif;
-    use rawsuite_pick_core::model::FocusPoint;
     use exif::{Exif, In, Tag};
+    use rawsuite_pick_core::model::FocusPoint;
 
     pub fn extract_subject_area(exif: &Exif) -> Option<FocusPoint> {
         let field = exif.get_field(Tag::SubjectArea, In::PRIMARY)?;
@@ -452,9 +457,10 @@ pub mod standard {
         let v3 = field.value.get_uint(3).map(|v| v as f32);
 
         let (box_w, box_h) = match (v2, v3) {
-            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
-                (Some((w / iw).clamp(0.01, 0.5)), Some((h / ih).clamp(0.01, 0.5)))
-            }
+            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => (
+                Some((w / iw).clamp(0.01, 0.5)),
+                Some((h / ih).clamp(0.01, 0.5)),
+            ),
             (Some(diam), None) if diam > 0.0 => (
                 Some((diam / iw).clamp(0.01, 0.5)),
                 Some((diam / ih).clamp(0.01, 0.5)),

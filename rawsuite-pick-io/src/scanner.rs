@@ -1,18 +1,24 @@
 //! Parallel folder scanning and bounded-header EXIF indexing.
 
-use rawsuite_pick_core::model::{ExifSummary, ImageEntry, SortMode};
 use crate::raw_preview::{format_shutter, read_raw_exif_summary};
 use exif::{In, Reader, Tag, Value};
+use rawsuite_pick_core::model::{ExifSummary, ImageEntry, SortMode};
 use rayon::prelude::*;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-const STANDARD_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif", "ico"];
+const STANDARD_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif", "ico",
+];
 const RAW_EXTENSIONS: &[&str] = &[
     "arw", "cr2", "cr3", "crw", "nef", "nrw", "raf", "orf", "ori", "rw2", "dng", "pef", "srw",
     "erf", "rwl", "3fr", "fff", "iiq", "kdc", "mef", "mos", "mrw", "x3f",
+];
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "mov", "m4v", "avi", "mkv", "webm", "mts", "m2ts", "mpg", "mpeg", "3gp", "wmv", "flv",
+    "vob", "ogv",
 ];
 
 pub fn is_raw_extension(ext_lower: &str) -> bool {
@@ -20,7 +26,13 @@ pub fn is_raw_extension(ext_lower: &str) -> bool {
 }
 
 pub fn is_supported_extension(ext_lower: &str) -> bool {
-    STANDARD_EXTENSIONS.contains(&ext_lower) || RAW_EXTENSIONS.contains(&ext_lower)
+    STANDARD_EXTENSIONS.contains(&ext_lower)
+        || RAW_EXTENSIONS.contains(&ext_lower)
+        || VIDEO_EXTENSIONS.contains(&ext_lower)
+}
+
+pub fn is_video_extension(ext_lower: &str) -> bool {
+    VIDEO_EXTENSIONS.contains(&ext_lower)
 }
 
 /// Walks a folder rapidly to list supported files without blocking on per-file EXIF parsing.
@@ -72,6 +84,13 @@ pub fn scan_folder(folder: &Path, recursive: bool) -> Vec<ImageEntry> {
 
 /// Extracts EXIF metadata for a single file using bounded header reads.
 pub fn extract_exif_summary(path: &Path, is_raw: bool) -> ExifSummary {
+    if path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| is_video_extension(&ext.to_ascii_lowercase()))
+    {
+        return ExifSummary::default();
+    }
     if is_raw {
         read_raw_exif_summary(path)
     } else {
@@ -92,6 +111,7 @@ fn build_entry_fast(id: u64, path: PathBuf) -> Option<ImageEntry> {
         .map(|s| s.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     let is_raw = is_raw_extension(&extension_lower);
+    let is_video = is_video_extension(&extension_lower);
 
     Some(ImageEntry {
         id,
@@ -99,6 +119,7 @@ fn build_entry_fast(id: u64, path: PathBuf) -> Option<ImageEntry> {
         file_name,
         extension_lower,
         is_raw,
+        is_video,
         file_size,
         modified_epoch_secs,
         exif: ExifSummary::default(),
@@ -164,7 +185,8 @@ pub fn populate_summary_from_kamadak(exif: &exif::Exif, summary: &mut ExifSummar
             }
         }
     }
-    if let Some(f) = exif.get_field(Tag::DateTimeOriginal, In::PRIMARY)
+    if let Some(f) = exif
+        .get_field(Tag::DateTimeOriginal, In::PRIMARY)
         .or_else(|| exif.get_field(Tag::DateTime, In::PRIMARY))
     {
         summary.capture_time = Some(clean_exif_string(&f.display_value().to_string()));
@@ -189,20 +211,48 @@ pub fn sort_entries(entries: &mut [ImageEntry], mode: SortMode) {
             .as_deref()
             .unwrap_or("")
             .cmp(b.exif.capture_time.as_deref().unwrap_or(""))
-            .then_with(|| a.file_name.to_ascii_lowercase().cmp(&b.file_name.to_ascii_lowercase())),
-        SortMode::FileSizeDesc => b
-            .file_size
-            .cmp(&a.file_size)
-            .then_with(|| a.file_name.to_ascii_lowercase().cmp(&b.file_name.to_ascii_lowercase())),
-        SortMode::RatingDesc => b
-            .rating
-            .cmp(&a.rating)
-            .then_with(|| a.file_name.to_ascii_lowercase().cmp(&b.file_name.to_ascii_lowercase())),
+            .then_with(|| {
+                a.file_name
+                    .to_ascii_lowercase()
+                    .cmp(&b.file_name.to_ascii_lowercase())
+            }),
+        SortMode::FileSizeDesc => b.file_size.cmp(&a.file_size).then_with(|| {
+            a.file_name
+                .to_ascii_lowercase()
+                .cmp(&b.file_name.to_ascii_lowercase())
+        }),
+        SortMode::RatingDesc => b.rating.cmp(&a.rating).then_with(|| {
+            a.file_name
+                .to_ascii_lowercase()
+                .cmp(&b.file_name.to_ascii_lowercase())
+        }),
         SortMode::FlagStatus => flag_rank(a.flag)
             .cmp(&flag_rank(b.flag))
             .then_with(|| b.rating.cmp(&a.rating))
-            .then_with(|| a.file_name.to_ascii_lowercase().cmp(&b.file_name.to_ascii_lowercase())),
+            .then_with(|| {
+                a.file_name
+                    .to_ascii_lowercase()
+                    .cmp(&b.file_name.to_ascii_lowercase())
+            }),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_extensions_are_included_in_folder_navigation() {
+        for extension in [
+            "mp4", "mov", "m4v", "avi", "mkv", "webm", "mts", "m2ts", "mpg", "mpeg", "3gp", "wmv",
+            "flv", "vob", "ogv",
+        ] {
+            assert!(is_supported_extension(extension));
+            assert!(is_video_extension(extension));
+            assert!(!is_raw_extension(extension));
+        }
+        assert!(!is_video_extension("jpg"));
+    }
 }
 
 fn flag_rank(flag: rawsuite_pick_core::model::CullFlag) -> u8 {

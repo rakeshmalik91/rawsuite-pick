@@ -227,6 +227,7 @@ pub struct ImageEntry {
     pub file_name: String,
     pub extension_lower: String,
     pub is_raw: bool,
+    pub is_video: bool,
     pub file_size: u64,
     pub modified_epoch_secs: u64,
     pub exif: ExifSummary,

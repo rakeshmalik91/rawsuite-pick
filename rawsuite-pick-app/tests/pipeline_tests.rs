@@ -1,13 +1,13 @@
-use rawsuite_pick_io::decoder::{compute_stats, decode_main_image, decode_thumbnail};
+use rawsuite_pick_app::single_instance::{InstanceStart, acquire_or_forward};
 use rawsuite_pick_core::model::{CullFlag, DecodeTier, DecodedFrame, TrashBatchKind};
+use rawsuite_pick_io::decoder::{compute_stats, decode_main_image, decode_thumbnail};
 use rawsuite_pick_io::persistence::{
-    apply_session_to_entries, export_xmp_sidecars, load_folder_session, save_folder_session,
-    AppPaths,
+    AppPaths, apply_session_to_entries, export_xmp_sidecars, load_folder_session,
+    save_folder_session,
 };
 use rawsuite_pick_io::pipeline::ByteLruCache;
-use rawsuite_pick_io::raw_preview::{extract_embedded_jpeg, EmbeddedJpegTarget};
+use rawsuite_pick_io::raw_preview::{EmbeddedJpegTarget, extract_embedded_jpeg};
 use rawsuite_pick_io::scanner::{scan_folder, scan_folder_fast};
-use rawsuite_pick_app::single_instance::{acquire_or_forward, InstanceStart};
 use rawsuite_pick_io::trash_ops::{collect_trash_targets, move_paths_to_trash};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,15 +19,28 @@ fn test_images_dir() -> PathBuf {
 #[test]
 fn scan_test_images_finds_raw_and_standard() {
     let dir = test_images_dir();
-    assert!(dir.is_dir(), "expected resources/test-images directory to exist");
+    assert!(
+        dir.is_dir(),
+        "expected resources/test-images directory to exist"
+    );
     let fast_entries = scan_folder_fast(&dir, false);
-    assert_eq!(fast_entries.len(), 10, "expected 10 supported test images (3 RAW + 7 standard)");
+    assert_eq!(
+        fast_entries.len(),
+        10,
+        "expected 10 supported test images (3 RAW + 7 standard)"
+    );
     let entries = scan_folder(&dir, false);
     assert_eq!(entries.len(), fast_entries.len());
     let raw_count = entries.iter().filter(|e| e.is_raw).count();
     let std_count = entries.iter().filter(|e| !e.is_raw).count();
-    assert_eq!(raw_count, 3, "expected 3 RAW files (ARW + DNG + NEF) in test-images");
-    assert_eq!(std_count, 7, "expected 7 standard image files in test-images");
+    assert_eq!(
+        raw_count, 3,
+        "expected 3 RAW files (ARW + DNG + NEF) in test-images"
+    );
+    assert_eq!(
+        std_count, 7,
+        "expected 7 standard image files in test-images"
+    );
 }
 
 #[test]
@@ -58,13 +71,18 @@ fn raw_embedded_jpeg_seek_extraction_fast_thumb_and_largest() {
 #[test]
 fn decode_raw_jpeg_pano_and_png_successfully() {
     let dir = test_images_dir();
-    assert!(dir.is_dir(), "expected resources/test-images directory to exist");
+    assert!(
+        dir.is_dir(),
+        "expected resources/test-images directory to exist"
+    );
 
-    let tmp_cache = std::env::temp_dir().join(format!("rawsuite_pick_tcache_{}", std::process::id()));
+    let tmp_cache =
+        std::env::temp_dir().join(format!("rawsuite_pick_tcache_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_cache);
 
     let arw = dir.join("DSC00706.ARW");
-    let thumb = decode_thumbnail(&arw, "test-arw-fp", 320, Some(&tmp_cache), None).expect("arw thumb");
+    let thumb =
+        decode_thumbnail(&arw, "test-arw-fp", 320, Some(&tmp_cache), None).expect("arw thumb");
     assert!(thumb.width <= 320 && thumb.height <= 320);
     assert_eq!(thumb.rgba.len(), (thumb.width * thumb.height * 4) as usize);
 
@@ -74,7 +92,8 @@ fn decode_raw_jpeg_pano_and_png_successfully() {
     assert_eq!(thumb_cached.source_kind, "Disk Thumb Cache");
     assert_eq!(thumb_cached.width, thumb.width);
 
-    let preview = decode_main_image(&arw, DecodeTier::Preview, 16384, 3200, None).expect("arw preview");
+    let preview =
+        decode_main_image(&arw, DecodeTier::Preview, 16384, 3200, None).expect("arw preview");
     assert!(preview.width <= 3200 && preview.height <= 3200);
     let stats = preview.stats.expect("stats computed");
     assert!(stats.sharpness_score > 0.0);
@@ -95,21 +114,26 @@ fn decode_raw_jpeg_pano_and_png_successfully() {
     }
 
     let png = dir.join("IMG_6961.PNG");
-    let png_frame = decode_main_image(&png, DecodeTier::Preview, 16384, 3200, None).expect("png decode");
+    let png_frame =
+        decode_main_image(&png, DecodeTier::Preview, 16384, 3200, None).expect("png decode");
     assert_eq!(png_frame.width, 2388);
     assert_eq!(png_frame.height, 1668);
 
     let dng = dir.join("DSC09932-Enhanced-NR.dng");
-    let dng_thumb = decode_thumbnail(&dng, "test-dng-fp", 320, Some(&tmp_cache), None).expect("dng thumb");
+    let dng_thumb =
+        decode_thumbnail(&dng, "test-dng-fp", 320, Some(&tmp_cache), None).expect("dng thumb");
     assert!(dng_thumb.width > 0 && dng_thumb.height > 0);
-    let dng_full = decode_main_image(&dng, DecodeTier::FullRes, 16384, 3200, None).expect("dng fullres");
+    let dng_full =
+        decode_main_image(&dng, DecodeTier::FullRes, 16384, 3200, None).expect("dng fullres");
     assert_eq!(dng_full.source_width, 9504);
     assert_eq!(dng_full.source_height, 6336);
 
     let nef = dir.join("DSC_7278.NEF");
-    let nef_thumb = decode_thumbnail(&nef, "test-nef-fp", 320, Some(&tmp_cache), None).expect("nef thumb");
+    let nef_thumb =
+        decode_thumbnail(&nef, "test-nef-fp", 320, Some(&tmp_cache), None).expect("nef thumb");
     assert!(nef_thumb.width > 0 && nef_thumb.height > 0);
-    let nef_preview = decode_main_image(&nef, DecodeTier::Preview, 16384, 3200, None).expect("nef preview");
+    let nef_preview =
+        decode_main_image(&nef, DecodeTier::Preview, 16384, 3200, None).expect("nef preview");
     assert!(nef_preview.width > 0 && nef_preview.height > 0);
 
     let _ = std::fs::remove_dir_all(&tmp_cache);
@@ -135,11 +159,21 @@ fn session_last_selected_file_roundtrip_persists_across_reloads() {
     entries[2].rating = 4;
     let expected_name = entries[2].file_name.clone();
 
-    save_folder_session(&paths, &dir, &entries, &[], true, Some(expected_name.clone()))
-        .expect("save folder session");
+    save_folder_session(
+        &paths,
+        &dir,
+        &entries,
+        &[],
+        true,
+        Some(expected_name.clone()),
+    )
+    .expect("save folder session");
 
     let loaded = load_folder_session(&paths, &dir);
-    assert_eq!(loaded.last_selected_file.as_deref(), Some(expected_name.as_str()));
+    assert_eq!(
+        loaded.last_selected_file.as_deref(),
+        Some(expected_name.as_str())
+    );
     assert!(loaded.auto_advance);
 
     let mut fresh = scan_folder_fast(&dir, false);
@@ -199,6 +233,7 @@ fn session_persistence_and_xmp_export_roundtrip() {
         file_name: "IMG_0001.JPG".to_string(),
         extension_lower: "jpg".to_string(),
         is_raw: false,
+        is_video: false,
         file_size: 5,
         modified_epoch_secs: 0,
         exif: Default::default(),
@@ -363,14 +398,25 @@ fn decode_all_test_images_preview_and_one_full_raw() {
 #[test]
 fn extract_focus_point_from_test_images_and_bounds() {
     let dir = test_images_dir();
-    assert!(dir.is_dir(), "expected resources/test-images directory to exist");
+    assert!(
+        dir.is_dir(),
+        "expected resources/test-images directory to exist"
+    );
     let entries = scan_folder_fast(&dir, false);
     let mut found_arw = false;
     for entry in &entries {
         let summary = rawsuite_pick_io::scanner::extract_exif_summary(&entry.path, entry.is_raw);
         if let Some(fp) = summary.focus_point {
-            assert!((0.0..=1.0).contains(&fp.norm_x), "norm_x out of bounds for {}", entry.file_name);
-            assert!((0.0..=1.0).contains(&fp.norm_y), "norm_y out of bounds for {}", entry.file_name);
+            assert!(
+                (0.0..=1.0).contains(&fp.norm_x),
+                "norm_x out of bounds for {}",
+                entry.file_name
+            );
+            assert!(
+                (0.0..=1.0).contains(&fp.norm_y),
+                "norm_y out of bounds for {}",
+                entry.file_name
+            );
             if entry.file_name == "DSC00706.ARW" {
                 found_arw = true;
             }

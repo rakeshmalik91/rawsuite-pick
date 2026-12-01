@@ -29,8 +29,10 @@ On launch (unless `--no-splash` is passed), `RawSuitePickApp::render_splash_over
    - **Grid (`G`)**: Virtualized `ScrollArea::show_rows` multi-column contact sheet with visible-range priority decoding and per-card quick Pick/Reject buttons.
    - **2-Up Compare (`C`)**: Split-screen GPU comparison between `PINNED A` and `LIVE B`.
 3. **Right Inspector (`I`)**: Live RGB + Luminance histogram, Laplacian sharpness score bar, highlight/shadow clipping percentages, EV exposure trim slider, full EXIF metadata + pipeline timing table, live RAM/VRAM memory budget readout, batch safe-trash controls, Copy Picks / Export XMP buttons, and Recycle Bin activity log.
-4. **Bottom Filmstrip**: Smooth horizontal virtualized thumbnail strip with mouse-wheel horizontal scroll, auto-centering, flag badges, `RAW` tags, and star indicators.
-5. **Fullscreen (`F11`)**: Expands the image/grid to the full viewport and replaces fixed chrome with large touch controls for navigation, zoom, views, flags, and ratings. Folders, Inspector, Filmstrip, and Workspaces open as movable, resizable floating windows; `Esc` or `Exit` returns to the regular layout.
+4. **Bottom Filmstrip**: Smooth horizontal virtualized thumbnail strip with mouse-wheel horizontal scroll, auto-centering, flag badges, `RAW` tags, video badges, and star indicators.
+5. **Video Playback**: MP4, MOV, M4V, AVI, MKV, WebM, MTS/M2TS, MPG/MPEG, 3GP, WMV, FLV, VOB, and OGV files appear in folder navigation and play in Loupe. Playback uses FFmpeg/FFprobe from `PATH`, or paths provided through `RAWSUITE_FFMPEG` and `RAWSUITE_FFPROBE`; playback is silent.
+6. **Fullscreen (`F11`)**: Expands the image/grid to the full viewport and replaces fixed chrome with large touch controls for navigation, zoom, views, flags, and ratings. Folders, Inspector, Filmstrip, and Workspaces open as movable, resizable floating windows; `Esc` or `Exit` returns to the regular layout.
+7. **System Tray**: Minimizing the window hides it to the tray. Click the tray icon or choose Open to restore it; choose Exit in the tray menu to close the app.
 
 ## Keyboard Shortcuts
 
@@ -53,3 +55,4 @@ On launch (unless `--no-splash` is passed), `RawSuitePickApp::render_splash_over
 | `I` / `A` | Toggle Inspector / Auto-Advance |
 | `F11` / `Esc` | Enter fullscreen / exit fullscreen |
 | `F1` / `?` | Toggle keyboard shortcut modal |
+| Settings → Workspace | Enable horizontal swipe navigation (off by default) |

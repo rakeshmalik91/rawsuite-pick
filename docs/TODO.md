@@ -9,10 +9,10 @@
 
 ### 30-11-2026
 
-- [ ] make Pick & Develop dockable in system tray, so thay can be switched between easily 
-- [ ] make Pick support videos as well
-- [ ] make the fullscreen dock movable for both apps (Pick & Develop)
-- [ ] make swipe to navigate disabled by default and add toggle for it inside settings for both apps (Pick & Develop)
+- [x] make Pick & Develop dockable in system tray, so thay can be switched between easily
+- [x] make Pick support videos as well
+- [x] make the fullscreen dock movable for both apps (Pick & Develop)
+- [x] make swipe to navigate disabled by default and add toggle for it inside settings for both apps (Pick & Develop)
 
 ### 28-11-2026
 

@@ -140,8 +140,7 @@ pub fn export_image(
         }
     }
 
-    let file =
-        File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?;
+    let file = File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?;
     let writer = BufWriter::new(file);
 
     match format {
@@ -168,9 +167,8 @@ pub fn export_image(
                 rgb16.push((px[1] as u16) * 257);
                 rgb16.push((px[2] as u16) * 257);
             }
-            let byte_slice: &[u8] = unsafe {
-                std::slice::from_raw_parts(rgb16.as_ptr() as *const u8, rgb16.len() * 2)
-            };
+            let byte_slice: &[u8] =
+                unsafe { std::slice::from_raw_parts(rgb16.as_ptr() as *const u8, rgb16.len() * 2) };
             let encoder = TiffEncoder::new(writer);
             encoder
                 .write_image(byte_slice, width, height, ExtendedColorType::Rgb16)
@@ -482,7 +480,8 @@ mod tests {
 
     #[test]
     fn export_tiny_image_and_embed_exif() {
-        let dir = std::env::temp_dir().join(format!("rawsuite_pick_export_test_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rawsuite_pick_export_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let w = 2u32;
         let h = 2u32;
@@ -517,12 +516,26 @@ mod tests {
         let jpg_exif = Reader::new()
             .read_from_container(&mut BufReader::new(File::open(&jpg).unwrap()))
             .unwrap();
-        assert!(jpg_exif.get_field(Tag::Make, In::PRIMARY).unwrap().display_value().to_string().contains("SONY"));
+        assert!(
+            jpg_exif
+                .get_field(Tag::Make, In::PRIMARY)
+                .unwrap()
+                .display_value()
+                .to_string()
+                .contains("SONY")
+        );
 
         let png_exif = Reader::new()
             .read_from_container(&mut BufReader::new(File::open(&png).unwrap()))
             .unwrap();
-        assert!(png_exif.get_field(Tag::Make, In::PRIMARY).unwrap().display_value().to_string().contains("SONY"));
+        assert!(
+            png_exif
+                .get_field(Tag::Make, In::PRIMARY)
+                .unwrap()
+                .display_value()
+                .to_string()
+                .contains("SONY")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

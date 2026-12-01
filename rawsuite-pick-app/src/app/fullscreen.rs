@@ -189,6 +189,7 @@ impl RawSuitePickApp {
             .default_pos(Pos2::new(left, screen.top() + 82.0))
             .default_size(Vec2::new(290.0, 460.0))
             .resizable(true)
+            .movable(true)
             .open(&mut folders_open)
             .show(ctx, |ui| self.render_folder_tree_panel(ui, ctx));
         self.fullscreen_panels.folders_open = folders_open;
@@ -199,6 +200,7 @@ impl RawSuitePickApp {
             .default_pos(Pos2::new(right, screen.top() + 82.0))
             .default_size(Vec2::new(310.0, 500.0))
             .resizable(true)
+            .movable(true)
             .open(&mut inspector_open)
             .show(ctx, |ui| self.render_right_inspector(ui));
         self.fullscreen_panels.inspector_open = inspector_open;
@@ -209,6 +211,7 @@ impl RawSuitePickApp {
             .default_pos(Pos2::new(left, bottom))
             .default_size(Vec2::new((screen.width() * 0.6).clamp(320.0, 900.0), 220.0))
             .resizable(true)
+            .movable(true)
             .open(&mut filmstrip_open)
             .show(ctx, |ui| self.render_filmstrip(ui));
         self.fullscreen_panels.filmstrip_open = filmstrip_open;
@@ -219,6 +222,7 @@ impl RawSuitePickApp {
             .default_pos(Pos2::new(tabs_left, screen.top() + 82.0))
             .default_size(Vec2::new(420.0, 120.0))
             .resizable(true)
+            .movable(true)
             .open(&mut tabs_open)
             .show(ctx, |ui| self.render_tab_bar(ui, ctx));
         self.fullscreen_panels.tabs_open = tabs_open;

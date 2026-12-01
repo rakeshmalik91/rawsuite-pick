@@ -13,7 +13,7 @@ impl RawSuitePickApp {
                     ui.add_space(10.0);
                     ui.heading("Open or Drag-and-Drop a Photo / RAW Folder to Begin Culling");
                     ui.label(
-                        RichText::new("Supports Sony ARW, Canon CR2/CR3, Nikon NEF, Fuji RAF, DNG, JPEG, PNG, WebP, TIFF")
+                        RichText::new("Supports camera RAW, JPEG, PNG, WebP, TIFF, MP4, MOV, AVI, MKV, and WebM")
                             .color(Color32::from_rgb(148, 163, 184)),
                     );
                 });
@@ -129,7 +129,8 @@ impl RawSuitePickApp {
                 if self.zoom >= 1.15 {
                     self.trigger_current_decode();
                 }
-            } else if self.fit_mode
+            } else if self.swipe_navigation_enabled
+                && self.fit_mode
                 && scroll_x.abs() > 28.0
                 && self.last_wheel_swipe_at.elapsed() > Duration::from_millis(220)
             {
@@ -147,7 +148,7 @@ impl RawSuitePickApp {
                 self.swipe_triggered = false;
             }
             if resp.dragged() {
-                if self.fit_mode {
+                if self.fit_mode && self.swipe_navigation_enabled {
                     self.swipe_accum_x += resp.drag_delta().x;
                     if !self.swipe_triggered && self.swipe_accum_x.abs() >= 60.0 {
                         if self.swipe_accum_x < 0.0 {
@@ -157,7 +158,7 @@ impl RawSuitePickApp {
                         }
                         self.swipe_triggered = true;
                     }
-                } else {
+                } else if !self.fit_mode {
                     let delta = resp.drag_delta() / rect.size().max(Vec2::splat(1.0));
                     self.pan_norm += delta;
                 }
@@ -171,50 +172,77 @@ impl RawSuitePickApp {
             .rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(12, 15, 22));
 
         if let Some(frame) = frame_opt {
-            let is_preview_fallback = frame.tier == DecodeTier::Thumbnail;
-            let key = GpuImageKey {
-                path: frame.path.clone(),
-                width: frame.width,
-                height: frame.height,
-                is_preview_fallback,
-            };
-            let cb = ViewportPaintCallback::into_paint_callback(
-                rect,
-                ViewportPaintCallback {
-                    slot_id,
-                    viewport_size: rect.size(),
-                    key,
-                    rgba: Arc::clone(&frame.rgba),
-                    zoom: self.zoom,
-                    pan_norm: self.pan_norm,
-                    inspection: self.inspection,
-                },
-            );
-            ui.painter().add(cb);
-
-            if self.show_focus_point {
-                if let Some(fp) = focus_point {
-                    paint_focus_point_box(
-                        &ui.painter().with_clip_rect(rect),
+            if frame.source_kind == "Video" {
+                if let Some(texture) = &self.video_texture {
+                    let vp_size = rect.size().max(Vec2::splat(1.0));
+                    let fit_scale = (vp_size.x / frame.width.max(1) as f32)
+                        .min(vp_size.y / frame.height.max(1) as f32);
+                    let uv_scale = Vec2::new(
+                        frame.width as f32 * fit_scale * self.zoom / vp_size.x,
+                        frame.height as f32 * fit_scale * self.zoom / vp_size.y,
+                    );
+                    let uv_offset = Vec2::splat(0.5) - uv_scale * 0.5 + self.pan_norm;
+                    ui.painter().image(
+                        texture.id(),
                         rect,
-                        frame.width,
-                        frame.height,
-                        self.zoom,
-                        self.pan_norm,
-                        fp,
+                        Rect::from_min_size(Pos2::new(uv_offset.x, uv_offset.y), uv_scale),
+                        Color32::WHITE,
+                    );
+                } else {
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Buffering video...",
+                        FontId::proportional(14.0),
+                        Color32::from_rgb(148, 163, 184),
                     );
                 }
-            }
-
-            if is_preview_fallback {
-                draw_pill(
-                    ui.painter(),
-                    rect.right_top() + Vec2::new(-16.0, 14.0),
-                    egui::Align2::RIGHT_TOP,
-                    "Upgrading full preview...",
-                    Color32::from_rgba_unmultiplied(15, 23, 42, 220),
-                    Color32::from_rgb(56, 189, 248),
+            } else {
+                let is_preview_fallback = frame.tier == DecodeTier::Thumbnail;
+                let key = GpuImageKey {
+                    path: frame.path.clone(),
+                    width: frame.width,
+                    height: frame.height,
+                    is_preview_fallback,
+                };
+                let cb = ViewportPaintCallback::into_paint_callback(
+                    rect,
+                    ViewportPaintCallback {
+                        slot_id,
+                        viewport_size: rect.size(),
+                        key,
+                        rgba: Arc::clone(&frame.rgba),
+                        zoom: self.zoom,
+                        pan_norm: self.pan_norm,
+                        inspection: self.inspection,
+                    },
                 );
+                ui.painter().add(cb);
+
+                if self.show_focus_point {
+                    if let Some(fp) = focus_point {
+                        paint_focus_point_box(
+                            &ui.painter().with_clip_rect(rect),
+                            rect,
+                            frame.width,
+                            frame.height,
+                            self.zoom,
+                            self.pan_norm,
+                            fp,
+                        );
+                    }
+                }
+
+                if is_preview_fallback {
+                    draw_pill(
+                        ui.painter(),
+                        rect.right_top() + Vec2::new(-16.0, 14.0),
+                        egui::Align2::RIGHT_TOP,
+                        "Upgrading full preview...",
+                        Color32::from_rgba_unmultiplied(15, 23, 42, 220),
+                        Color32::from_rgb(56, 189, 248),
+                    );
+                }
             }
         } else if let Some((_, err)) = &self.active_decode_error {
             ui.painter().text(
@@ -228,10 +256,19 @@ impl RawSuitePickApp {
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Decoding image...",
+                if self.active_video_path.is_some() {
+                    "Starting video playback..."
+                } else {
+                    "Decoding image..."
+                },
                 FontId::proportional(14.0),
                 Color32::from_rgb(148, 163, 184),
             );
+        }
+
+        let is_selected_canvas = self.view_mode != ViewMode::Compare || slot_id == 1;
+        if self.active_video_path.is_some() && is_selected_canvas {
+            self.render_video_controls(ui, rect);
         }
 
         if let Some(title) = banner {
@@ -243,6 +280,40 @@ impl RawSuitePickApp {
                 Color32::from_rgba_unmultiplied(11, 15, 24, 210),
                 Color32::from_rgb(226, 232, 240),
             );
+        }
+    }
+
+    fn render_video_controls(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let control_rect = Rect::from_min_max(
+            Pos2::new(rect.left() + 12.0, rect.bottom() - 54.0),
+            Pos2::new(rect.right() - 12.0, rect.bottom() - 12.0),
+        );
+        let mut action = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(control_rect), |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(8, 12, 20, 220))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if self.video_playing {
+                            if ui.small_button("Stop").clicked() {
+                                action = Some(false);
+                            }
+                            ui.label("Playing");
+                        } else if ui.small_button("Play").clicked() {
+                            action = Some(true);
+                        }
+                        if let Some(duration) = self.video_duration {
+                            ui.label(format!("{duration:.1} sec"));
+                        }
+                    });
+                });
+        });
+        match action {
+            Some(true) => self.restart_video(),
+            Some(false) => self.stop_video(),
+            None => {}
         }
     }
 
@@ -298,7 +369,12 @@ impl RawSuitePickApp {
                                 double_clicked = true;
                             }
                             resp.context_menu(|ui| {
-                                render_thumb_context_menu(ui, entry_idx, entry, &mut context_action);
+                                render_thumb_context_menu(
+                                    ui,
+                                    entry_idx,
+                                    entry,
+                                    &mut context_action,
+                                );
                             });
 
                             let border = if is_sel {
@@ -321,9 +397,22 @@ impl RawSuitePickApp {
                                 card_rect.min + Vec2::new(6.0, 6.0),
                                 Pos2::new(card_rect.max.x - 6.0, card_rect.max.y - 34.0),
                             );
-                            if let Some(tex) = self.thumb_textures.get(&entry.path) {
+                            if entry.is_video {
+                                ui.painter().rect_filled(
+                                    img_rect,
+                                    CornerRadius::same(4),
+                                    Color32::from_rgb(25, 32, 46),
+                                );
+                                ui.painter().text(
+                                    img_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "▶ VIDEO",
+                                    FontId::proportional(17.0),
+                                    Color32::from_rgb(147, 197, 253),
+                                );
+                            } else if let Some(tex) = self.thumb_textures.get(&entry.path) {
                                 paint_fit_texture(ui.painter(), img_rect, tex);
-                            } else {
+                            } else if !entry.is_video {
                                 if let Some(cached_frame) =
                                     self.pipeline.get_cached_thumbnail(&entry.path)
                                 {
@@ -458,12 +547,7 @@ impl RawSuitePickApp {
                 open_containing_folder(&path);
             }
             ThumbContextAction::TrashSingle(idx, path) => {
-                if let Some(vis_pos) = self
-                    .tab()
-                    .visible_indices
-                    .iter()
-                    .position(|&i| i == idx)
-                {
+                if let Some(vis_pos) = self.tab().visible_indices.iter().position(|&i| i == idx) {
                     self.select_pos(vis_pos, false);
                 }
                 self.pending_trash_modal = Some(PendingTrashModal {

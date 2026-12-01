@@ -10,8 +10,11 @@ RawSuite: Pick is engineered for instant, zero-glitch image navigation and culli
 - **Ultra-Fast Seek-Based RAW Pipeline**: Reads only the 256 KB header and seeks directly to embedded JPEG previews inside `.ARW`, `.CR2`, `.CR3`, `.NEF`, `.RAF`, `.DNG`, `.ORF`, `.RW2`, and other RAW containers (choosing medium 1616×1080 previews for instant thumbnails and full 60 MP previews for inspection)—plus on-demand 16-bit full RAW sensor demosaicing (`R`) via `rawler`.
 - **Bounded Memory Budgets**: Designed for multi-tab 25,000+ 61 MP workflows with hard LRU caps (`256 MB` thumb RAM, `768 MB` main RAM, `512 MB` main VRAM, `450` UI thumbnail textures, max `2` concurrent heavy 61 MP decodes) and compact `SCJ1` JPEG disk thumbnail caching.
 - **GPU-Accelerated Viewport (`wgpu`)**: Asynchronous `sc-gpu-upload` texture transfers onto your discrete GPU (supporting up to `16384 × 16384` px textures), linear-light EV exposure trim, highlight/shadow clipping alerts (`J`), and real-time Sobel focus peaking (`K`).
+- **Video Browsing**: Browse and play common video files in the Loupe viewer, alongside photos in folder navigation. FFmpeg and FFprobe must be available on `PATH`; `RAWSUITE_FFMPEG` and `RAWSUITE_FFPROBE` can specify executable paths.
 - **Tactile Culling UI & Recycle-Bin Safety**: Large **Flag / Pick (`P`)**, **Unmark (`U`)**, **Reject (`X`)**, and **1–5 Star (`1`–`5`)** controls, Auto-Advance (`A`), **Grid (`G`)**, **2-Up Compare (`C`)**, live RGB+Luma histogram, Laplacian sharpness score, and OS Recycle-Bin-only trash actions (never permanently deletes).
 - **External App Integration**: Configure RawSuite: Develop, Lightroom, and RawSuite - StarStacker in Settings; open the active folder in StarStacker from the inspector or folder-tree context menu.
+- **System Tray**: Minimizing Pick hides it to the tray; click the tray icon or choose Open to restore it. Choose Exit from the tray menu to close the app.
+- **Optional Swipe Navigation**: Horizontal wheel and drag navigation are disabled by default and can be enabled in Settings.
 
 ## Quick Start
 

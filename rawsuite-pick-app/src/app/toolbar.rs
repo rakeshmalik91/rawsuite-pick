@@ -43,57 +43,60 @@ impl RawSuitePickApp {
                     egui::StrokeKind::Inside,
                 );
 
-                ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect.shrink(26.0)), |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(4.0);
-                        if let Some(tex) = &self.splash_logo {
-                            ui.image((tex.id(), Vec2::splat(104.0)));
-                        }
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new("RawSuite: Pick")
-                                .size(30.0)
-                                .strong()
-                                .color(Color32::from_rgb(241, 245, 249)),
-                        );
-                        ui.label(
-                            RichText::new("High-Performance GPU RAW & Photo Culling")
-                                .size(13.5)
-                                .color(Color32::from_rgb(148, 163, 184)),
-                        );
-                        ui.add_space(16.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "GPU: {}   ·   Workers: {} threads",
-                                self.gpu_summary,
-                                self.pipeline.worker_count()
-                            ))
-                            .size(11.5)
-                            .color(Color32::from_rgb(56, 189, 248)),
-                        );
-                        ui.add_space(18.0);
-                        let bar = egui::ProgressBar::new(if scanning {
-                            progress.min(0.88)
-                        } else {
-                            progress
-                        })
-                        .desired_width(360.0)
-                        .fill(Color32::from_rgb(14, 165, 233));
-                        ui.add(bar);
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(stage)
-                                .size(12.0)
-                                .color(Color32::from_rgb(148, 163, 184)),
-                        );
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new("Click or press Space to continue immediately")
-                                .size(11.0)
-                                .color(Color32::from_rgb(100, 116, 139)),
-                        );
-                    });
-                });
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(card_rect.shrink(26.0)),
+                    |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(4.0);
+                            if let Some(tex) = &self.splash_logo {
+                                ui.image((tex.id(), Vec2::splat(104.0)));
+                            }
+                            ui.add_space(12.0);
+                            ui.label(
+                                RichText::new("RawSuite: Pick")
+                                    .size(30.0)
+                                    .strong()
+                                    .color(Color32::from_rgb(241, 245, 249)),
+                            );
+                            ui.label(
+                                RichText::new("High-Performance GPU RAW & Photo Culling")
+                                    .size(13.5)
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.add_space(16.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "GPU: {}   ·   Workers: {} threads",
+                                    self.gpu_summary,
+                                    self.pipeline.worker_count()
+                                ))
+                                .size(11.5)
+                                .color(Color32::from_rgb(56, 189, 248)),
+                            );
+                            ui.add_space(18.0);
+                            let bar = egui::ProgressBar::new(if scanning {
+                                progress.min(0.88)
+                            } else {
+                                progress
+                            })
+                            .desired_width(360.0)
+                            .fill(Color32::from_rgb(14, 165, 233));
+                            ui.add(bar);
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(stage)
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("Click or press Space to continue immediately")
+                                    .size(11.0)
+                                    .color(Color32::from_rgb(100, 116, 139)),
+                            );
+                        });
+                    },
+                );
             });
     }
 
@@ -253,8 +256,7 @@ impl RawSuitePickApp {
                 ui.selectable_value(
                     &mut tab.filter_mode,
                     FilterMode::Picked,
-                    RichText::new(format!("✓ {picked}"))
-                        .color(Color32::from_rgb(52, 211, 153)),
+                    RichText::new(format!("✓ {picked}")).color(Color32::from_rgb(52, 211, 153)),
                 )
                 .on_hover_text(format!("Picked ({picked})"));
                 ui.selectable_value(
@@ -266,8 +268,7 @@ impl RawSuitePickApp {
                 ui.selectable_value(
                     &mut tab.filter_mode,
                     FilterMode::Rejected,
-                    RichText::new(format!("✕ {rejected}"))
-                        .color(Color32::from_rgb(248, 113, 113)),
+                    RichText::new(format!("✕ {rejected}")).color(Color32::from_rgb(248, 113, 113)),
                 )
                 .on_hover_text(format!("Rejected ({rejected})"));
 
@@ -331,7 +332,9 @@ impl RawSuitePickApp {
             ui.toggle_value(&mut self.show_focus_point, "AF")
                 .on_hover_text("Show camera AF focus point box overlay");
             ui.toggle_value(&mut self.subject_tracking_zoom, "Track")
-                .on_hover_text("Center 1:1 zoom (double-click/Z) & navigation on AF subject focus point");
+                .on_hover_text(
+                    "Center 1:1 zoom (double-click/Z) & navigation on AF subject focus point",
+                );
             ui.toggle_value(&mut self.inspection.show_clipping, "Clip")
                 .on_hover_text("Highlight & Shadow clipping overlay [J]");
             ui.toggle_value(&mut self.show_folder_tree, "Tree")
@@ -395,5 +398,4 @@ impl RawSuitePickApp {
             self.trigger_current_decode();
         }
     }
-
 }

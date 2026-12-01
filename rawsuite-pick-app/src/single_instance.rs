@@ -4,7 +4,7 @@
 //! it connects to the running primary instance over loopback TCP, forwards the requested
 //! folder paths + focus command, and exits cleanly.
 
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -162,7 +162,9 @@ fn forward_to_existing(port_path: &Path, cmd: &IpcCommand) -> bool {
     while Instant::now() < deadline {
         if let Ok(addr_str) = fs::read_to_string(port_path) {
             if let Ok(addr) = addr_str.trim().parse::<SocketAddr>() {
-                if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) {
+                if let Ok(mut stream) =
+                    TcpStream::connect_timeout(&addr, Duration::from_millis(400))
+                {
                     if let Ok(json) = serde_json::to_string(cmd) {
                         let _ = stream.write_all(json.as_bytes());
                         let _ = stream.write_all(b"\n");

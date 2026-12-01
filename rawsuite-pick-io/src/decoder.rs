@@ -1,17 +1,17 @@
 //! Multicore SIMD image decoder, EXIF orientation normalizer, JPEG-compressed disk
 //! thumbnail cache (`SCJ1`), and image quality metrics (RGB+Luma histogram, Laplacian sharpness).
 
-use rawsuite_pick_core::model::{DecodeTier, DecodedFrame, ImageStats, Orientation};
-use crate::raw_preview::{decode_via_rawler, extract_embedded_jpeg, EmbeddedJpegTarget};
+use crate::raw_preview::{EmbeddedJpegTarget, decode_via_rawler, extract_embedded_jpeg};
 use fast_image_resize::images::Image as FirImage;
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ExtendedColorType, GenericImageView, ImageReader, RgbaImage};
+use rawsuite_pick_core::model::{DecodeTier, DecodedFrame, ImageStats, Orientation};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
@@ -229,7 +229,8 @@ fn decode_to_rgba_bounded(
     let (oriented_rgba, src_w, src_h, source_kind) = if is_raw {
         if !full_raw {
             if let Some(preview) = extract_embedded_jpeg(path, raw_target) {
-                let (rgba, orig_w, orig_h) = decode_jpeg_bytes_rgba(&preview.jpeg_bytes, cancel_flag)?;
+                let (rgba, orig_w, orig_h) =
+                    decode_jpeg_bytes_rgba(&preview.jpeg_bytes, cancel_flag)?;
                 if require_full_res_raw && orig_w.max(orig_h) < 2048 {
                     let (dyn_img, orient, note) = decode_via_rawler(path, true)?;
                     let (full_w, full_h) = dyn_img.dimensions();
@@ -259,7 +260,8 @@ fn decode_to_rgba_bounded(
             (oriented, ow, oh, note.to_string())
         }
     } else if ext == "jpg" || ext == "jpeg" {
-        let bytes = fs::read(path).map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+        let bytes =
+            fs::read(path).map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
         let orient = detect_jpeg_orientation(&bytes);
         let (rgba, orig_w, orig_h) = decode_jpeg_bytes_rgba(&bytes, cancel_flag)?;
         drop(bytes);
@@ -277,7 +279,12 @@ fn decode_to_rgba_bounded(
         let (orig_w, orig_h) = dyn_img.dimensions();
         let oriented = apply_orientation_rgba(dyn_img.into_rgba8(), orient);
         let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
-        (oriented, ow, oh, format!("{} Decode", ext.to_ascii_uppercase()))
+        (
+            oriented,
+            ow,
+            oh,
+            format!("{} Decode", ext.to_ascii_uppercase()),
+        )
     };
 
     if cancel_flag.is_some_and(|c| c.load(Ordering::Relaxed)) {
@@ -419,9 +426,15 @@ pub fn apply_orientation_rgba(img: RgbaImage, orientation: Orientation) -> RgbaI
         Orientation::FlipHorizontal => DynamicImage::ImageRgba8(img).fliph().into_rgba8(),
         Orientation::Rotate180 => DynamicImage::ImageRgba8(img).rotate180().into_rgba8(),
         Orientation::FlipVertical => DynamicImage::ImageRgba8(img).flipv().into_rgba8(),
-        Orientation::Transpose => DynamicImage::ImageRgba8(img).rotate90().fliph().into_rgba8(),
+        Orientation::Transpose => DynamicImage::ImageRgba8(img)
+            .rotate90()
+            .fliph()
+            .into_rgba8(),
         Orientation::Rotate90 => DynamicImage::ImageRgba8(img).rotate90().into_rgba8(),
-        Orientation::Transverse => DynamicImage::ImageRgba8(img).rotate270().fliph().into_rgba8(),
+        Orientation::Transverse => DynamicImage::ImageRgba8(img)
+            .rotate270()
+            .fliph()
+            .into_rgba8(),
         Orientation::Rotate270 => DynamicImage::ImageRgba8(img).rotate270().into_rgba8(),
     }
 }

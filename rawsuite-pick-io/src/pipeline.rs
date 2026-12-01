@@ -3,17 +3,17 @@
 //! prefetching, heavy-decode concurrency gating, and lazy background EXIF hydration.
 
 use crate::decoder::{decode_main_image, decode_thumbnail};
-use rawsuite_pick_core::model::{DecodeTier, DecodedFrame, ExifSummary};
 use crate::scanner::extract_exif_summary;
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use lru::LruCache;
 use parking_lot::{Condvar, Mutex, RwLock};
+use rawsuite_pick_core::model::{DecodeTier, DecodedFrame, ExifSummary};
 use std::collections::{HashSet, VecDeque};
 use std::hash::Hash;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// Hard RAM cap for decoded 320px thumbnails (256 MB ≈ ~950 RGBA thumbnails; disk cache reloads evicted ones in <1 ms).
 pub const MAX_THUMB_RAM_BYTES: usize = 256 * 1024 * 1024;
@@ -236,9 +236,7 @@ impl ImagePipeline {
 
             std::thread::Builder::new()
                 .name(format!("sc-main-{worker_id}"))
-                .spawn(move || {
-                    Self::main_worker_loop(queue, gate, tx, cache, mirror, ctx, gen_ref)
-                })
+                .spawn(move || Self::main_worker_loop(queue, gate, tx, cache, mirror, ctx, gen_ref))
                 .expect("spawn main worker");
         }
 
@@ -565,11 +563,12 @@ impl ImagePipeline {
             let live_gen = active_generation.load(Ordering::Relaxed);
             let stale_current = task.priority == 0 && task.generation + 1 < live_gen;
             if !stale_current && !task.cancel_flag.load(Ordering::Relaxed) {
-                let _heavy_permit = if matches!(task.tier, DecodeTier::FullRes | DecodeTier::FullRaw) {
-                    Some(HeavyPermit::acquire(&heavy_gate))
-                } else {
-                    None
-                };
+                let _heavy_permit =
+                    if matches!(task.tier, DecodeTier::FullRes | DecodeTier::FullRaw) {
+                        Some(HeavyPermit::acquire(&heavy_gate))
+                    } else {
+                        None
+                    };
 
                 match decode_main_image(
                     &task.path,

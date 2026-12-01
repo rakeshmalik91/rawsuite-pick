@@ -146,11 +146,7 @@ impl RawSuitePickApp {
                             );
                         });
                         ui.add_space(10.0);
-                        ui.add(
-                            egui::ProgressBar::new(frac)
-                                .animate(true)
-                                .show_percentage(),
-                        );
+                        ui.add(egui::ProgressBar::new(frac).animate(true).show_percentage());
                     });
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
@@ -169,25 +165,40 @@ impl RawSuitePickApp {
                         .show(ui, |ui| {
                             for (k, d) in [
                                 ("← / → / Space", "Previous / Next image"),
-                                ("PageUp / PageDown / Home / End", "Jump 10 images or start/end"),
+                                (
+                                    "PageUp / PageDown / Home / End",
+                                    "Jump 10 images or start/end",
+                                ),
                                 ("P / X / U", "Flag (Pick) / Reject / Unmark"),
                                 ("Shift + P / Shift + X", "Unpick / Unreject"),
                                 ("1 .. 5 / 0", "Set 1–5 star rating / Clear rating"),
                                 ("Delete / Backspace", "Move current image to Recycle Bin"),
                                 ("Ctrl + Backspace", "Move all Rejected to Recycle Bin"),
-                                ("Ctrl + Shift + Backspace", "Move all Flagged to Recycle Bin"),
+                                (
+                                    "Ctrl + Shift + Backspace",
+                                    "Move all Flagged to Recycle Bin",
+                                ),
                                 ("Ctrl + Alt + Backspace", "Move all Unmarked to Recycle Bin"),
                                 ("E / G / C", "Loupe / Grid / 2-Up Compare mode"),
                                 ("Shift + C", "Pin current photo as Compare A"),
-                                ("Z / Double-click / F", "Toggle 1:1 (100%) zoom / Fit screen"),
+                                (
+                                    "Z / Double-click / F",
+                                    "Toggle 1:1 (100%) zoom / Fit screen",
+                                ),
                                 ("R", "Toggle Full RAW sensor demosaicing"),
                                 ("K / J", "Toggle GPU Focus Peaking / Clip Warning"),
                                 ("I / B / A", "Toggle Inspector / Filmstrip / Auto-Advance"),
                                 ("F11 / Esc", "Toggle Fullscreen / Exit Fullscreen"),
                                 ("F5", "Refresh active folder"),
                                 ("Swipe Left / Right", "Next / Previous image (when Fit)"),
-                                ("Ctrl + O / Ctrl + T / Ctrl + W", "Open in tab / New tab / Close tab"),
-                                ("Ctrl + E / Ctrl + ,", "Edit in RawSuite: Develop / Settings"),
+                                (
+                                    "Ctrl + O / Ctrl + T / Ctrl + W",
+                                    "Open in tab / New tab / Close tab",
+                                ),
+                                (
+                                    "Ctrl + E / Ctrl + ,",
+                                    "Edit in RawSuite: Develop / Settings",
+                                ),
                             ] {
                                 ui.label(RichText::new(k).monospace().strong());
                                 ui.label(d);
@@ -230,9 +241,13 @@ impl RawSuitePickApp {
                         );
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new(format!("v{} · {}", env!("CARGO_PKG_VERSION"), self.gpu_summary))
-                                .size(11.0)
-                                .weak(),
+                            RichText::new(format!(
+                                "v{} · {}",
+                                env!("CARGO_PKG_VERSION"),
+                                self.gpu_summary
+                            ))
+                            .size(11.0)
+                            .weak(),
                         );
                     });
                 });
@@ -590,6 +605,10 @@ impl RawSuitePickApp {
                                         &mut self.subject_tracking_zoom,
                                         "Subject-tracking zoom on double-click & navigation",
                                     );
+                                    ui.checkbox(
+                                        &mut self.swipe_navigation_enabled,
+                                        "Swipe to navigate between photos",
+                                    );
                                     if ui
                                         .checkbox(
                                             &mut self.load_full_res_on_zoom,
@@ -827,5 +846,4 @@ impl RawSuitePickApp {
             }
         }
     }
-
 }

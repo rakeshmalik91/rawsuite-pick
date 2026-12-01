@@ -1,8 +1,8 @@
 //! Non-destructive session persistence (flags, star ratings, preferences, and trash history)
 //! stored in OS-standard local app data, plus optional XMP sidecar export.
 
-use rawsuite_pick_core::model::{CullFlag, ImageEntry, TrashLogEntry, ViewMode};
 use directories::{BaseDirs, ProjectDirs};
+use rawsuite_pick_core::model::{CullFlag, ImageEntry, TrashLogEntry, ViewMode};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -86,6 +86,8 @@ pub struct UserProfile {
     #[serde(default)]
     pub load_full_res_on_zoom: bool,
     #[serde(default)]
+    pub swipe_navigation_enabled: bool,
+    #[serde(default)]
     pub section_open_states: BTreeMap<String, bool>,
     #[serde(default)]
     pub export_settings: crate::export::ExportSettings,
@@ -117,6 +119,7 @@ impl Default for UserProfile {
             subject_tracking_zoom: false,
             thumb_double_click_app: ThumbDoubleClickTarget::RawSuiteDevelop,
             load_full_res_on_zoom: false,
+            swipe_navigation_enabled: false,
             section_open_states: BTreeMap::new(),
             export_settings: crate::export::ExportSettings::default(),
         }
@@ -152,9 +155,7 @@ fn autodetect_rawsuite_app_path(repository: &str, _install_directory: &str) -> O
     for root in &roots {
         for candidate in [
             root.join(&exe_name),
-            root.join(repository)
-                .join("target/release")
-                .join(&exe_name),
+            root.join(repository).join("target/release").join(&exe_name),
             root.join(repository).join("target/debug").join(&exe_name),
         ] {
             if candidate.is_file() {
@@ -176,9 +177,7 @@ fn autodetect_rawsuite_app_path(repository: &str, _install_directory: &str) -> O
     {
         for env_key in ["LOCALAPPDATA", "ProgramFiles"] {
             if let Some(base) = std::env::var_os(env_key) {
-                let candidate = PathBuf::from(base)
-                    .join(_install_directory)
-                    .join(&exe_name);
+                let candidate = PathBuf::from(base).join(_install_directory).join(&exe_name);
                 if candidate.is_file() {
                     return Some(candidate);
                 }
@@ -221,8 +220,12 @@ pub fn autodetect_lightroom_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         for candidate in [
-            Path::new("/Applications/Adobe Lightroom Classic/Adobe Lightroom Classic.app/Contents/MacOS/Adobe Lightroom Classic"),
-            Path::new("/Applications/Adobe Lightroom CC/Adobe Lightroom.app/Contents/MacOS/Adobe Lightroom"),
+            Path::new(
+                "/Applications/Adobe Lightroom Classic/Adobe Lightroom Classic.app/Contents/MacOS/Adobe Lightroom Classic",
+            ),
+            Path::new(
+                "/Applications/Adobe Lightroom CC/Adobe Lightroom.app/Contents/MacOS/Adobe Lightroom",
+            ),
         ] {
             if candidate.is_file() {
                 return Some(candidate.to_path_buf());
@@ -321,7 +324,9 @@ impl AppPaths {
     }
 
     fn session_file_for(&self, folder: &Path) -> PathBuf {
-        let canonical = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+        let canonical = folder
+            .canonicalize()
+            .unwrap_or_else(|_| folder.to_path_buf());
         let hash = blake3::hash(canonical.to_string_lossy().as_bytes()).to_hex();
         self.sessions_dir.join(format!("{hash}.json"))
     }
@@ -435,7 +440,11 @@ mod tests {
         assert!(def.maximized);
         assert!(def.show_focus_point);
         assert!(!def.subject_tracking_zoom);
-        assert_eq!(def.thumb_double_click_app, ThumbDoubleClickTarget::RawSuiteDevelop);
+        assert!(!def.swipe_navigation_enabled);
+        assert_eq!(
+            def.thumb_double_click_app,
+            ThumbDoubleClickTarget::RawSuiteDevelop
+        );
         assert!(def.lightroom_path.is_none());
         assert!(def.rawsuite_starstacker_path.is_none());
         assert_eq!(def.inspector_width, 275.0);
@@ -448,7 +457,11 @@ mod tests {
         assert_eq!(parsed.window_size, [1280.0, 720.0]);
         assert!(parsed.show_focus_point);
         assert!(!parsed.subject_tracking_zoom);
-        assert_eq!(parsed.thumb_double_click_app, ThumbDoubleClickTarget::RawSuiteDevelop);
+        assert!(!parsed.swipe_navigation_enabled);
+        assert_eq!(
+            parsed.thumb_double_click_app,
+            ThumbDoubleClickTarget::RawSuiteDevelop
+        );
         assert!(parsed.rawsuite_starstacker_path.is_none());
         assert!(parsed.section_open_states.is_empty());
         assert_eq!(parsed.inspector_width, 275.0);
@@ -456,24 +469,39 @@ mod tests {
 
         let mut custom = UserProfile::default();
         custom.subject_tracking_zoom = true;
+        custom.swipe_navigation_enabled = true;
         custom.thumb_double_click_app = ThumbDoubleClickTarget::Lightroom;
         custom.lightroom_path = Some(PathBuf::from("C:/Program Files/Adobe/Lightroom.exe"));
         custom.rawsuite_starstacker_path = Some(PathBuf::from(
             "C:/Program Files/RawSuiteStarStacker/rawsuite-starstacker.exe",
         ));
-        custom.section_open_states.insert("cull_trash".to_string(), false);
-        custom.section_open_states.insert("batch_tools".to_string(), true);
+        custom
+            .section_open_states
+            .insert("cull_trash".to_string(), false);
+        custom
+            .section_open_states
+            .insert("batch_tools".to_string(), true);
         let json = serde_json::to_string(&custom).expect("serialize profile");
         let roundtrip: UserProfile = serde_json::from_str(&json).expect("roundtrip profile");
         assert!(roundtrip.subject_tracking_zoom);
-        assert_eq!(roundtrip.thumb_double_click_app, ThumbDoubleClickTarget::Lightroom);
+        assert!(roundtrip.swipe_navigation_enabled);
+        assert_eq!(
+            roundtrip.thumb_double_click_app,
+            ThumbDoubleClickTarget::Lightroom
+        );
         assert_eq!(roundtrip.lightroom_path, custom.lightroom_path);
         assert_eq!(
             roundtrip.rawsuite_starstacker_path,
             custom.rawsuite_starstacker_path
         );
-        assert_eq!(roundtrip.section_open_states.get("cull_trash"), Some(&false));
-        assert_eq!(roundtrip.section_open_states.get("batch_tools"), Some(&true));
+        assert_eq!(
+            roundtrip.section_open_states.get("cull_trash"),
+            Some(&false)
+        );
+        assert_eq!(
+            roundtrip.section_open_states.get("batch_tools"),
+            Some(&true)
+        );
     }
 
     #[test]
@@ -481,15 +509,17 @@ mod tests {
         let sibling = Path::new("../rawsuite-develop/target/release/rawsuite-develop.exe");
         if sibling.is_file() {
             let detected = autodetect_rawsuite_develop_path();
-            assert!(detected.is_some(), "expected RawSuite: Develop to be auto-detected");
+            assert!(
+                detected.is_some(),
+                "expected RawSuite: Develop to be auto-detected"
+            );
             assert!(detected.unwrap().is_file());
         }
     }
 
     #[test]
     fn autodetect_rawsuite_starstacker_finds_sibling_release_if_present() {
-        let sibling =
-            Path::new("../rawsuite-starstacker/target/release/rawsuite-starstacker.exe");
+        let sibling = Path::new("../rawsuite-starstacker/target/release/rawsuite-starstacker.exe");
         if sibling.is_file() {
             let detected = autodetect_rawsuite_starstacker_path();
             assert!(
@@ -510,10 +540,8 @@ mod tests {
         assert!(parsed.auto_advance);
 
         let paths = AppPaths {
-            sessions_dir: std::env::temp_dir().join(format!(
-                "rawsuite_pick_sess_def_{}",
-                std::process::id()
-            )),
+            sessions_dir: std::env::temp_dir()
+                .join(format!("rawsuite_pick_sess_def_{}", std::process::id())),
             thumb_cache_dir: std::env::temp_dir(),
         };
         let loaded = load_folder_session(&paths, Path::new("Z:/nonexistent_folder_xyz"));

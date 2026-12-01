@@ -6,11 +6,11 @@
 //! - For thumbnails (`EmbeddedJpegTarget::FastThumb`), selects the medium IFD0 preview (e.g., 1616x1080 ~200-500 KB
 //!   in Sony ARW) instead of the 12 MB 60 MP `JpgFromRaw`, cutting thumbnail I/O and RAM by >20x.
 
-use rawsuite_pick_core::model::{ExifSummary, Orientation};
 use image::DynamicImage;
 use rawler::decoders::RawDecodeParams;
 use rawler::imgop::develop::RawDevelop;
 use rawler::rawsource::RawSource;
+use rawsuite_pick_core::model::{ExifSummary, Orientation};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -82,9 +82,7 @@ pub fn extract_embedded_jpeg(path: &Path, target: EmbeddedJpegTarget) -> Option<
                     .copied()
                     .or_else(|| candidates.iter().max_by_key(|&&(_, len)| len).copied())
             }
-            EmbeddedJpegTarget::Largest => {
-                candidates.iter().max_by_key(|&&(_, len)| len).copied()
-            }
+            EmbeddedJpegTarget::Largest => candidates.iter().max_by_key(|&&(_, len)| len).copied(),
         };
 
         if let Some((offset, len)) = chosen {
@@ -132,7 +130,12 @@ fn is_jpeg_at(file: &mut File, offset: usize) -> bool {
     file.read_exact(&mut magic).is_ok() && magic == [0xFF, 0xD8, 0xFF]
 }
 
-fn read_exact_jpeg_at(file: &mut File, file_len: usize, offset: usize, len: usize) -> Option<Vec<u8>> {
+fn read_exact_jpeg_at(
+    file: &mut File,
+    file_len: usize,
+    offset: usize,
+    len: usize,
+) -> Option<Vec<u8>> {
     if len < 2048 || len > MAX_EMBEDDED_JPEG_BYTES || offset.checked_add(len)? > file_len {
         return None;
     }
@@ -152,7 +155,8 @@ pub fn decode_via_rawler(
     full_demosaic: bool,
 ) -> Result<(DynamicImage, Orientation, &'static str), String> {
     let raw_source = RawSource::new(path).map_err(|e| format!("RawSource open error: {e}"))?;
-    let decoder = rawler::get_decoder(&raw_source).map_err(|e| format!("RAW decoder lookup failed: {e}"))?;
+    let decoder =
+        rawler::get_decoder(&raw_source).map_err(|e| format!("RAW decoder lookup failed: {e}"))?;
     let params = RawDecodeParams::default();
 
     let orientation = decoder
@@ -244,11 +248,19 @@ fn collect_tiff_jpeg_candidates(header: &[u8], file_len: usize) -> Vec<(usize, u
 
     let read_u16 = |off: usize| -> Option<u16> {
         let bytes: [u8; 2] = header.get(off..off + 2)?.try_into().ok()?;
-        Some(if le { u16::from_le_bytes(bytes) } else { u16::from_be_bytes(bytes) })
+        Some(if le {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
     };
     let read_u32 = |off: usize| -> Option<u32> {
         let bytes: [u8; 4] = header.get(off..off + 4)?.try_into().ok()?;
-        Some(if le { u32::from_le_bytes(bytes) } else { u32::from_be_bytes(bytes) })
+        Some(if le {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
     };
 
     let Some(first_ifd) = read_u32(4) else {
@@ -258,11 +270,17 @@ fn collect_tiff_jpeg_candidates(header: &[u8], file_len: usize) -> Vec<(usize, u
     let mut visited = Vec::with_capacity(16);
 
     while let Some(ifd_off) = stack.pop() {
-        if ifd_off == 0 || ifd_off + 2 > header.len() || visited.contains(&ifd_off) || visited.len() > 48 {
+        if ifd_off == 0
+            || ifd_off + 2 > header.len()
+            || visited.contains(&ifd_off)
+            || visited.len() > 48
+        {
             continue;
         }
         visited.push(ifd_off);
-        let Some(count) = read_u16(ifd_off) else { continue };
+        let Some(count) = read_u16(ifd_off) else {
+            continue;
+        };
         let count = (count as usize).min(512);
 
         let mut jpg_off: Option<usize> = None;
@@ -272,10 +290,18 @@ fn collect_tiff_jpeg_candidates(header: &[u8], file_len: usize) -> Vec<(usize, u
 
         for i in 0..count {
             let entry_off = ifd_off + 2 + i * 12;
-            let Some(tag) = read_u16(entry_off) else { break };
-            let Some(ty) = read_u16(entry_off + 2) else { break };
-            let Some(cnt) = read_u32(entry_off + 4) else { break };
-            let Some(val_or_off) = read_u32(entry_off + 8) else { break };
+            let Some(tag) = read_u16(entry_off) else {
+                break;
+            };
+            let Some(ty) = read_u16(entry_off + 2) else {
+                break;
+            };
+            let Some(cnt) = read_u32(entry_off + 4) else {
+                break;
+            };
+            let Some(val_or_off) = read_u32(entry_off + 8) else {
+                break;
+            };
 
             match tag {
                 0x0201 => jpg_off = Some(val_or_off as usize),

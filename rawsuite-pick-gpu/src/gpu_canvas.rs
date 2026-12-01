@@ -9,7 +9,7 @@
 //! - Dynamic sampler switching (Linear filtering for fit/zoom-out, Nearest pixel grid at >=250% zoom)
 
 use bytemuck::{Pod, Zeroable};
-use crossbeam_channel::{unbounded, Sender};
+use crossbeam_channel::{Sender, unbounded};
 use eframe::egui;
 use eframe::egui_wgpu::{self, Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu;
@@ -19,8 +19,8 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Hard VRAM cap for main/compare textures (512 MB ≈ ~18 3200px previews or 2 full 61 MP frames).
 pub const MAX_MAIN_VRAM_BYTES: usize = 512 * 1024 * 1024;
@@ -113,7 +113,13 @@ impl VramTextureCache {
         let keys: Vec<GpuImageKey> = self
             .lru
             .iter()
-            .filter_map(|(k, _)| if &k.path == path { Some(k.clone()) } else { None })
+            .filter_map(|(k, _)| {
+                if &k.path == path {
+                    Some(k.clone())
+                } else {
+                    None
+                }
+            })
             .collect();
         for k in keys {
             if let Some(removed) = self.lru.pop(&k) {
@@ -129,7 +135,10 @@ struct SlotUniform {
 }
 
 enum UploadMsg {
-    Upload { key: GpuImageKey, rgba: Arc<Vec<u8>> },
+    Upload {
+        key: GpuImageKey,
+        rgba: Arc<Vec<u8>>,
+    },
     Shutdown,
 }
 

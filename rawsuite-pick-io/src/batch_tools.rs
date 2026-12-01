@@ -1,7 +1,7 @@
 //! Batch folder utilities: date-taken order renaming and exact-byte duplicate detection.
 
-use rawsuite_pick_core::model::{CullFlag, ImageEntry};
 use crate::scanner::extract_exif_summary;
+use rawsuite_pick_core::model::{CullFlag, ImageEntry};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -123,12 +123,9 @@ pub fn execute_rename_plan(plan: &[(PathBuf, PathBuf)]) -> Result<Vec<(PathBuf, 
         }
         let tmp = src.with_file_name(format!(
             ".sc_ren_{i}_{}",
-            src.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("tmp")
+            src.file_name().and_then(|n| n.to_str()).unwrap_or("tmp")
         ));
-        fs::rename(src, &tmp)
-            .map_err(|e| format!("Failed staging {}: {e}", src.display()))?;
+        fs::rename(src, &tmp).map_err(|e| format!("Failed staging {}: {e}", src.display()))?;
         let xmp_src = src.with_extension("xmp");
         if xmp_src.is_file() {
             let xmp_tmp = tmp.with_extension("xmp");
@@ -144,8 +141,7 @@ pub fn execute_rename_plan(plan: &[(PathBuf, PathBuf)]) -> Result<Vec<(PathBuf, 
             let _ = fs::rename(&tmp, &orig_src);
             return Err(format!("Destination already exists: {}", dst.display()));
         }
-        fs::rename(&tmp, &dst)
-            .map_err(|e| format!("Failed renaming to {}: {e}", dst.display()))?;
+        fs::rename(&tmp, &dst).map_err(|e| format!("Failed renaming to {}: {e}", dst.display()))?;
         let xmp_tmp = tmp.with_extension("xmp");
         if xmp_tmp.is_file() {
             let _ = fs::rename(&xmp_tmp, dst.with_extension("xmp"));
@@ -214,7 +210,11 @@ pub fn find_exact_duplicates(entries: &[ImageEntry]) -> DuplicateScanResult {
             keep_priority(ea)
                 .cmp(&keep_priority(eb))
                 .then_with(|| ea.file_name.len().cmp(&eb.file_name.len()))
-                .then_with(|| ea.file_name.to_ascii_lowercase().cmp(&eb.file_name.to_ascii_lowercase()))
+                .then_with(|| {
+                    ea.file_name
+                        .to_ascii_lowercase()
+                        .cmp(&eb.file_name.to_ascii_lowercase())
+                })
         });
 
         for &dup_idx in group.iter().skip(1) {
@@ -236,11 +236,12 @@ fn keep_priority(e: &ImageEntry) -> (u8, u8, u8) {
         CullFlag::Rejected => 2,
     };
     let rating_rank = 5u8.saturating_sub(e.rating.min(5));
-    let copy_penalty = if e.file_name.contains(" (") || e.file_name.to_ascii_lowercase().contains("copy") {
-        1
-    } else {
-        0
-    };
+    let copy_penalty =
+        if e.file_name.contains(" (") || e.file_name.to_ascii_lowercase().contains("copy") {
+            1
+        } else {
+            0
+        };
     (flag_rank, rating_rank, copy_penalty)
 }
 
@@ -263,13 +264,21 @@ mod tests {
     use super::*;
     use rawsuite_pick_core::model::ExifSummary;
 
-    fn entry_with_capture(id: u64, dir: &Path, name: &str, capture: Option<&str>, mtime: u64, size: u64) -> ImageEntry {
+    fn entry_with_capture(
+        id: u64,
+        dir: &Path,
+        name: &str,
+        capture: Option<&str>,
+        mtime: u64,
+        size: u64,
+    ) -> ImageEntry {
         ImageEntry {
             id,
             path: dir.join(name),
             file_name: name.to_string(),
             extension_lower: "arw".to_string(),
             is_raw: true,
+            is_video: false,
             file_size: size,
             modified_epoch_secs: mtime,
             exif: ExifSummary {
@@ -293,7 +302,14 @@ mod tests {
         fs::write(tmp.join("DSC0001 (2).ARW"), b"third").unwrap();
 
         let entries = vec![
-            entry_with_capture(1, &tmp, "DSC0001 (2).ARW", Some("2026-11-20 10:02:00"), 300, 5),
+            entry_with_capture(
+                1,
+                &tmp,
+                "DSC0001 (2).ARW",
+                Some("2026-11-20 10:02:00"),
+                300,
+                5,
+            ),
             entry_with_capture(2, &tmp, "DSC0001.ARW", Some("2026-11-20 10:01:00"), 200, 6),
             entry_with_capture(3, &tmp, "DSC09999.ARW", Some("2026-11-20 10:00:00"), 100, 5),
         ];

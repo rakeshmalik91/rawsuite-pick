@@ -115,7 +115,13 @@ impl RawSuitePickApp {
                                 kv_row(
                                     ui,
                                     "Type",
-                                    if entry.is_raw { "RAW Camera" } else { "Standard Image" },
+                                    if entry.is_video {
+                                        "Video"
+                                    } else if entry.is_raw {
+                                        "RAW Camera"
+                                    } else {
+                                        "Standard Image"
+                                    },
                                 );
                                 kv_row(
                                     ui,
@@ -877,5 +883,4 @@ impl RawSuitePickApp {
             });
         });
     }
-
 }

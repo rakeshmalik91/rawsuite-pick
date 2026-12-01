@@ -2,36 +2,40 @@
 //! IPC handling, GPU darkroom viewport, virtualized filmstrip/grid, large Flag/Reject/Star
 //! controls, and Recycle-Bin-safe trash modal.
 
-use rawsuite_pick_io::batch_tools::{
-    execute_rename_plan, find_exact_duplicates, plan_date_taken_renames, DuplicateScanResult,
+use crate::single_instance::{IpcCommand, SingleInstanceGuard};
+use crossbeam_channel::{Receiver, unbounded};
+use eframe::egui::{
+    self, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2,
 };
-use rawsuite_pick_gpu::gpu_canvas::{
-    GpuImageKey, GpuUploaderHandle, GpuViewportState, InspectionSettings, ViewportPaintCallback,
-    MAX_MAIN_VRAM_BYTES,
-};
+use lru::LruCache;
 use rawsuite_pick_core::model::{
     CullFlag, DecodeTier, DecodedFrame, FilterMode, FocusPoint, ImageEntry, ImageStats,
     MemoryBudgetStats, SortMode, TrashBatchKind, TrashLogEntry, ViewMode,
 };
-use rawsuite_pick_io::persistence::{
-    apply_session_to_entries, autodetect_rawsuite_develop_path,
-    autodetect_rawsuite_starstacker_path, autodetect_lightroom_path, export_xmp_sidecars,
-    load_folder_session, save_folder_session, save_user_profile, AppPaths, ThumbDoubleClickTarget,
-    UserProfile,
+use rawsuite_pick_gpu::gpu_canvas::{
+    GpuImageKey, GpuUploaderHandle, GpuViewportState, InspectionSettings, MAX_MAIN_VRAM_BYTES,
+    ViewportPaintCallback,
+};
+use rawsuite_pick_io::batch_tools::{
+    DuplicateScanResult, execute_rename_plan, find_exact_duplicates, plan_date_taken_renames,
 };
 use rawsuite_pick_io::export::{
     ExportFormat, ExportFormatKind, ExportSettings, ExportTargetDirMode, copy_exif_from_source,
     export_image, resolve_export_path,
 };
-use rawsuite_pick_io::pipeline::{ImagePipeline, PipelineEvent, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES};
-use rawsuite_pick_io::scanner::{scan_folder_fast, sort_entries};
-use crate::single_instance::{IpcCommand, SingleInstanceGuard};
-use rawsuite_pick_io::trash_ops::{
-    collect_trash_targets, move_paths_to_trash_with_progress, TrashOutcome,
+use rawsuite_pick_io::persistence::{
+    AppPaths, ThumbDoubleClickTarget, UserProfile, apply_session_to_entries,
+    autodetect_lightroom_path, autodetect_rawsuite_develop_path,
+    autodetect_rawsuite_starstacker_path, export_xmp_sidecars, load_folder_session,
+    save_folder_session, save_user_profile,
 };
-use crossbeam_channel::{unbounded, Receiver};
-use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use lru::LruCache;
+use rawsuite_pick_io::pipeline::{
+    ImagePipeline, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES, PipelineEvent,
+};
+use rawsuite_pick_io::scanner::{scan_folder_fast, sort_entries};
+use rawsuite_pick_io::trash_ops::{
+    TrashOutcome, collect_trash_targets, move_paths_to_trash_with_progress,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -39,12 +43,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod filmstrip;
-mod fullscreen;
 mod folder_tree;
+mod fullscreen;
 mod inspector;
 mod modals;
 mod shortcuts;
 mod toolbar;
+mod tray;
+mod video;
 mod viewport;
 
 const APP_ICON_512: &[u8] = include_bytes!("../../../resources/icons/rawsuite-pick-512.png");
@@ -129,7 +135,9 @@ fn render_thumb_context_menu(
         ui.close();
     }
     if ui.button("🎨 Open in RawSuite: Develop").clicked() {
-        *out = Some(ThumbContextAction::EditInRawSuiteDevelop(entry.path.clone()));
+        *out = Some(ThumbContextAction::EditInRawSuiteDevelop(
+            entry.path.clone(),
+        ));
         ui.close();
     }
     if ui.button("🎨 Open in Lightroom").clicked() {
@@ -142,9 +150,7 @@ fn render_thumb_context_menu(
     }
     ui.separator();
     if ui
-        .button(
-            RichText::new("🗑 Move to Recycle Bin").color(Color32::from_rgb(248, 113, 113)),
-        )
+        .button(RichText::new("🗑 Move to Recycle Bin").color(Color32::from_rgb(248, 113, 113)))
         .clicked()
     {
         *out = Some(ThumbContextAction::TrashSingle(
@@ -325,7 +331,9 @@ impl FolderTab {
                 return;
             }
         }
-        self.selected_visible_pos = self.selected_visible_pos.min(self.visible_indices.len() - 1);
+        self.selected_visible_pos = self
+            .selected_visible_pos
+            .min(self.visible_indices.len() - 1);
     }
 
     fn nearest_surviving_visible_name(&self, moved_set: &HashSet<PathBuf>) -> Option<String> {
@@ -401,11 +409,18 @@ impl FolderTab {
 pub struct RawSuitePickApp {
     app_paths: AppPaths,
     pipeline: ImagePipeline,
+    video_playback: Option<video::VideoPlayback>,
+    video_generation: u64,
+    active_video_path: Option<PathBuf>,
+    video_texture: Option<egui::TextureHandle>,
+    video_duration: Option<f64>,
+    video_playing: bool,
     gpu_uploader: Option<GpuUploaderHandle>,
     gpu_summary: String,
     max_gpu_dim: u32,
     _instance_guard: Option<SingleInstanceGuard>,
     ipc_rx: Option<Receiver<IpcCommand>>,
+    system_tray: Option<tray::SystemTray>,
 
     // Splash screen state
     show_splash: bool,
@@ -465,6 +480,7 @@ pub struct RawSuitePickApp {
     swipe_accum_x: f32,
     swipe_triggered: bool,
     last_wheel_swipe_at: Instant,
+    swipe_navigation_enabled: bool,
     full_raw_demosaic: bool,
     load_full_res_on_zoom: bool,
     inspection: InspectionSettings,
@@ -507,6 +523,14 @@ impl RawSuitePickApp {
         profile: UserProfile,
     ) -> Self {
         apply_darkroom_theme(&cc.egui_ctx);
+        let system_tray = match tray::SystemTray::new(&cc.egui_ctx, APP_ICON_512, "RawSuite: Pick")
+        {
+            Ok(tray) => Some(tray),
+            Err(error) => {
+                tracing::error!("Could not initialize system tray: {error}");
+                None
+            }
+        };
 
         let mut gpu_summary = "Software / Default GPU".to_string();
         let mut max_gpu_dim = 8192u32;
@@ -527,6 +551,13 @@ impl RawSuitePickApp {
             Some(app_paths.thumb_cache_dir.clone()),
             THUMB_MAX_EDGE,
         );
+        let video_playback = match video::VideoPlayback::new(cc.egui_ctx.clone()) {
+            Ok(playback) => Some(playback),
+            Err(error) => {
+                tracing::error!("Could not start video playback worker: {error}");
+                None
+            }
+        };
 
         let splash_logo = load_rgba_texture(&cc.egui_ctx, "rawsuite_pick_logo", APP_ICON_512);
         let (scan_tx, scan_rx) = unbounded();
@@ -587,17 +618,25 @@ impl RawSuitePickApp {
 
         let thumb_double_click_app = profile.thumb_double_click_app;
         let load_full_res_on_zoom = profile.load_full_res_on_zoom;
+        let swipe_navigation_enabled = profile.swipe_navigation_enabled;
         let section_open_states = profile.section_open_states.clone();
         let export_settings = profile.export_settings.clone();
 
         let mut app = Self {
             app_paths,
             pipeline,
+            video_playback,
+            video_generation: 0,
+            active_video_path: None,
+            video_texture: None,
+            video_duration: None,
+            video_playing: false,
             gpu_uploader,
             gpu_summary,
             max_gpu_dim,
             _instance_guard: instance_guard,
             ipc_rx,
+            system_tray,
             show_splash: !skip_splash,
             splash_started_at: Instant::now(),
             splash_logo,
@@ -649,6 +688,7 @@ impl RawSuitePickApp {
             swipe_accum_x: 0.0,
             swipe_triggered: false,
             last_wheel_swipe_at: Instant::now(),
+            swipe_navigation_enabled,
             full_raw_demosaic: false,
             load_full_res_on_zoom,
             inspection: InspectionSettings {
@@ -747,9 +787,7 @@ impl RawSuitePickApp {
 
     fn open_path_tab(&mut self, path: PathBuf, activate: bool, ctx: egui::Context) {
         if path.is_file() {
-            let file_name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string());
+            let file_name = path.file_name().map(|n| n.to_string_lossy().to_string());
             if let Some(parent) = path.parent() {
                 self.open_folder_tab_with_file(parent.to_path_buf(), file_name, activate, ctx);
             }
@@ -891,10 +929,11 @@ impl RawSuitePickApp {
             .enumerate()
             .filter_map(|(vis_idx, &entry_idx)| {
                 let e = self.tabs[idx].all_entries.get(entry_idx)?;
-                Some((vis_idx, e.path.clone(), e.fingerprint()))
+                (!e.is_video).then(|| (vis_idx, e.path.clone(), e.fingerprint()))
             })
             .collect();
-        self.pipeline.enqueue_thumbnails(self.thumb_epoch, &thumb_items);
+        self.pipeline
+            .enqueue_thumbnails(self.thumb_epoch, &thumb_items);
 
         let tab_id = self.tabs[idx].id;
         let missing_exif: Vec<(PathBuf, bool)> = self.tabs[idx]
@@ -919,12 +958,66 @@ impl RawSuitePickApp {
     }
 
     fn poll_background(&mut self, ctx: &egui::Context) {
+        if let Some(video) = &self.video_playback {
+            for status in video.poll_status() {
+                match status {
+                    video::VideoStatus::Ready {
+                        generation,
+                        duration,
+                    } if generation == self.video_generation => {
+                        self.video_duration = duration;
+                        self.main_is_loading = false;
+                        self.active_decode_error = None;
+                    }
+                    video::VideoStatus::Failed {
+                        generation,
+                        message,
+                    } if generation == self.video_generation => {
+                        self.video_playing = false;
+                        self.main_is_loading = false;
+                        if let Some(path) = self.active_video_path.clone() {
+                            self.active_decode_error = Some((path, message));
+                        }
+                    }
+                    video::VideoStatus::Ended { generation }
+                        if generation == self.video_generation =>
+                    {
+                        self.video_playing = false;
+                        self.main_is_loading = false;
+                    }
+                    _ => {}
+                }
+            }
+            for video_frame in video.poll_frames() {
+                if video_frame.generation != self.video_generation {
+                    continue;
+                }
+                let frame = video_frame.frame;
+                let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                    [frame.width as usize, frame.height as usize],
+                    &frame.rgba,
+                );
+                if let Some(texture) = &mut self.video_texture {
+                    texture.set(color_image, egui::TextureOptions::LINEAR);
+                } else {
+                    self.video_texture = Some(ctx.load_texture(
+                        "rawsuite_pick_video_frame",
+                        color_image,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+                self.current_frame = Some(frame);
+                self.main_is_loading = false;
+            }
+        }
+
         // Handle IPC commands from secondary launches (single-instance forwarding).
         if let Some(rx) = &self.ipc_rx {
             let cmds: Vec<IpcCommand> = rx.try_iter().collect();
             for cmd in cmds {
                 match cmd {
                     IpcCommand::Focus => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
@@ -933,6 +1026,7 @@ impl RawSuitePickApp {
                         for f in folders {
                             self.open_path_tab(f, true, ctx.clone());
                         }
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
@@ -990,10 +1084,11 @@ impl RawSuitePickApp {
                             .enumerate()
                             .filter_map(|(vis_idx, &entry_idx)| {
                                 let e = self.tabs[tab_pos].all_entries.get(entry_idx)?;
-                                Some((vis_idx, e.path.clone(), e.fingerprint()))
+                                (!e.is_video).then(|| (vis_idx, e.path.clone(), e.fingerprint()))
                             })
                             .collect();
-                        self.pipeline.enqueue_thumbnails(self.thumb_epoch, &thumb_items);
+                        self.pipeline
+                            .enqueue_thumbnails(self.thumb_epoch, &thumb_items);
 
                         let exif_items: Vec<(PathBuf, bool)> = self.tabs[tab_pos]
                             .all_entries
@@ -1046,9 +1141,8 @@ impl RawSuitePickApp {
                     let prev_selected_name = self.tabs[tab_pos]
                         .selected_entry()
                         .map(|e| e.file_name.clone());
-                    let prev_selected_path = self.tabs[tab_pos]
-                        .selected_entry()
-                        .map(|e| e.path.clone());
+                    let prev_selected_path =
+                        self.tabs[tab_pos].selected_entry().map(|e| e.path.clone());
 
                     let mut existing_map: HashMap<PathBuf, ImageEntry> = self.tabs[tab_pos]
                         .all_entries
@@ -1071,8 +1165,10 @@ impl RawSuitePickApp {
                     if !new_only.is_empty() {
                         apply_session_to_entries(&session, &mut new_only);
                     }
-                    let new_exif: Vec<(PathBuf, bool)> =
-                        new_only.iter().map(|e| (e.path.clone(), e.is_raw)).collect();
+                    let new_exif: Vec<(PathBuf, bool)> = new_only
+                        .iter()
+                        .map(|e| (e.path.clone(), e.is_raw))
+                        .collect();
                     merged.extend(new_only);
 
                     sort_entries(&mut merged, self.tabs[tab_pos].sort_mode);
@@ -1089,7 +1185,7 @@ impl RawSuitePickApp {
                             .enumerate()
                             .filter_map(|(vis_idx, &entry_idx)| {
                                 let e = self.tabs[tab_pos].all_entries.get(entry_idx)?;
-                                if !old_paths.contains(&e.path) {
+                                if !e.is_video && !old_paths.contains(&e.path) {
                                     Some((vis_idx, e.path.clone(), e.fingerprint()))
                                 } else {
                                     None
@@ -1097,14 +1193,14 @@ impl RawSuitePickApp {
                             })
                             .collect();
                         if !thumb_items.is_empty() {
-                            self.pipeline.enqueue_thumbnails(self.thumb_epoch, &thumb_items);
+                            self.pipeline
+                                .enqueue_thumbnails(self.thumb_epoch, &thumb_items);
                         }
                         if !new_exif.is_empty() {
                             self.pipeline.enqueue_exif_batches(tab_id, new_exif);
                         }
-                        let cur_sel_path = self.tabs[tab_pos]
-                            .selected_entry()
-                            .map(|e| e.path.clone());
+                        let cur_sel_path =
+                            self.tabs[tab_pos].selected_entry().map(|e| e.path.clone());
                         if cur_sel_path != prev_selected_path {
                             self.trigger_current_decode();
                         }
@@ -1179,7 +1275,10 @@ impl RawSuitePickApp {
                     };
                     self.pending_thumb_frames.insert(frame.path.clone(), frame);
                 }
-                PipelineEvent::MainFrameReady { generation: _, frame } => {
+                PipelineEvent::MainFrameReady {
+                    generation: _,
+                    frame,
+                } => {
                     if let Some(uploader) = &self.gpu_uploader {
                         if frame.tier != DecodeTier::Thumbnail {
                             uploader.enqueue_upload(
@@ -1281,7 +1380,8 @@ impl RawSuitePickApp {
             }
         }
 
-        if self.tab().session_dirty && self.tab().last_session_save.elapsed() > Duration::from_secs(2)
+        if self.tab().session_dirty
+            && self.tab().last_session_save.elapsed() > Duration::from_secs(2)
         {
             self.flush_tab_session(self.active_tab_idx);
         }
@@ -1530,6 +1630,7 @@ impl RawSuitePickApp {
         next.subject_tracking_zoom = self.subject_tracking_zoom;
         next.thumb_double_click_app = self.thumb_double_click_app;
         next.load_full_res_on_zoom = self.load_full_res_on_zoom;
+        next.swipe_navigation_enabled = self.swipe_navigation_enabled;
         next.section_open_states = self.section_open_states.clone();
         next.export_settings = self.export_settings.clone();
         next.inspector_width = self.inspector_width;
@@ -1537,18 +1638,16 @@ impl RawSuitePickApp {
         next.filmstrip_height = self.filmstrip_height;
         next.auto_advance = self.auto_advance;
         next.view_mode = self.view_mode;
-        next.last_opened_folders = self
-            .tabs
-            .iter()
-            .filter_map(|t| t.folder.clone())
-            .collect();
+        next.last_opened_folders = self.tabs.iter().filter_map(|t| t.folder.clone()).collect();
         next.active_folder_index = self.active_tab_idx;
 
         if next != self.profile {
             self.profile = next;
             self.profile_dirty = true;
         }
-        if force_save || (self.profile_dirty && self.last_profile_save.elapsed() > Duration::from_secs(2)) {
+        if force_save
+            || (self.profile_dirty && self.last_profile_save.elapsed() > Duration::from_secs(2))
+        {
             let _ = save_user_profile(&self.profile);
             self.profile_dirty = false;
             self.last_profile_save = Instant::now();
@@ -1564,21 +1663,57 @@ impl RawSuitePickApp {
             .get_cached_main(&path, tier)
             .or_else(|| self.pipeline.get_cached_main(&path, DecodeTier::Preview))
             .or_else(|| self.pipeline.get_cached_thumbnail(&path));
-        if self
-            .compare_frame
-            .as_ref()
-            .is_none_or(|f| f.tier < tier)
-        {
+        if self.compare_frame.as_ref().is_none_or(|f| f.tier < tier) {
             self.trigger_current_decode();
         }
     }
 
     fn trigger_current_decode(&mut self) {
         let Some(entry) = self.tab().selected_entry().cloned() else {
+            if let Some(video) = &self.video_playback {
+                video.stop();
+                self.video_generation = video.generation();
+            }
+            self.active_video_path = None;
+            self.video_playing = false;
             self.current_frame = None;
             self.main_is_loading = false;
             return;
         };
+
+        if entry.is_video {
+            if self.active_video_path.as_ref() == Some(&entry.path) {
+                return;
+            }
+            self.active_video_path = Some(entry.path.clone());
+            self.current_frame = None;
+            self.video_texture = None;
+            self.video_duration = None;
+            self.active_decode_error = None;
+            self.main_is_loading = true;
+            self.video_playing = true;
+            if let Some(video) = &self.video_playback {
+                self.video_generation = video.play(entry.path, 1600);
+            } else {
+                self.video_playing = false;
+                self.main_is_loading = false;
+                self.active_decode_error = Some((
+                    entry.path,
+                    "Video playback worker could not be started.".to_string(),
+                ));
+            }
+            return;
+        }
+
+        if self.active_video_path.take().is_some() {
+            if let Some(video) = &self.video_playback {
+                video.stop();
+                self.video_generation = video.generation();
+            }
+            self.video_texture = None;
+            self.video_duration = None;
+            self.video_playing = false;
+        }
 
         let tier = self.desired_main_tier();
         self.active_decode_error = None;
@@ -1588,7 +1723,9 @@ impl RawSuitePickApp {
             self.last_main_load_ms = cached.decode_ms;
             self.main_is_loading = false;
             self.current_frame = Some(cached);
-        } else if let Some(preview) = self.pipeline.get_cached_main(&entry.path, DecodeTier::Preview)
+        } else if let Some(preview) = self
+            .pipeline
+            .get_cached_main(&entry.path, DecodeTier::Preview)
         {
             self.last_main_load_ms = preview.decode_ms;
             self.main_is_loading = true;
@@ -1637,6 +1774,28 @@ impl RawSuitePickApp {
         );
     }
 
+    fn restart_video(&mut self) {
+        let Some(path) = self.active_video_path.clone() else {
+            return;
+        };
+        let Some(video) = &self.video_playback else {
+            return;
+        };
+        self.video_generation = video.play(path, 1600);
+        self.video_playing = true;
+        self.main_is_loading = true;
+        self.active_decode_error = None;
+    }
+
+    fn stop_video(&mut self) {
+        if let Some(video) = &self.video_playback {
+            video.stop();
+            self.video_generation = video.generation();
+        }
+        self.video_playing = false;
+        self.main_is_loading = false;
+    }
+
     fn select_pos(&mut self, new_pos: usize, reset_zoom: bool) {
         if self.tab().visible_indices.is_empty() {
             return;
@@ -1644,7 +1803,11 @@ impl RawSuitePickApp {
         let clamped = new_pos.min(self.tab().visible_indices.len() - 1);
         if clamped != self.tab().selected_visible_pos {
             let tab = self.tab_mut();
-            tab.nav_direction = if clamped > tab.selected_visible_pos { 1 } else { -1 };
+            tab.nav_direction = if clamped > tab.selected_visible_pos {
+                1
+            } else {
+                -1
+            };
             tab.selected_visible_pos = clamped;
             tab.session_dirty = true;
             self.scroll_filmstrip_to_selected = true;
@@ -1662,8 +1825,8 @@ impl RawSuitePickApp {
         if len == 0 {
             return;
         }
-        let next = (self.tab().selected_visible_pos as isize + delta).clamp(0, len as isize - 1)
-            as usize;
+        let next =
+            (self.tab().selected_visible_pos as isize + delta).clamp(0, len as isize - 1) as usize;
         self.select_pos(next, false);
     }
 
@@ -1828,12 +1991,15 @@ impl RawSuitePickApp {
                             let tab = &mut self.tabs[tab_pos];
                             let prev_sel = tab.selected_entry().map(|e| {
                                 map.get(&e.path)
-                                    .and_then(|np| np.file_name().map(|n| n.to_string_lossy().to_string()))
+                                    .and_then(|np| {
+                                        np.file_name().map(|n| n.to_string_lossy().to_string())
+                                    })
                                     .unwrap_or_else(|| e.file_name.clone())
                             });
                             let mut updated_dups = HashSet::new();
                             for dup in &tab.duplicate_paths {
-                                updated_dups.insert(map.get(dup).cloned().unwrap_or_else(|| dup.clone()));
+                                updated_dups
+                                    .insert(map.get(dup).cloned().unwrap_or_else(|| dup.clone()));
                             }
                             tab.duplicate_paths = updated_dups;
 
@@ -1859,15 +2025,20 @@ impl RawSuitePickApp {
                                 .enumerate()
                                 .filter_map(|(vis_idx, &entry_idx)| {
                                     let e = self.tabs[tab_pos].all_entries.get(entry_idx)?;
-                                    Some((vis_idx, e.path.clone(), e.fingerprint()))
+                                    (!e.is_video)
+                                        .then(|| (vis_idx, e.path.clone(), e.fingerprint()))
                                 })
                                 .collect();
-                            self.pipeline.enqueue_thumbnails(self.thumb_epoch, &thumb_items);
+                            self.pipeline
+                                .enqueue_thumbnails(self.thumb_epoch, &thumb_items);
                             self.scroll_filmstrip_to_selected = true;
                             self.trigger_current_decode();
                         }
                     }
-                    self.set_toast(format!("Renamed {count} file(s) in Date Taken order."), false);
+                    self.set_toast(
+                        format!("Renamed {count} file(s) in Date Taken order."),
+                        false,
+                    );
                 }
                 Err(e) => {
                     self.set_toast(format!("Rename failed: {e}"), true);
@@ -1959,8 +2130,11 @@ impl RawSuitePickApp {
                 self.compare_frame = None;
             }
             if let Some(rs) = frame_render_state {
-                if let Some(gpu_state) =
-                    rs.renderer.read().callback_resources.get::<GpuViewportState>()
+                if let Some(gpu_state) = rs
+                    .renderer
+                    .read()
+                    .callback_resources
+                    .get::<GpuViewportState>()
                 {
                     gpu_state.evict_path(p);
                 }
@@ -2067,10 +2241,8 @@ impl RawSuitePickApp {
                 // Decode at full resolution for export.
                 // For RAW files, uses the largest embedded JPEG (camera-processed colors
                 // matching the preview) rather than rawler demosaic (which looks dull).
-                let decode_result = rawsuite_pick_io::decoder::decode_for_export(
-                    &source_path,
-                    None,
-                );
+                let decode_result =
+                    rawsuite_pick_io::decoder::decode_for_export(&source_path, None);
 
                 let (width, height, error) = match decode_result {
                     Ok(frame) => {
@@ -2125,12 +2297,16 @@ impl RawSuitePickApp {
 impl eframe::App for RawSuitePickApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Some(tray) = &mut self.system_tray {
+            tray.update(&ctx);
+        }
         self.poll_background(&ctx);
 
         if self.show_splash {
             self.handle_keyboard(&ctx, ctx.content_rect().size());
             if self.show_splash
-                && (self.splash_started_at.elapsed() < SPLASH_MIN_DURATION || self.tab().is_scanning)
+                && (self.splash_started_at.elapsed() < SPLASH_MIN_DURATION
+                    || self.tab().is_scanning)
             {
                 self.render_splash_overlay(ui);
                 return;
@@ -2409,13 +2585,20 @@ fn draw_histogram(ui: &mut egui::Ui, stats: &ImageStats) {
             let y = rect.max.y - 4.0 - norm * (rect.height() - 8.0);
             pts.push(Pos2::new(x, y));
         }
-        ui.painter().add(egui::Shape::line(pts, Stroke::new(1.15, color)));
+        ui.painter()
+            .add(egui::Shape::line(pts, Stroke::new(1.15, color)));
     };
 
-    draw_channel(&stats.r, Color32::from_rgba_unmultiplied(248, 113, 113, 175));
+    draw_channel(
+        &stats.r,
+        Color32::from_rgba_unmultiplied(248, 113, 113, 175),
+    );
     draw_channel(&stats.g, Color32::from_rgba_unmultiplied(74, 222, 128, 175));
     draw_channel(&stats.b, Color32::from_rgba_unmultiplied(96, 165, 250, 175));
-    draw_channel(&stats.luma, Color32::from_rgba_unmultiplied(226, 232, 240, 200));
+    draw_channel(
+        &stats.luma,
+        Color32::from_rgba_unmultiplied(226, 232, 240, 200),
+    );
 }
 
 fn kv_row(ui: &mut egui::Ui, k: &str, v: &str) {
@@ -2500,10 +2683,7 @@ fn paint_focus_point_box(
         .box_w
         .map(|w| w * draw_w)
         .unwrap_or_else(|| (draw_w.min(draw_h) * 0.045).clamp(22.0, 72.0));
-    let box_h = fp
-        .box_h
-        .map(|h| h * draw_h)
-        .unwrap_or(box_w);
+    let box_h = fp.box_h.map(|h| h * draw_h).unwrap_or(box_w);
 
     let af_rect = Rect::from_center_size(center, Vec2::new(box_w, box_h));
     painter.rect_stroke(
@@ -2587,6 +2767,7 @@ mod tests {
             file_name: name.to_string(),
             extension_lower: "arw".to_string(),
             is_raw: true,
+            is_video: false,
             file_size: 1000,
             modified_epoch_secs: 0,
             exif: ExifSummary::default(),
@@ -2684,7 +2865,10 @@ mod tests {
         tab.retain_after_trash(&moved);
 
         assert_eq!(tab.all_entries.len(), 2);
-        assert_eq!(tab.selected_entry().map(|e| e.file_name.as_str()), Some("C.ARW"));
+        assert_eq!(
+            tab.selected_entry().map(|e| e.file_name.as_str()),
+            Some("C.ARW")
+        );
         assert_eq!(tab.selected_visible_pos, 0);
     }
 
@@ -2702,7 +2886,10 @@ mod tests {
         let moved: HashSet<PathBuf> = [PathBuf::from("C:/photos/B.ARW")].into_iter().collect();
         tab.retain_after_trash(&moved);
 
-        assert_eq!(tab.selected_entry().map(|e| e.file_name.as_str()), Some("C.ARW"));
+        assert_eq!(
+            tab.selected_entry().map(|e| e.file_name.as_str()),
+            Some("C.ARW")
+        );
         assert_eq!(tab.selected_visible_pos, 1);
     }
 
@@ -2730,7 +2917,10 @@ mod tests {
         tab.retain_after_trash(&moved);
 
         // Nearest surviving image to C (pos 2) is D (pos 3 -> now index 0), not F (index 2).
-        assert_eq!(tab.selected_entry().map(|e| e.file_name.as_str()), Some("D.ARW"));
+        assert_eq!(
+            tab.selected_entry().map(|e| e.file_name.as_str()),
+            Some("D.ARW")
+        );
         assert_eq!(tab.selected_visible_pos, 0);
 
         // When trailing items are deleted, step backward to nearest surviving item.
@@ -2751,7 +2941,10 @@ mod tests {
         .into_iter()
         .collect();
         tab2.retain_after_trash(&moved2);
-        assert_eq!(tab2.selected_entry().map(|e| e.file_name.as_str()), Some("A.ARW"));
+        assert_eq!(
+            tab2.selected_entry().map(|e| e.file_name.as_str()),
+            Some("A.ARW")
+        );
         assert_eq!(tab2.selected_visible_pos, 0);
     }
 
@@ -2831,13 +3024,19 @@ mod tests {
             make_test_entry(3, "C.ARW", CullFlag::Unmarked),
         ];
         tab.rebuild_visible_list(None);
-        assert_eq!(tab.selected_entry().map(|e| e.file_name.as_str()), Some("A.ARW"));
+        assert_eq!(
+            tab.selected_entry().map(|e| e.file_name.as_str()),
+            Some("A.ARW")
+        );
 
         let (rebuilt, step) = tab.apply_flag(CullFlag::Rejected, true);
         assert!(rebuilt);
         assert!(!step);
         assert_eq!(tab.visible_indices.len(), 2);
-        assert_eq!(tab.selected_entry().map(|e| e.file_name.as_str()), Some("B.ARW"));
+        assert_eq!(
+            tab.selected_entry().map(|e| e.file_name.as_str()),
+            Some("B.ARW")
+        );
     }
 
     #[test]
@@ -2907,7 +3106,10 @@ mod tests {
         for avail in [80.0_f32, 110.0, 150.0, 220.0] {
             let card_h = filmstrip_card_height(avail);
             // card_h + 4px padding + ~14px non-floating scrollbar must fit inside avail
-            assert!(card_h + 18.0 <= avail, "card_h={card_h} overflows avail={avail}");
+            assert!(
+                card_h + 18.0 <= avail,
+                "card_h={card_h} overflows avail={avail}"
+            );
         }
     }
 
