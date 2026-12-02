@@ -128,6 +128,39 @@ fn decode_video_thumbnail(
     ))
 }
 
+fn decode_heic_via_ffmpeg(path: &Path) -> Result<DynamicImage, String> {
+    let ffmpeg = find_ffmpeg_for_thumbnail()?;
+    let mut command = Command::new(ffmpeg);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command
+        .arg("-v")
+        .arg("error")
+        .arg("-i")
+        .arg(path)
+        .arg("-frames:v")
+        .arg("1")
+        .arg("-f")
+        .arg("image2pipe")
+        .arg("-vcodec")
+        .arg("png")
+        .arg("-")
+        .output()
+        .map_err(|error| format!("Failed to start FFmpeg for HEIC decode: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "FFmpeg could not decode HEIC image: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    image::load_from_memory(&output.stdout)
+        .map_err(|error| format!("FFmpeg returned invalid HEIC image data: {error}"))
+}
+
 fn find_ffmpeg_for_thumbnail() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("RAWSUITE_FFMPEG").map(PathBuf::from)
         && path.is_file()
@@ -317,9 +350,13 @@ fn decode_to_rgba_bounded(
 
     let (oriented_rgba, src_w, src_h, source_kind) = if is_raw {
         if !full_raw {
-            if let Some(preview) = extract_embedded_jpeg(path, raw_target) {
-                let (rgba, orig_w, orig_h) =
-                    decode_jpeg_bytes_rgba(&preview.jpeg_bytes, cancel_flag)?;
+            if let Some((rgba, orig_w, orig_h, orient, note)) =
+                extract_embedded_jpeg(path, raw_target).and_then(|preview| {
+                    decode_jpeg_bytes_rgba(&preview.jpeg_bytes, cancel_flag)
+                        .ok()
+                        .map(|(rgba, w, h)| (rgba, w, h, preview.orientation, preview.source_note))
+                })
+            {
                 if require_full_res_raw && orig_w.max(orig_h) < 2048 {
                     let (dyn_img, orient, note) = decode_via_rawler(path, true)?;
                     let (full_w, full_h) = dyn_img.dimensions();
@@ -327,9 +364,6 @@ fn decode_to_rgba_bounded(
                     let (ow, oh) = rotated_dims(full_w, full_h, orient);
                     (oriented, ow, oh, note.to_string())
                 } else {
-                    let orient = preview.orientation;
-                    let note = preview.source_note;
-                    drop(preview);
                     let oriented = apply_orientation_rgba(rgba, orient);
                     let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
                     (oriented, ow, oh, note.to_string())
@@ -357,6 +391,13 @@ fn decode_to_rgba_bounded(
         let oriented = apply_orientation_rgba(rgba, orient);
         let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
         (oriented, ow, oh, "JPEG (zune-jpeg SIMD)".to_string())
+    } else if ext == "heic" || ext == "heif" {
+        let dyn_img = decode_heic_via_ffmpeg(path)?;
+        let orient = detect_file_orientation(path);
+        let (orig_w, orig_h) = dyn_img.dimensions();
+        let oriented = apply_orientation_rgba(dyn_img.into_rgba8(), orient);
+        let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
+        (oriented, ow, oh, "HEIC Decode (FFmpeg)".to_string())
     } else {
         let dyn_img = ImageReader::open(path)
             .map_err(|e| format!("Open error: {e}"))?

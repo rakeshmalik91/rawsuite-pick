@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 const STANDARD_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif", "ico",
+    "jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif", "ico", "heic", "heif",
 ];
 const RAW_EXTENSIONS: &[&str] = &[
     "arw", "cr2", "cr3", "crw", "nef", "nrw", "raf", "orf", "ori", "rw2", "dng", "pef", "srw",
