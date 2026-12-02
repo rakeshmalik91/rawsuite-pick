@@ -24,6 +24,8 @@ impl RawSuitePickApp {
         let mut context_action: Option<ThumbContextAction> = None;
         let mut missing_enqueue: Vec<(usize, PathBuf, String)> = Vec::new();
         let selected_pos = self.tab().selected_visible_pos;
+        let has_paste_file = self.has_pasteable_file();
+        let has_active_folder = self.tab().folder.is_some();
 
         let filmstrip_rect = ui.available_rect_before_wrap();
         let (wheel_delta, middle_drag_x) = if ui.rect_contains_pointer(filmstrip_rect) {
@@ -92,8 +94,14 @@ impl RawSuitePickApp {
                                 self.tabs[self.active_tab_idx].id,
                                 entry.id,
                             )),
-                            Sense::click(),
+                            Sense::click_and_drag(),
                         );
+                        if resp.drag_started_by(egui::PointerButton::Primary) {
+                            resp.dnd_set_drag_payload(entry.path.clone());
+                        }
+                        if resp.dragged_by(egui::PointerButton::Primary) {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        }
                         if resp.clicked() {
                             clicked_pos = Some(vis_pos);
                         }
@@ -102,7 +110,14 @@ impl RawSuitePickApp {
                             double_clicked_path = Some(entry.path.clone());
                         }
                         resp.context_menu(|ui| {
-                            render_thumb_context_menu(ui, entry_idx, entry, &mut context_action);
+                            render_thumb_context_menu(
+                                ui,
+                                entry_idx,
+                                entry,
+                                has_paste_file,
+                                has_active_folder,
+                                &mut context_action,
+                            );
                         });
 
                         let border_color = if is_selected {
@@ -261,8 +276,24 @@ impl RawSuitePickApp {
         if let Some(path) = double_clicked_path {
             self.open_in_configured_double_click_app(&path);
         }
+        if let Some(drag_path) = egui::DragAndDrop::payload::<PathBuf>(ui.ctx()) {
+            if let Some(pointer) = ui.ctx().pointer_interact_pos() {
+                let name = drag_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file");
+                egui::Area::new(egui::Id::unique("pick_thumb_drag_preview"))
+                    .interactable(false)
+                    .fixed_pos(pointer + Vec2::new(14.0, 14.0))
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.label(RichText::new(format!("Move {name}")).size(11.5));
+                        });
+                    });
+            }
+        }
         if let Some(action) = context_action {
-            self.apply_thumb_context_action(action);
+            self.apply_thumb_context_action(action, ui.ctx());
         }
     }
 }

@@ -60,6 +60,11 @@ cargo run --release -p rawsuite-pick-app -- "D:\Photos\Shoot-A" "D:\Photos\Shoot
 cargo run --release -p rawsuite-pick-app -- --no-splash "D:\Photos\Shoot-A"
 ```
 
+## Authors
+
+- **Rakesh Malik**
+- Co-authored by **Gemini 4 Hydrogen** & **GitHub Copilot Fusion**
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

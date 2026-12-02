@@ -35,6 +35,12 @@ impl RawSuitePickApp {
             self.copy_active_file_to_clipboard();
             return;
         }
+        if input.modifiers.ctrl && !input.modifiers.shift && input.key_pressed(egui::Key::V) {
+            if let Some(folder) = self.tab().folder.clone() {
+                self.paste_file_to_folder(&folder, ctx);
+            }
+            return;
+        }
         if input.modifiers.ctrl && input.key_pressed(egui::Key::O) {
             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                 self.open_folder_in_active_tab(folder, ctx.clone());
@@ -221,40 +227,12 @@ impl RawSuitePickApp {
             self.set_toast("No active file to copy.", true);
             return;
         };
-        let Some(path) = windows_clipboard_path(&entry.path) else {
-            self.set_toast("Could not resolve the active file path for Explorer.", true);
-            return;
-        };
-
-        if !std::path::Path::new(&path).is_file() {
-            self.set_toast("The active file no longer exists.", true);
-            return;
-        }
-
-        let paths = [path];
-        let clipboard = match clipboard_win::Clipboard::new_attempts(10) {
-            Ok(clipboard) => clipboard,
-            Err(error) => {
-                self.set_toast(
-                    format!("Could not open the Windows clipboard: {error}"),
-                    true,
-                );
-                return;
-            }
-        };
-        if let Err(error) =
-            clipboard_win::raw::set_file_list_with(&paths, clipboard_win::options::DoClear)
-        {
-            self.set_toast(format!("Could not copy the active file: {error}"), true);
-            return;
-        }
-        drop(clipboard);
-        self.set_toast(format!("File copied: {}", entry.file_name), false);
+        self.copy_file_path_to_clipboard(&entry.path);
     }
 }
 
 #[cfg(windows)]
-fn windows_clipboard_path(path: &std::path::Path) -> Option<String> {
+pub(super) fn windows_clipboard_path(path: &std::path::Path) -> Option<String> {
     let path = if path.is_absolute() {
         path.to_path_buf()
     } else {

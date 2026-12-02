@@ -42,6 +42,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod file_ops;
 mod filmstrip;
 mod folder_tree;
 mod fullscreen;
@@ -66,6 +67,9 @@ enum ThumbContextAction {
     PinCompare(PathBuf, String),
     EditInRawSuiteDevelop(PathBuf),
     EditInLightroom(PathBuf),
+    CopyFile(PathBuf),
+    PasteFile,
+    DuplicateFile(PathBuf),
     OpenContainingFolder(PathBuf),
     TrashSingle(usize, PathBuf),
 }
@@ -97,6 +101,8 @@ fn render_thumb_context_menu(
     ui: &mut egui::Ui,
     entry_idx: usize,
     entry: &ImageEntry,
+    has_paste_file: bool,
+    has_active_folder: bool,
     out: &mut Option<ThumbContextAction>,
 ) {
     ui.label(RichText::new(&entry.file_name).strong().size(12.0));
@@ -144,6 +150,26 @@ fn render_thumb_context_menu(
         *out = Some(ThumbContextAction::EditInLightroom(entry.path.clone()));
         ui.close();
     }
+    ui.separator();
+    if ui.button("Copy File  [Ctrl+C]").clicked() {
+        *out = Some(ThumbContextAction::CopyFile(entry.path.clone()));
+        ui.close();
+    }
+    if ui
+        .add_enabled(
+            has_paste_file && has_active_folder,
+            egui::Button::new("Paste File  [Ctrl+V]"),
+        )
+        .clicked()
+    {
+        *out = Some(ThumbContextAction::PasteFile);
+        ui.close();
+    }
+    if ui.button("Duplicate File").clicked() {
+        *out = Some(ThumbContextAction::DuplicateFile(entry.path.clone()));
+        ui.close();
+    }
+    ui.separator();
     if ui.button("📂 Open Containing Folder").clicked() {
         *out = Some(ThumbContextAction::OpenContainingFolder(entry.path.clone()));
         ui.close();
@@ -510,6 +536,7 @@ pub struct RawSuitePickApp {
     external_app_launch: Option<EditorLaunchState>,
     last_folder_watch: Instant,
     folder_watch_in_flight: bool,
+    file_clipboard: Option<PathBuf>,
     toast: Option<ToastNotice>,
 }
 
@@ -715,6 +742,7 @@ impl RawSuitePickApp {
             external_app_launch: None,
             last_folder_watch: Instant::now(),
             folder_watch_in_flight: false,
+            file_clipboard: None,
             toast: None,
         };
 

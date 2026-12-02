@@ -338,6 +338,9 @@ impl RawSuitePickApp {
         let mut missing_enqueue: Vec<(usize, PathBuf, String)> = Vec::new();
         let selected_pos = self.tab().selected_visible_pos;
 
+        let has_paste_file = self.has_pasteable_file();
+        let has_active_folder = self.tab().folder.is_some();
+
         egui::ScrollArea::vertical()
             .id_salt(("grid_scroll", self.tab().id))
             .show_rows(ui, card_h + spacing, rows, |ui, row_range| {
@@ -357,8 +360,16 @@ impl RawSuitePickApp {
                             let entry = &self.tabs[self.active_tab_idx].all_entries[entry_idx];
                             let is_sel = vis_pos == selected_pos;
 
-                            let (card_rect, resp) =
-                                ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+                            let (card_rect, resp) = ui.allocate_exact_size(
+                                Vec2::new(card_w, card_h),
+                                Sense::click_and_drag(),
+                            );
+                            if resp.drag_started_by(egui::PointerButton::Primary) {
+                                resp.dnd_set_drag_payload(entry.path.clone());
+                            }
+                            if resp.dragged_by(egui::PointerButton::Primary) {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                            }
                             if resp.clicked() {
                                 clicked_pos = Some(vis_pos);
                             }
@@ -371,6 +382,8 @@ impl RawSuitePickApp {
                                     ui,
                                     entry_idx,
                                     entry,
+                                    has_paste_file,
+                                    has_active_folder,
                                     &mut context_action,
                                 );
                             });
@@ -486,12 +499,32 @@ impl RawSuitePickApp {
                 }
             }
         }
+        if let Some(drag_path) = egui::DragAndDrop::payload::<PathBuf>(ui.ctx()) {
+            if let Some(pointer) = ui.ctx().pointer_interact_pos() {
+                let name = drag_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file");
+                egui::Area::new(egui::Id::unique("pick_grid_drag_preview"))
+                    .interactable(false)
+                    .fixed_pos(pointer + Vec2::new(14.0, 14.0))
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.label(RichText::new(format!("Move {name}")).size(11.5));
+                        });
+                    });
+            }
+        }
         if let Some(action) = context_action {
-            self.apply_thumb_context_action(action);
+            self.apply_thumb_context_action(action, ui.ctx());
         }
     }
 
-    pub(super) fn apply_thumb_context_action(&mut self, action: ThumbContextAction) {
+    pub(super) fn apply_thumb_context_action(
+        &mut self,
+        action: ThumbContextAction,
+        ctx: &egui::Context,
+    ) {
         match action {
             ThumbContextAction::SetFlag(idx, flag) => {
                 let tab = self.tab_mut();
@@ -530,6 +563,17 @@ impl RawSuitePickApp {
             }
             ThumbContextAction::EditInLightroom(path) => {
                 self.launch_lightroom(&path);
+            }
+            ThumbContextAction::CopyFile(path) => {
+                self.copy_file_path_to_clipboard(&path);
+            }
+            ThumbContextAction::PasteFile => {
+                if let Some(folder) = self.tab().folder.clone() {
+                    self.paste_file_to_folder(&folder, ctx);
+                }
+            }
+            ThumbContextAction::DuplicateFile(path) => {
+                self.duplicate_file_action(&path, ctx);
             }
             ThumbContextAction::OpenContainingFolder(path) => {
                 open_containing_folder(&path);
