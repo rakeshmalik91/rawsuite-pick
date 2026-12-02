@@ -18,10 +18,13 @@ The bottom Action Dock provides oversized, high-contrast buttons directly beneat
 - **★ ★ ★ ★ ★ (`1`–`5` / `0`)** — Large interactive star bar
 - **🗑 Trash Current (`Del`)**, **🗑 Trash Rejected (`N`)**, **🗑 Trash Flagged (`N`)**
 
-## Filtering, Sorting & 2-Up Compare
+## Filtering, Multiselect, Grouping & 2-Up Compare
 
-- **Filters**: `All`, `Flagged / Picks`, `Unmarked`, `Rejected`, `1+ ★` through `5 ★`, plus live filename search.
+- **Filters**: `All`, `Flagged / Picks`, `Unmarked`, `Rejected`, `1+ ★` through `5 ★`, `Grp` (grouped frames), `Best/Grp` (`#1` sharpest per group), plus live filename search.
 - **Sorting**: `FileName`, `CaptureTime` (EXIF DateTimeOriginal), `FileSizeDesc`, `RatingDesc`, `FlagStatus`.
+- **Thumbnail Multiselect**: `Ctrl/Cmd+Click` toggles individual thumbnails, `Shift+Click` selects a contiguous range, `Ctrl/Cmd+A` selects all visible thumbnails, and `Esc` collapses multi-selection. `P`, `X`, `U`, `1`–`5`, `0`, and Action Dock buttons apply across all selected items.
+- **Unmark All**: `○ Unmark All` in **Cull & Safe Trash Actions** resets all `Picked` and `Rejected` flags in the folder back to `Unmarked`.
+- **AI Burst Grouping & Inline Stacking**: **Batch Tools → 🧠 Group Similar & Pick Sharpest** clusters near-duplicate bursts using EXIF timestamps, perceptual `dHash`, 384-dim visual embeddings, AF `FocusPoint`, and hierarchical ROI sharpness (`Eye/Head > Subject + AF > AF Focus Point > Global Frame`). Grouped frames collapse into stacked thumbnails (`📚 N ▸`) with high-visibility cyan borders, expand inline into a framed group box (`G1 #1 ▾`), and can be switched between `Stacked` / `Unstacked` in the toolbar. **✓ Pick #1 Best** marks each group's `#1` frame (and optionally ungrouped singles via **Include ungrouped singles**) as `Picked`.
 - **2-Up Compare (`C` / `Shift+C`)**: Pins a reference shot in Slot A (`PINNED A`) and compares it side-by-side against the live selection in Slot B (`LIVE B`) with synchronized pan, zoom, and GPU inspection overlays.
 
 ## Recycle-Bin-Only Safety Policy ([src/trash_ops.rs](../src/trash_ops.rs))

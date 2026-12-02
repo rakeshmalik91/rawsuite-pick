@@ -1,7 +1,7 @@
 # AI-Based Duplicate / Burst Grouping & Sharpest Selection Plan — RawSuite: Pick
 
 **Date:** 2026-11-27  
-**Status:** Planned  
+**Status:** Implemented  
 **Target Crates:** `rawsuite-pick-core`, `rawsuite-pick-io`, `rawsuite-pick-gpu`, `rawsuite-pick-app`
 
 ---

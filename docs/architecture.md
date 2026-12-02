@@ -37,7 +37,10 @@ flowchart TB
 | [src/gpu_canvas.rs](../src/gpu_canvas.rs) | `GpuViewportState`, `sc-gpu-upload` async texture uploader (`GpuUploaderHandle`), 512 MB VRAM LRU cache, and `ViewportPaintCallback` (`egui_wgpu::CallbackTrait`). |
 | [src/shader_viewport.wgsl](../src/shader_viewport.wgsl) | WGSL vertex & fragment shaders for aspect-correct zoom/pan, alpha checkerboard, linear-space EV exposure trim, clipping warnings, and Sobel focus peaking. |
 | [src/trash_ops.rs](../src/trash_ops.rs) | Recycle-Bin-only deletion (`trash::delete_all` / `trash::delete`) and target collection with strict safety invariants. |
-| [src/persistence.rs](../src/persistence.rs) | Per-folder JSON session persistence in OS local app data and Lightroom/Darktable-compatible `.xmp` sidecar export. |
+| `rawsuite-pick-core/src/grouping.rs` | AI grouping & sharpness domain models: `GroupId`, `SubjectDetection`, `EyeHeadRoi`, `SharpnessBreakdown`, `SharpnessPriority`, `SimilaritySensitivity`, `DuplicateGroup`, `GroupingResult`. |
+| `rawsuite-pick-io/src/ai_vision.rs` | Visual embedding extraction (384-dim L2-normalized spatial color + Sobel gradient), `dHash`, saliency/AF-prior ROI proposals, and hierarchical Tenengrad/Laplacian ROI sharpness scoring. |
+| `rawsuite-pick-io/src/grouping.rs` | Multi-signal burst clustering (EXIF `CaptureTime` window + `dHash` + cosine similarity Union-Find) and `#1` sharpest ranking. |
+| [src/persistence.rs](../src/persistence.rs) | Per-folder JSON session persistence (`*.json`) and AI feature/grouping cache (`*.ai.json`) in OS local app data, plus Lightroom/Darktable-compatible `.xmp` sidecar export. |
 | [src/app.rs](../src/app.rs) | `RawSuitePickApp` (`eframe::App`) and `FolderTab`: splash screen, multi-folder tab bar, bounded 450-slot UI thumbnail LRU, Loupe/Grid/2-Up Compare views, large Flag/Reject/Star/Trash dock, inspector, and modals. |
 
 ## Memory Budget & Concurrency Guarantees (25,000+ 61 MP Files)
