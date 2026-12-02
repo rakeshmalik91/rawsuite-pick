@@ -33,6 +33,3 @@ resources/*
 .DS_Store
 Thumbs.db
 *.log
-
-
-*.dng

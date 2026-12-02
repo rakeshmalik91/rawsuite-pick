@@ -1,3 +1,4 @@
+*.dng filter=lfs diff=lfs merge=lfs -text
 *.arw filter=lfs diff=lfs merge=lfs -text
 *.ARW filter=lfs diff=lfs merge=lfs -text
 *.cr2 filter=lfs diff=lfs merge=lfs -text
@@ -6,7 +7,6 @@
 *.CR3 filter=lfs diff=lfs merge=lfs -text
 *.crw filter=lfs diff=lfs merge=lfs -text
 *.CRW filter=lfs diff=lfs merge=lfs -text
-*.dng filter=lfs diff=lfs merge=lfs -text
 *.DNG filter=lfs diff=lfs merge=lfs -text
 *.erf filter=lfs diff=lfs merge=lfs -text
 *.ERF filter=lfs diff=lfs merge=lfs -text
