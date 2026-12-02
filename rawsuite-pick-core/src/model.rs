@@ -302,3 +302,62 @@ pub struct MemoryBudgetStats {
     pub ui_thumb_tex_count: usize,
     pub ui_thumb_tex_cap: usize,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_entry(path: &str, file_size: u64, modified_epoch_secs: u64) -> ImageEntry {
+        ImageEntry {
+            id: 1,
+            path: PathBuf::from(path),
+            file_name: "sample.arw".to_string(),
+            extension_lower: "arw".to_string(),
+            is_raw: true,
+            is_video: false,
+            file_size,
+            modified_epoch_secs,
+            exif: ExifSummary::default(),
+            exif_loaded: false,
+            flag: CullFlag::Unmarked,
+            rating: 0,
+        }
+    }
+
+    #[test]
+    fn filter_mode_matches_flags_and_star_thresholds() {
+        assert!(FilterMode::All.matches(CullFlag::Rejected, 0));
+        assert!(FilterMode::Picked.matches(CullFlag::Picked, 0));
+        assert!(!FilterMode::Picked.matches(CullFlag::Unmarked, 5));
+        assert!(FilterMode::Unmarked.matches(CullFlag::Unmarked, 2));
+        assert!(FilterMode::Rejected.matches(CullFlag::Rejected, 1));
+        assert!(FilterMode::MinStars(3).matches(CullFlag::Rejected, 3));
+        assert!(FilterMode::MinStars(3).matches(CullFlag::Picked, 5));
+        assert!(!FilterMode::MinStars(3).matches(CullFlag::Picked, 2));
+    }
+
+    #[test]
+    fn image_entry_fingerprint_changes_on_metadata_or_path_change() {
+        let base = sample_entry("D:/photos/IMG_0001.ARW", 1024, 1_700_000_000);
+        let same = sample_entry("D:/photos/IMG_0001.ARW", 1024, 1_700_000_000);
+        let diff_size = sample_entry("D:/photos/IMG_0001.ARW", 2048, 1_700_000_000);
+        let diff_mtime = sample_entry("D:/photos/IMG_0001.ARW", 1024, 1_700_000_001);
+        let diff_path = sample_entry("D:/photos/IMG_0002.ARW", 1024, 1_700_000_000);
+
+        assert_eq!(base.fingerprint(), same.fingerprint());
+        assert_ne!(base.fingerprint(), diff_size.fingerprint());
+        assert_ne!(base.fingerprint(), diff_mtime.fingerprint());
+        assert_ne!(base.fingerprint(), diff_path.fingerprint());
+    }
+
+    #[test]
+    fn labels_and_titles_are_non_empty() {
+        assert_eq!(CullFlag::Picked.label(), "Picked");
+        assert_eq!(CullFlag::Unmarked.label(), "Unmarked");
+        assert_eq!(CullFlag::Rejected.label(), "Rejected");
+        assert_eq!(FilterMode::MinStars(5).label(), "5 Stars");
+        assert_eq!(FilterMode::MinStars(9).label(), "Rated");
+        assert_eq!(SortMode::FileName.label(), "Name");
+        assert!(!TrashBatchKind::Duplicates.title().is_empty());
+    }
+}

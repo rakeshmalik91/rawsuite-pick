@@ -290,4 +290,12 @@ mod tests {
             Some(r"\\server\share\photo.jpg".to_string())
         );
     }
+
+    #[test]
+    fn windows_clipboard_path_resolves_relative_path_to_absolute() {
+        let resolved = windows_clipboard_path(std::path::Path::new("subdir\\photo.jpg"))
+            .expect("relative path should resolve against cwd");
+        assert!(std::path::Path::new(&resolved).is_absolute());
+        assert!(resolved.ends_with("subdir\\photo.jpg"));
+    }
 }
