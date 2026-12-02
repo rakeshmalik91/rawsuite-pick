@@ -48,6 +48,8 @@ pub enum FilterMode {
     Unmarked,
     Rejected,
     MinStars(u8),
+    Grouped,
+    BestPerGroup,
 }
 
 impl FilterMode {
@@ -58,6 +60,7 @@ impl FilterMode {
             Self::Unmarked => flag == CullFlag::Unmarked,
             Self::Rejected => flag == CullFlag::Rejected,
             Self::MinStars(min) => rating >= min,
+            Self::Grouped | Self::BestPerGroup => true,
         }
     }
 
@@ -73,6 +76,8 @@ impl FilterMode {
             Self::MinStars(4) => "4+ Stars",
             Self::MinStars(5) => "5 Stars",
             Self::MinStars(_) => "Rated",
+            Self::Grouped => "Grouped",
+            Self::BestPerGroup => "Best per Group",
         }
     }
 }

@@ -120,6 +120,20 @@ impl RawSuitePickApp {
             self.step_selection(-10);
         }
 
+        if input.modifiers.command && input.key_pressed(egui::Key::A) {
+            self.tab_mut().select_all_visible();
+            let n = self.tab().selected_paths.len();
+            if n > 0 {
+                self.set_toast(format!("Selected {n} visible image(s)."), false);
+            }
+        }
+        if input.key_pressed(egui::Key::Escape)
+            && !self.is_fullscreen
+            && self.tab().selected_paths.len() > 1
+        {
+            self.tab_mut().clear_multi_selection_to_current();
+        }
+
         if input.key_pressed(egui::Key::P) {
             if input.modifiers.shift {
                 if self

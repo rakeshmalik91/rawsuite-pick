@@ -3,6 +3,9 @@
 
 use directories::{BaseDirs, ProjectDirs};
 use rawsuite_pick_core::model::{CullFlag, ImageEntry, TrashLogEntry, ViewMode};
+use rawsuite_pick_core::{
+    EyeHeadRoi, GroupingResult, SharpnessBreakdown, SubjectDetection,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -330,6 +333,75 @@ impl AppPaths {
         let hash = blake3::hash(canonical.to_string_lossy().as_bytes()).to_hex();
         self.sessions_dir.join(format!("{hash}.json"))
     }
+
+    pub fn ai_cache_file_for(&self, folder: &Path) -> PathBuf {
+        let canonical = folder
+            .canonicalize()
+            .unwrap_or_else(|_| folder.to_path_buf());
+        let hash = blake3::hash(canonical.to_string_lossy().as_bytes()).to_hex();
+        self.sessions_dir.join(format!("{hash}.ai.json"))
+    }
+}
+
+pub const AI_CACHE_VERSION: u32 = 1;
+
+/// Cached per-image AI visual embedding, subject/eye detections, and sharpness breakdown.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiImageFeatures {
+    pub fingerprint: String,
+    pub dhash: u64,
+    pub embedding: Vec<f32>,
+    pub subjects: Vec<SubjectDetection>,
+    pub eye_heads: Vec<EyeHeadRoi>,
+    pub breakdown: SharpnessBreakdown,
+}
+
+/// Persistent per-folder AI feature & grouping cache stored in `sessions_dir`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderAiCache {
+    pub version: u32,
+    pub folder: String,
+    #[serde(default)]
+    pub features: HashMap<String, AiImageFeatures>,
+    #[serde(default)]
+    pub last_grouping: Option<GroupingResult>,
+}
+
+impl Default for FolderAiCache {
+    fn default() -> Self {
+        Self {
+            version: AI_CACHE_VERSION,
+            folder: String::new(),
+            features: HashMap::new(),
+            last_grouping: None,
+        }
+    }
+}
+
+pub fn load_folder_ai_cache(paths: &AppPaths, folder: &Path) -> FolderAiCache {
+    let file = paths.ai_cache_file_for(folder);
+    if let Ok(text) = fs::read_to_string(&file) {
+        if let Ok(cache) = serde_json::from_str::<FolderAiCache>(&text) {
+            if cache.version == AI_CACHE_VERSION {
+                return cache;
+            }
+        }
+    }
+    FolderAiCache {
+        version: AI_CACHE_VERSION,
+        folder: folder.to_string_lossy().to_string(),
+        ..Default::default()
+    }
+}
+
+pub fn save_folder_ai_cache(
+    paths: &AppPaths,
+    folder: &Path,
+    cache: &FolderAiCache,
+) -> std::io::Result<()> {
+    fs::create_dir_all(&paths.sessions_dir)?;
+    let json = serde_json::to_string(cache)?;
+    fs::write(paths.ai_cache_file_for(folder), json)
 }
 
 pub fn load_folder_session(paths: &AppPaths, folder: &Path) -> FolderSession {

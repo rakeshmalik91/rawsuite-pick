@@ -429,3 +429,72 @@ fn extract_focus_point_from_test_images_and_bounds() {
     }
     assert!(found_arw, "expected FocusPoint from Sony DSC00706.ARW");
 }
+
+#[test]
+fn group_similar_burst_sequences_and_cache_roundtrip() {
+    use rawsuite_pick_core::{GroupId, SimilaritySensitivity};
+    use rawsuite_pick_io::grouping::group_similar_and_pick_sharpest;
+    use rawsuite_pick_io::persistence::{AppPaths, load_folder_ai_cache};
+    use std::sync::atomic::AtomicBool;
+
+    let tmp = std::env::temp_dir().join(format!("rawsuite_pick_group_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let img_dir = tmp.join("burst");
+    std::fs::create_dir_all(&img_dir).unwrap();
+
+    // Create 2 visually similar burst frames (one sharp, one Gaussian-blurred) + 1 distinct scene
+    let sharp_scene_a: image::RgbaImage = image::ImageBuffer::from_fn(160, 120, |x, y| {
+        let in_subj = (40..120).contains(&x) && (30..90).contains(&y);
+        if in_subj {
+            let v: u8 = if ((x / 4) + (y / 4)) % 2 == 0 {
+                230
+            } else {
+                30
+            };
+            image::Rgba([v, (v / 2).saturating_add(40), 60, 255])
+        } else {
+            image::Rgba([45, 70, 50, 255])
+        }
+    });
+    let soft_scene_a = image::imageops::blur(&sharp_scene_a, 2.2);
+    let scene_b = image::ImageBuffer::from_fn(160, 120, |x, y| {
+        image::Rgba([20, ((x * 2) % 255) as u8, ((y * 2) % 255) as u8, 255])
+    });
+
+    soft_scene_a.save(img_dir.join("burst_01_soft.png")).unwrap();
+    sharp_scene_a.save(img_dir.join("burst_02_sharp.png")).unwrap();
+    scene_b.save(img_dir.join("other_03.png")).unwrap();
+
+    let entries = scan_folder_fast(&img_dir, false);
+    assert_eq!(entries.len(), 3);
+
+    let app_paths = AppPaths {
+        sessions_dir: tmp.join("sessions"),
+        thumb_cache_dir: tmp.join("thumbs"),
+    };
+    let cancel = AtomicBool::new(false);
+    let res = group_similar_and_pick_sharpest(
+        &entries,
+        SimilaritySensitivity::Loose,
+        Some(&app_paths),
+        Some(&img_dir),
+        &cancel,
+        |_, _| {},
+    );
+
+    assert!(!res.cancelled);
+    assert_eq!(res.total_analyzed, 3);
+    assert_eq!(res.groups.len(), 1);
+    assert_eq!(res.groups[0].id, GroupId(1));
+    assert_eq!(
+        res.groups[0].best_path.file_name().unwrap().to_string_lossy(),
+        "burst_02_sharp.png"
+    );
+
+    // Verify AI cache was persisted in sessions_dir
+    let cache = load_folder_ai_cache(&app_paths, &img_dir);
+    assert_eq!(cache.features.len(), 3);
+    assert!(cache.last_grouping.is_some());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -12,6 +12,7 @@ use rawsuite_pick_core::model::{
     CullFlag, DecodeTier, DecodedFrame, FilterMode, FocusPoint, ImageEntry, ImageStats,
     MemoryBudgetStats, SortMode, TrashBatchKind, TrashLogEntry, ViewMode,
 };
+use rawsuite_pick_core::{GroupId, GroupingResult, SimilaritySensitivity};
 use rawsuite_pick_gpu::gpu_canvas::{
     GpuImageKey, GpuUploaderHandle, GpuViewportState, InspectionSettings, MAX_MAIN_VRAM_BYTES,
     ViewportPaintCallback,
@@ -19,6 +20,7 @@ use rawsuite_pick_gpu::gpu_canvas::{
 use rawsuite_pick_io::batch_tools::{
     DuplicateScanResult, execute_rename_plan, find_exact_duplicates, plan_date_taken_renames,
 };
+use rawsuite_pick_io::grouping::group_similar_and_pick_sharpest;
 use rawsuite_pick_io::export::{
     ExportFormat, ExportFormatKind, ExportSettings, ExportTargetDirMode, copy_exif_from_source,
     export_image, resolve_export_path,
@@ -208,10 +210,17 @@ enum ToolJobResult {
         tab_id: u64,
         result: DuplicateScanResult,
     },
+    SimilarGrouped {
+        tab_id: u64,
+        result: GroupingResult,
+    },
 }
 
 struct ActiveToolJob {
     label: &'static str,
+    done: Arc<std::sync::atomic::AtomicUsize>,
+    total: Arc<std::sync::atomic::AtomicUsize>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
     rx: Receiver<ToolJobResult>,
 }
 
@@ -266,11 +275,16 @@ struct FolderTab {
     all_entries: Vec<ImageEntry>,
     visible_indices: Vec<usize>,
     selected_visible_pos: usize,
+    selected_paths: HashSet<PathBuf>,
+    selection_anchor_pos: Option<usize>,
     nav_direction: isize,
     filter_mode: FilterMode,
     sort_mode: SortMode,
     search_query: String,
     duplicate_paths: HashSet<PathBuf>,
+    grouping_result: Option<GroupingResult>,
+    stack_groups: bool,
+    expanded_stacks: HashSet<GroupId>,
     trash_history: Vec<TrashLogEntry>,
     session_dirty: bool,
     last_session_save: Instant,
@@ -293,11 +307,16 @@ impl FolderTab {
             all_entries: Vec::new(),
             visible_indices: Vec::new(),
             selected_visible_pos: 0,
+            selected_paths: HashSet::new(),
+            selection_anchor_pos: None,
             nav_direction: 1,
             filter_mode: FilterMode::All,
             sort_mode: SortMode::FileName,
             search_query: String::new(),
             duplicate_paths: HashSet::new(),
+            grouping_result: None,
+            stack_groups: false,
+            expanded_stacks: HashSet::new(),
             trash_history: Vec::new(),
             session_dirty: false,
             last_session_save: Instant::now(),
@@ -333,14 +352,93 @@ impl FolderTab {
             .or_else(|| self.selected_entry().map(|e| e.file_name.clone()));
 
         let q = self.search_query.trim().to_ascii_lowercase();
+        let grouping = self.grouping_result.as_ref();
+        let stack_groups = self.stack_groups;
+        let expanded_stacks = &self.expanded_stacks;
         self.visible_indices = self
             .all_entries
             .iter()
             .enumerate()
             .filter(|(_, e)| self.filter_mode.matches(e.flag, e.rating))
+            .filter(|(_, e)| match self.filter_mode {
+                FilterMode::Grouped => {
+                    grouping.is_some_and(|g| g.assignments.contains_key(&e.path))
+                }
+                FilterMode::BestPerGroup => grouping.is_some_and(|g| {
+                    g.assignments
+                        .get(&e.path)
+                        .is_some_and(|a| a.is_best)
+                }),
+                _ => true,
+            })
+            .filter(|(_, e)| {
+                if !stack_groups || self.filter_mode == FilterMode::BestPerGroup {
+                    return true;
+                }
+                let Some(g) = grouping else {
+                    return true;
+                };
+                match g.assignments.get(&e.path) {
+                    Some(assign) => assign.is_best || expanded_stacks.contains(&assign.group_id),
+                    None => true,
+                }
+            })
             .filter(|(_, e)| q.is_empty() || e.file_name.to_ascii_lowercase().contains(&q))
             .map(|(idx, _)| idx)
             .collect();
+
+        if self.filter_mode == FilterMode::Grouped {
+            if let Some(g) = self.grouping_result.as_ref() {
+                self.visible_indices.sort_by_key(|&idx| {
+                    g.assignments
+                        .get(&self.all_entries[idx].path)
+                        .map(|a| (a.group_id.0, a.rank))
+                        .unwrap_or((u32::MAX, usize::MAX))
+                });
+            }
+        } else if self.stack_groups && !self.expanded_stacks.is_empty() {
+            if let Some(g) = self.grouping_result.as_ref() {
+                let mut by_exp_group: HashMap<GroupId, Vec<usize>> = HashMap::new();
+                for &idx in &self.visible_indices {
+                    if let Some(a) = g.assignments.get(&self.all_entries[idx].path) {
+                        if self.expanded_stacks.contains(&a.group_id) {
+                            by_exp_group.entry(a.group_id).or_default().push(idx);
+                        }
+                    }
+                }
+                for list in by_exp_group.values_mut() {
+                    list.sort_by_key(|&idx| {
+                        g.assignments
+                            .get(&self.all_entries[idx].path)
+                            .map(|a| a.rank)
+                            .unwrap_or(usize::MAX)
+                    });
+                }
+                let mut reordered = Vec::with_capacity(self.visible_indices.len());
+                let mut emitted_groups: HashSet<GroupId> = HashSet::new();
+                for &idx in &self.visible_indices {
+                    if let Some(a) = g.assignments.get(&self.all_entries[idx].path) {
+                        if self.expanded_stacks.contains(&a.group_id) {
+                            if emitted_groups.insert(a.group_id) {
+                                if let Some(list) = by_exp_group.get(&a.group_id) {
+                                    reordered.extend_from_slice(list);
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    reordered.push(idx);
+                }
+                self.visible_indices = reordered;
+            }
+        }
+
+        let valid_paths: HashSet<&PathBuf> = self
+            .visible_indices
+            .iter()
+            .filter_map(|&idx| self.all_entries.get(idx).map(|e| &e.path))
+            .collect();
+        self.selected_paths.retain(|p| valid_paths.contains(p));
 
         if self.visible_indices.is_empty() {
             self.selected_visible_pos = 0;
@@ -393,12 +491,109 @@ impl FolderTab {
         let preferred_name = self.nearest_surviving_visible_name(moved_set);
         self.all_entries.retain(|e| !moved_set.contains(&e.path));
         self.duplicate_paths.retain(|p| !moved_set.contains(p));
+        if let Some(g) = &mut self.grouping_result {
+            g.assignments.retain(|p, _| !moved_set.contains(p));
+            for grp in &mut g.groups {
+                grp.member_paths.retain(|p| !moved_set.contains(p));
+                grp.scores.retain(|s| !moved_set.contains(&s.path));
+            }
+            g.groups.retain(|grp| grp.member_paths.len() >= 2);
+        }
         self.session_dirty = true;
         self.rebuild_visible_list(preferred_name.as_deref());
     }
 
-    /// Updates the selected entry's flag and returns `(rebuilt_filter, should_step_next)`.
+    fn is_path_selected(&self, path: &Path, vis_pos: usize) -> bool {
+        if self.selected_paths.len() > 1 {
+            self.selected_paths.contains(path)
+        } else {
+            vis_pos == self.selected_visible_pos
+        }
+    }
+
+    fn clear_multi_selection_to_current(&mut self) {
+        self.selected_paths.clear();
+        if let Some(e) = self.selected_entry() {
+            self.selected_paths.insert(e.path.clone());
+        }
+        self.selection_anchor_pos = Some(self.selected_visible_pos);
+    }
+
+    fn select_all_visible(&mut self) {
+        self.selected_paths = self
+            .visible_indices
+            .iter()
+            .filter_map(|&idx| self.all_entries.get(idx).map(|e| e.path.clone()))
+            .collect();
+        self.selection_anchor_pos = Some(self.selected_visible_pos);
+    }
+
+    fn select_with_modifiers(&mut self, vis_pos: usize, modifiers: egui::Modifiers) {
+        let len = self.visible_indices.len();
+        if len == 0 {
+            return;
+        }
+        let clamped = vis_pos.min(len - 1);
+        let Some(&entry_idx) = self.visible_indices.get(clamped) else {
+            return;
+        };
+        let clicked_path = self.all_entries[entry_idx].path.clone();
+
+        if modifiers.shift {
+            let anchor = self
+                .selection_anchor_pos
+                .unwrap_or(self.selected_visible_pos)
+                .min(len - 1);
+            let lo = anchor.min(clamped);
+            let hi = anchor.max(clamped);
+            self.selected_paths = (lo..=hi)
+                .filter_map(|p| {
+                    self.visible_indices
+                        .get(p)
+                        .and_then(|&idx| self.all_entries.get(idx))
+                        .map(|e| e.path.clone())
+                })
+                .collect();
+            self.selected_visible_pos = clamped;
+        } else if modifiers.command {
+            if self.selected_paths.is_empty() {
+                if let Some(cur) = self.selected_entry() {
+                    self.selected_paths.insert(cur.path.clone());
+                }
+            }
+            if !self.selected_paths.remove(&clicked_path) {
+                self.selected_paths.insert(clicked_path);
+            }
+            if self.selected_paths.is_empty() {
+                if let Some(e) = self.all_entries.get(entry_idx) {
+                    self.selected_paths.insert(e.path.clone());
+                }
+            }
+            self.selected_visible_pos = clamped;
+            self.selection_anchor_pos = Some(clamped);
+        } else {
+            self.selected_visible_pos = clamped;
+            self.selected_paths.clear();
+            self.selected_paths.insert(clicked_path);
+            self.selection_anchor_pos = Some(clamped);
+        }
+    }
+
+    /// Updates the selected entry's flag (or all multi-selected entries) and returns `(rebuilt_filter, should_step_next)`.
     fn apply_flag(&mut self, flag: CullFlag, auto_advance: bool) -> (bool, bool) {
+        if self.selected_paths.len() > 1 {
+            for entry in &mut self.all_entries {
+                if self.selected_paths.contains(&entry.path) {
+                    entry.flag = flag;
+                }
+            }
+            self.session_dirty = true;
+            if self.filter_mode != FilterMode::All {
+                self.rebuild_visible_list(None);
+                return (true, false);
+            }
+            return (false, false);
+        }
         let Some(all_idx) = self.selected_all_index() else {
             return (false, false);
         };
@@ -414,20 +609,34 @@ impl FolderTab {
         }
     }
 
-    /// Updates the selected entry's star rating and returns `(rebuilt_filter, should_step_next)`.
+    /// Updates the selected entry's star rating (or all multi-selected entries) and returns `(rebuilt_filter, should_step_next)`.
     fn apply_rating(&mut self, rating: u8, auto_advance: bool) -> (bool, bool) {
+        let clamped_rating = rating.min(5);
+        if self.selected_paths.len() > 1 {
+            for entry in &mut self.all_entries {
+                if self.selected_paths.contains(&entry.path) {
+                    entry.rating = clamped_rating;
+                }
+            }
+            self.session_dirty = true;
+            if matches!(self.filter_mode, FilterMode::MinStars(_)) {
+                self.rebuild_visible_list(None);
+                return (true, false);
+            }
+            return (false, false);
+        }
         let Some(all_idx) = self.selected_all_index() else {
             return (false, false);
         };
         if let Some(entry) = self.all_entries.get_mut(all_idx) {
-            entry.rating = rating.min(5);
+            entry.rating = clamped_rating;
             self.session_dirty = true;
         }
         if matches!(self.filter_mode, FilterMode::MinStars(_)) {
             self.rebuild_visible_list(None);
             (true, false)
         } else {
-            (false, auto_advance && rating > 0)
+            (false, auto_advance && clamped_rating > 0)
         }
     }
 }
@@ -533,6 +742,9 @@ pub struct RawSuitePickApp {
     pending_trash_modal: Option<PendingTrashModal>,
     active_trash_job: Option<ActiveTrashJob>,
     active_tool_job: Option<ActiveToolJob>,
+    similarity_sensitivity: SimilaritySensitivity,
+    similarity_custom_thresh: f32,
+    include_ungrouped_in_picks: bool,
     external_app_launch: Option<EditorLaunchState>,
     last_folder_watch: Instant,
     folder_watch_in_flight: bool,
@@ -739,6 +951,9 @@ impl RawSuitePickApp {
             pending_trash_modal: None,
             active_trash_job: None,
             active_tool_job: None,
+            similarity_sensitivity: SimilaritySensitivity::Balanced,
+            similarity_custom_thresh: 0.90,
+            include_ungrouped_in_picks: true,
             external_app_launch: None,
             last_folder_watch: Instant::now(),
             folder_watch_in_flight: false,
@@ -916,6 +1131,9 @@ impl RawSuitePickApp {
         tab.all_entries.clear();
         tab.visible_indices.clear();
         tab.duplicate_paths.clear();
+        tab.grouping_result = None;
+        tab.stack_groups = false;
+        tab.expanded_stacks.clear();
         tab.selected_visible_pos = 0;
 
         let tx = self.scan_tx.clone();
@@ -949,6 +1167,7 @@ impl RawSuitePickApp {
         self.profile_dirty = true;
         self.reset_viewport_zoom();
         self.scroll_filmstrip_to_selected = true;
+        self.scroll_folder_tree_to_active = true;
         self.thumb_epoch = self.pipeline.reset_active_queues();
 
         let thumb_items: Vec<(usize, PathBuf, String)> = self.tabs[idx]
@@ -1829,15 +2048,51 @@ impl RawSuitePickApp {
             return;
         }
         let clamped = new_pos.min(self.tab().visible_indices.len() - 1);
-        if clamped != self.tab().selected_visible_pos {
+        let changed = clamped != self.tab().selected_visible_pos;
+        {
             let tab = self.tab_mut();
-            tab.nav_direction = if clamped > tab.selected_visible_pos {
-                1
-            } else {
-                -1
-            };
-            tab.selected_visible_pos = clamped;
+            if changed {
+                tab.nav_direction = if clamped > tab.selected_visible_pos {
+                    1
+                } else {
+                    -1
+                };
+                tab.selected_visible_pos = clamped;
+                tab.session_dirty = true;
+            }
+            tab.clear_multi_selection_to_current();
+        }
+        if changed {
+            self.scroll_filmstrip_to_selected = true;
+            if reset_zoom {
+                self.reset_viewport_zoom();
+            } else if !self.fit_mode && self.subject_tracking_zoom {
+                self.center_pan_on_focus_point(self.last_viewport_size);
+            }
+            self.trigger_current_decode();
+        }
+    }
+
+    fn select_pos_with_modifiers(
+        &mut self,
+        new_pos: usize,
+        modifiers: egui::Modifiers,
+        reset_zoom: bool,
+    ) {
+        if self.tab().visible_indices.is_empty() {
+            return;
+        }
+        let clamped = new_pos.min(self.tab().visible_indices.len() - 1);
+        let prev_pos = self.tab().selected_visible_pos;
+        {
+            let tab = self.tab_mut();
+            if clamped != prev_pos {
+                tab.nav_direction = if clamped > prev_pos { 1 } else { -1 };
+            }
+            tab.select_with_modifiers(clamped, modifiers);
             tab.session_dirty = true;
+        }
+        if clamped != prev_pos {
             self.scroll_filmstrip_to_selected = true;
             if reset_zoom {
                 self.reset_viewport_zoom();
@@ -1907,8 +2162,15 @@ impl RawSuitePickApp {
     }
 
     fn set_current_flag(&mut self, flag: CullFlag) {
+        let multi_cnt = self.tab().selected_paths.len();
         let auto = self.auto_advance;
         let (rebuilt, step_next) = self.tab_mut().apply_flag(flag, auto);
+        if multi_cnt > 1 {
+            self.set_toast(
+                format!("Marked {multi_cnt} selected images as {}.", flag.label()),
+                false,
+            );
+        }
         if rebuilt {
             self.trigger_current_decode();
         } else if step_next {
@@ -1917,12 +2179,45 @@ impl RawSuitePickApp {
     }
 
     fn set_current_rating(&mut self, rating: u8) {
+        let multi_cnt = self.tab().selected_paths.len();
         let auto = self.auto_advance;
         let (rebuilt, step_next) = self.tab_mut().apply_rating(rating, auto);
+        if multi_cnt > 1 {
+            let msg = if rating == 0 {
+                format!("Cleared rating on {multi_cnt} selected images.")
+            } else {
+                format!("Rated {multi_cnt} selected images {rating}★.")
+            };
+            self.set_toast(msg, false);
+        }
         if rebuilt {
             self.trigger_current_decode();
         } else if step_next {
             self.step_selection(1);
+        }
+    }
+
+    fn unmark_all_entries(&mut self) {
+        let mut count = 0usize;
+        {
+            let tab = self.tab_mut();
+            for entry in &mut tab.all_entries {
+                if entry.flag != CullFlag::Unmarked {
+                    entry.flag = CullFlag::Unmarked;
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                tab.session_dirty = true;
+                tab.rebuild_visible_list(None);
+            }
+        }
+        if count == 0 {
+            self.set_toast("All images are already unmarked.", false);
+        } else {
+            self.flush_tab_session(self.active_tab_idx);
+            self.trigger_current_decode();
+            self.set_toast(format!("Unmarked {count} image(s)."), false);
         }
     }
 
@@ -1966,6 +2261,9 @@ impl RawSuitePickApp {
 
         self.active_tool_job = Some(ActiveToolJob {
             label: "Renaming files by Date Taken...",
+            done: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            total: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             rx,
         });
     }
@@ -1990,8 +2288,96 @@ impl RawSuitePickApp {
 
         self.active_tool_job = Some(ActiveToolJob {
             label: "Scanning for exact duplicates...",
+            done: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            total: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             rx,
         });
+    }
+
+    fn start_group_similar_job(&mut self, ctx: &egui::Context) {
+        if self.active_tool_job.is_some() || self.tab().all_entries.is_empty() {
+            return;
+        }
+        let tab_id = self.tab().id;
+        let entries = self.tab().all_entries.clone();
+        let folder = self.tab().folder.clone();
+        let sensitivity = match self.similarity_sensitivity {
+            SimilaritySensitivity::Custom(_) => {
+                SimilaritySensitivity::Custom(self.similarity_custom_thresh)
+            }
+            other => other,
+        };
+        let app_paths = AppPaths::resolve();
+        let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let total = Arc::new(std::sync::atomic::AtomicUsize::new(entries.len()));
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_w = Arc::clone(&done);
+        let total_w = Arc::clone(&total);
+        let cancel_w = Arc::clone(&cancel);
+        let (tx, rx) = unbounded();
+        let ctx_w = ctx.clone();
+
+        std::thread::Builder::new()
+            .name("sc-tools-group".to_string())
+            .spawn(move || {
+                let result = group_similar_and_pick_sharpest(
+                    &entries,
+                    sensitivity,
+                    Some(&app_paths),
+                    folder.as_deref(),
+                    &cancel_w,
+                    |d, t| {
+                        done_w.store(d, std::sync::atomic::Ordering::Relaxed);
+                        total_w.store(t, std::sync::atomic::Ordering::Relaxed);
+                        ctx_w.request_repaint();
+                    },
+                );
+                let _ = tx.send(ToolJobResult::SimilarGrouped { tab_id, result });
+                ctx_w.request_repaint();
+            })
+            .ok();
+
+        self.active_tool_job = Some(ActiveToolJob {
+            label: "Grouping similar bursts & scoring sharpness...",
+            done,
+            total,
+            cancel,
+            rx,
+        });
+    }
+
+    fn mark_all_group_picks(&mut self) {
+        let include_ungrouped = self.include_ungrouped_in_picks;
+        let (group_picked, single_picked) = {
+            let tab = self.tab_mut();
+            let Some(grouping) = tab.grouping_result.clone() else {
+                return;
+            };
+            let (g_cnt, s_cnt) = apply_group_and_single_picks(
+                &mut tab.all_entries,
+                &grouping,
+                include_ungrouped,
+            );
+            tab.session_dirty = true;
+            tab.rebuild_visible_list(None);
+            (g_cnt, s_cnt)
+        };
+        self.flush_tab_session(self.active_tab_idx);
+        self.trigger_current_decode();
+        if include_ungrouped && single_picked > 0 {
+            self.set_toast(
+                format!(
+                    "Marked {group_picked} group #1 pick(s) + {single_picked} ungrouped single(s) as Picked."
+                ),
+                false,
+            );
+        } else {
+            self.set_toast(
+                format!("Marked {group_picked} sharpest #1 frame(s) as Picked."),
+                false,
+            );
+        }
     }
 
     fn handle_tool_result(&mut self, msg: ToolJobResult) {
@@ -2099,6 +2485,44 @@ impl RawSuitePickApp {
                         format!(
                             "Marked {dup_count} exact duplicate(s) across {} group(s) (kept {} original(s)).",
                             result.group_count, result.kept_originals
+                        ),
+                        false,
+                    );
+                }
+            }
+            ToolJobResult::SimilarGrouped { tab_id, result } => {
+                if result.cancelled {
+                    self.set_toast("Similarity grouping cancelled.", false);
+                    return;
+                }
+                let group_count = result.groups.len();
+                let grouped_images = result.grouped_images;
+                if let Some(tab_pos) = self.tabs.iter().position(|t| t.id == tab_id) {
+                    {
+                        let tab = &mut self.tabs[tab_pos];
+                        tab.expanded_stacks.clear();
+                        if group_count > 0 {
+                            tab.grouping_result = Some(result);
+                            tab.stack_groups = true;
+                        } else {
+                            tab.grouping_result = None;
+                            tab.stack_groups = false;
+                        }
+                        tab.rebuild_visible_list(None);
+                    }
+                    if tab_pos == self.active_tab_idx {
+                        self.trigger_current_decode();
+                    }
+                }
+                if group_count == 0 {
+                    self.set_toast(
+                        "No visually similar burst groups found at current sensitivity.",
+                        false,
+                    );
+                } else {
+                    self.set_toast(
+                        format!(
+                            "Found {group_count} similar group(s) ({grouped_images} frames) — stacked by sharpest #1."
                         ),
                         false,
                     );
@@ -2508,7 +2932,12 @@ impl eframe::App for RawSuitePickApp {
                             .stroke(Stroke::new(1.0, Color32::from_rgb(56, 189, 248)))
                             .inner_margin(egui::Margin::symmetric(14, 7))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(&toast.message).color(Color32::WHITE));
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&toast.message).color(Color32::WHITE),
+                                    )
+                                    .extend(),
+                                );
                             });
                     });
                 ctx.request_repaint_after(Duration::from_millis(120));
@@ -2766,6 +3195,29 @@ fn filmstrip_step_changed(prev_step_w: f32, new_step_w: f32) -> bool {
 fn filmstrip_card_height(available_height: f32) -> f32 {
     // Reserve space for the non-floating scrollbar (~14px) + card padding so the panel remains resizable.
     (available_height - 24.0).clamp(54.0, 220.0)
+}
+
+fn apply_group_and_single_picks(
+    entries: &mut [ImageEntry],
+    grouping: &GroupingResult,
+    include_ungrouped: bool,
+) -> (usize, usize) {
+    let best_paths: HashSet<&PathBuf> = grouping.groups.iter().map(|g| &g.best_path).collect();
+    let mut group_picked = 0usize;
+    let mut single_picked = 0usize;
+    for entry in entries.iter_mut() {
+        if best_paths.contains(&entry.path) {
+            entry.flag = CullFlag::Picked;
+            group_picked += 1;
+        } else if include_ungrouped
+            && !entry.is_video
+            && !grouping.assignments.contains_key(&entry.path)
+        {
+            entry.flag = CullFlag::Picked;
+            single_picked += 1;
+        }
+    }
+    (group_picked, single_picked)
 }
 
 fn configure_always_visible_scrollbar(style: &mut egui::Style) {
@@ -3162,5 +3614,169 @@ mod tests {
         assert!(filmstrip_step_changed(0.0, 108.0));
         assert!(!filmstrip_step_changed(108.0, 108.2));
         assert!(filmstrip_step_changed(108.0, 140.0));
+    }
+
+    #[test]
+    fn multiselect_applies_flags_and_ratings_to_all_selected_items() {
+        let mut tab = FolderTab::new(1, None);
+        tab.all_entries = vec![
+            make_test_entry(1, "A.ARW", CullFlag::Unmarked),
+            make_test_entry(2, "B.ARW", CullFlag::Unmarked),
+            make_test_entry(3, "C.ARW", CullFlag::Unmarked),
+            make_test_entry(4, "D.ARW", CullFlag::Unmarked),
+        ];
+        tab.rebuild_visible_list(None);
+
+        // Plain click on 0, then Shift+Click on 2 selects A, B, C
+        tab.select_with_modifiers(0, egui::Modifiers::NONE);
+        tab.select_with_modifiers(
+            2,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(tab.selected_paths.len(), 3);
+
+        // Bulk pick & star
+        let (_, step) = tab.apply_flag(CullFlag::Picked, true);
+        assert!(!step);
+        assert_eq!(tab.all_entries[0].flag, CullFlag::Picked);
+        assert_eq!(tab.all_entries[1].flag, CullFlag::Picked);
+        assert_eq!(tab.all_entries[2].flag, CullFlag::Picked);
+        assert_eq!(tab.all_entries[3].flag, CullFlag::Unmarked);
+
+        let (_, step) = tab.apply_rating(4, true);
+        assert!(!step);
+        assert_eq!(tab.all_entries[0].rating, 4);
+        assert_eq!(tab.all_entries[1].rating, 4);
+        assert_eq!(tab.all_entries[2].rating, 4);
+        assert_eq!(tab.all_entries[3].rating, 0);
+
+        // Ctrl+Click toggles item 1 off, leaving A and C selected
+        tab.select_with_modifiers(
+            1,
+            egui::Modifiers {
+                command: true,
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(tab.selected_paths.len(), 2);
+        tab.apply_flag(CullFlag::Rejected, false);
+        assert_eq!(tab.all_entries[0].flag, CullFlag::Rejected);
+        assert_eq!(tab.all_entries[1].flag, CullFlag::Picked);
+        assert_eq!(tab.all_entries[2].flag, CullFlag::Rejected);
+    }
+
+    #[test]
+    fn stacked_grouping_collapses_to_best_and_expands_contiguously() {
+        use rawsuite_pick_core::{DuplicateGroup, GroupAssignment};
+
+        let mut tab = FolderTab::new(1, None);
+        tab.all_entries = vec![
+            make_test_entry(1, "A1.ARW", CullFlag::Unmarked),
+            make_test_entry(2, "SINGLE.ARW", CullFlag::Unmarked),
+            make_test_entry(3, "A2_BEST.ARW", CullFlag::Unmarked),
+        ];
+        let mut assignments = HashMap::new();
+        assignments.insert(
+            tab.all_entries[0].path.clone(),
+            GroupAssignment {
+                group_id: GroupId(1),
+                rank: 2,
+                is_best: false,
+                composite_score: 60.0,
+            },
+        );
+        assignments.insert(
+            tab.all_entries[2].path.clone(),
+            GroupAssignment {
+                group_id: GroupId(1),
+                rank: 1,
+                is_best: true,
+                composite_score: 90.0,
+            },
+        );
+        tab.grouping_result = Some(GroupingResult {
+            groups: vec![DuplicateGroup {
+                id: GroupId(1),
+                member_paths: vec![
+                    tab.all_entries[2].path.clone(),
+                    tab.all_entries[0].path.clone(),
+                ],
+                best_path: tab.all_entries[2].path.clone(),
+                scores: Vec::new(),
+            }],
+            assignments,
+            total_analyzed: 3,
+            grouped_images: 2,
+            cancelled: false,
+        });
+
+        // Collapsed: only SINGLE.ARW and A2_BEST.ARW (#1) are visible
+        tab.stack_groups = true;
+        tab.rebuild_visible_list(None);
+        assert_eq!(tab.visible_indices, vec![2, 1].into_iter().rev().collect::<Vec<_>>()); // [1, 2]
+
+        // Expanded: G1 members are placed contiguously (#1 then #2)
+        tab.expanded_stacks.insert(GroupId(1));
+        tab.rebuild_visible_list(None);
+        assert_eq!(tab.visible_indices, vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn pick_best_includes_ungrouped_singles_when_enabled() {
+        use rawsuite_pick_core::{DuplicateGroup, GroupAssignment};
+
+        let mut entries = vec![
+            make_test_entry(1, "G1_SOFT.ARW", CullFlag::Unmarked),
+            make_test_entry(2, "G1_BEST.ARW", CullFlag::Unmarked),
+            make_test_entry(3, "STANDALONE.ARW", CullFlag::Unmarked),
+        ];
+        let mut assignments = HashMap::new();
+        assignments.insert(
+            entries[0].path.clone(),
+            GroupAssignment {
+                group_id: GroupId(1),
+                rank: 2,
+                is_best: false,
+                composite_score: 55.0,
+            },
+        );
+        assignments.insert(
+            entries[1].path.clone(),
+            GroupAssignment {
+                group_id: GroupId(1),
+                rank: 1,
+                is_best: true,
+                composite_score: 92.0,
+            },
+        );
+        let grouping = GroupingResult {
+            groups: vec![DuplicateGroup {
+                id: GroupId(1),
+                member_paths: vec![entries[1].path.clone(), entries[0].path.clone()],
+                best_path: entries[1].path.clone(),
+                scores: Vec::new(),
+            }],
+            assignments,
+            total_analyzed: 3,
+            grouped_images: 2,
+            cancelled: false,
+        };
+
+        let (g_cnt, s_cnt) = apply_group_and_single_picks(&mut entries, &grouping, false);
+        assert_eq!((g_cnt, s_cnt), (1, 0));
+        assert_eq!(entries[0].flag, CullFlag::Unmarked);
+        assert_eq!(entries[1].flag, CullFlag::Picked);
+        assert_eq!(entries[2].flag, CullFlag::Unmarked);
+
+        entries[1].flag = CullFlag::Unmarked;
+        let (g_cnt, s_cnt) = apply_group_and_single_picks(&mut entries, &grouping, true);
+        assert_eq!((g_cnt, s_cnt), (1, 1));
+        assert_eq!(entries[0].flag, CullFlag::Unmarked);
+        assert_eq!(entries[1].flag, CullFlag::Picked);
+        assert_eq!(entries[2].flag, CullFlag::Picked);
     }
 }

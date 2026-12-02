@@ -58,6 +58,8 @@ impl RawSuitePickApp {
         current_canon: Option<&Path>,
         move_drop: &mut Option<(PathBuf, PathBuf)>,
         paste_to_dir: &mut Option<PathBuf>,
+        expanded_this_frame: &mut bool,
+        scrolled_to_current: &mut bool,
     ) {
         let dir_canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let is_current = current_canon == Some(dir_canon.as_path());
@@ -86,6 +88,7 @@ impl RawSuitePickApp {
                 let resp = ui.selectable_label(is_current, text);
                 if is_current && self.scroll_folder_tree_to_active {
                     resp.scroll_to_me(Some(egui::Align::Center));
+                    *scrolled_to_current = true;
                 }
                 if resp.dnd_hover_payload::<PathBuf>().is_some() {
                     ui.painter().rect_stroke(
@@ -131,11 +134,16 @@ impl RawSuitePickApp {
             return;
         }
 
-        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
             id,
             is_ancestor || is_current,
         );
+        if self.scroll_folder_tree_to_active && is_ancestor && !state.is_open() {
+            state.set_open(true);
+            state.store(ui.ctx());
+            *expanded_this_frame = true;
+        }
 
         let mut toggle_expand = false;
         let header_resp = state.show_header(ui, |ui| {
@@ -149,6 +157,7 @@ impl RawSuitePickApp {
             let resp = ui.selectable_label(is_current, text);
             if is_current && self.scroll_folder_tree_to_active {
                 resp.scroll_to_me(Some(egui::Align::Center));
+                *scrolled_to_current = true;
             }
             if resp.dnd_hover_payload::<PathBuf>().is_some() {
                 ui.painter().rect_stroke(
@@ -213,6 +222,8 @@ impl RawSuitePickApp {
                     current_canon,
                     move_drop,
                     paste_to_dir,
+                    expanded_this_frame,
+                    scrolled_to_current,
                 );
             }
         });
@@ -235,6 +246,9 @@ impl RawSuitePickApp {
         let folders_open = self.section_open("folders", true);
         let folders_salt = ("persisted_section", "folders");
         let folders_id = ui.make_persistent_id(folders_salt);
+        let mut expanded_this_frame = false;
+        let mut scrolled_to_current = false;
+        let mut focus_clicked = false;
         egui::CollapsingHeader::new(RichText::new("Folders").strong())
             .id_salt(folders_salt)
             .default_open(folders_open)
@@ -259,6 +273,14 @@ impl RawSuitePickApp {
                         {
                             self.dir_tree_cache.clear();
                         }
+                        if current_folder.is_some()
+                            && ui
+                                .small_button("◎")
+                                .on_hover_text("Scroll to current folder")
+                                .clicked()
+                        {
+                            focus_clicked = true;
+                        }
                     });
                 });
                 ui.separator();
@@ -282,6 +304,8 @@ impl RawSuitePickApp {
                                         current_canon.as_deref(),
                                         &mut move_drop,
                                         &mut paste_to_dir,
+                                        &mut expanded_this_frame,
+                                        &mut scrolled_to_current,
                                     );
                                 }
                             }
@@ -297,6 +321,8 @@ impl RawSuitePickApp {
                                 current_canon.as_deref(),
                                 &mut move_drop,
                                 &mut paste_to_dir,
+                                &mut expanded_this_frame,
+                                &mut scrolled_to_current,
                             );
                         }
                     });
@@ -308,6 +334,14 @@ impl RawSuitePickApp {
                 }
             });
         self.sync_section_state(ui.ctx(), folders_id, "folders", folders_open);
-        self.scroll_folder_tree_to_active = false;
+        if focus_clicked {
+            self.scroll_folder_tree_to_active = true;
+            ctx.request_repaint();
+        } else if expanded_this_frame {
+            self.scroll_folder_tree_to_active = true;
+            ctx.request_repaint();
+        } else {
+            self.scroll_folder_tree_to_active = false;
+        }
     }
 }

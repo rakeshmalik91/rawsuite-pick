@@ -272,6 +272,36 @@ impl RawSuitePickApp {
                 )
                 .on_hover_text(format!("Rejected ({rejected})"));
 
+                if let Some(grouping) = &tab.grouping_result {
+                    let g_cnt = grouping.groups.len();
+                    let stack_label = if tab.stack_groups {
+                        format!("📚 Stacked ({g_cnt})")
+                    } else {
+                        "📑 Unstacked".to_string()
+                    };
+                    if ui
+                        .selectable_label(tab.stack_groups, RichText::new(stack_label).color(Color32::from_rgb(56, 189, 248)))
+                        .on_hover_text("Toggle between stacked groups and flat unstacked thumbnails")
+                        .clicked()
+                    {
+                        tab.stack_groups = !tab.stack_groups;
+                        tab.rebuild_visible_list(None);
+                    }
+                    ui.selectable_value(
+                        &mut tab.filter_mode,
+                        FilterMode::Grouped,
+                        RichText::new(format!("Grp ({g_cnt})"))
+                            .color(Color32::from_rgb(56, 189, 248)),
+                    )
+                    .on_hover_text("Show only images in similar burst groups");
+                    ui.selectable_value(
+                        &mut tab.filter_mode,
+                        FilterMode::BestPerGroup,
+                        RichText::new("Best/Grp").color(Color32::from_rgb(52, 211, 153)),
+                    )
+                    .on_hover_text("Show only the #1 sharpest frame per group");
+                }
+
                 egui::ComboBox::from_id_salt("star_filter_combo")
                     .width(68.0)
                     .selected_text(match tab.filter_mode {

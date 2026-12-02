@@ -332,11 +332,12 @@ impl RawSuitePickApp {
         let rows = total.div_ceil(cols);
 
         let mut clicked_pos = None;
+        let mut clicked_modifiers = egui::Modifiers::NONE;
         let mut double_clicked = false;
+        let mut toggle_stack: Option<rawsuite_pick_core::GroupId> = None;
         let mut quick_flag: Option<(usize, CullFlag)> = None;
         let mut context_action: Option<ThumbContextAction> = None;
         let mut missing_enqueue: Vec<(usize, PathBuf, String)> = Vec::new();
-        let selected_pos = self.tab().selected_visible_pos;
 
         let has_paste_file = self.has_pasteable_file();
         let has_active_folder = self.tab().folder.is_some();
@@ -358,9 +359,10 @@ impl RawSuitePickApp {
                             }
                             let entry_idx = self.tabs[self.active_tab_idx].visible_indices[vis_pos];
                             let entry = &self.tabs[self.active_tab_idx].all_entries[entry_idx];
-                            let is_sel = vis_pos == selected_pos;
+                            let is_sel = self.tabs[self.active_tab_idx]
+                                .is_path_selected(&entry.path, vis_pos);
 
-                            let (card_rect, resp) = ui.allocate_exact_size(
+                            let (outer_rect, resp) = ui.allocate_exact_size(
                                 Vec2::new(card_w, card_h),
                                 Sense::click_and_drag(),
                             );
@@ -372,9 +374,11 @@ impl RawSuitePickApp {
                             }
                             if resp.clicked() {
                                 clicked_pos = Some(vis_pos);
+                                clicked_modifiers = ui.input(|i| i.modifiers);
                             }
                             if resp.double_clicked() {
                                 clicked_pos = Some(vis_pos);
+                                clicked_modifiers = egui::Modifiers::NONE;
                                 double_clicked = true;
                             }
                             resp.context_menu(|ui| {
@@ -388,7 +392,57 @@ impl RawSuitePickApp {
                                 );
                             });
 
+                            let stack_info = self.tabs[self.active_tab_idx]
+                                .grouping_result
+                                .as_ref()
+                                .and_then(|g| {
+                                    let assign = g.assignments.get(&entry.path)?;
+                                    let size = g
+                                        .groups
+                                        .iter()
+                                        .find(|grp| grp.id == assign.group_id)
+                                        .map(|grp| grp.member_paths.len())
+                                        .unwrap_or(1);
+                                    Some((*assign, size))
+                                });
+                            let is_stack_collapsed = stack_info.is_some_and(|(assign, size)| {
+                                size > 1
+                                    && self.tabs[self.active_tab_idx].stack_groups
+                                    && !self.tabs[self.active_tab_idx]
+                                        .expanded_stacks
+                                        .contains(&assign.group_id)
+                            });
+                            let in_expanded_box = stack_info.is_some_and(|(assign, _)| {
+                                self.tabs[self.active_tab_idx].stack_groups
+                                    && self.tabs[self.active_tab_idx]
+                                        .expanded_stacks
+                                        .contains(&assign.group_id)
+                            });
+
+                            if in_expanded_box {
+                                let box_rect = outer_rect.expand2(Vec2::new(2.0, 2.0));
+                                ui.painter().rect_filled(
+                                    box_rect,
+                                    CornerRadius::same(8),
+                                    Color32::from_rgba_unmultiplied(14, 165, 233, 24),
+                                );
+                                ui.painter().rect_stroke(
+                                    box_rect,
+                                    CornerRadius::same(8),
+                                    Stroke::new(1.5, Color32::from_rgb(56, 189, 248)),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+
+                            let card_rect = if in_expanded_box {
+                                outer_rect.shrink(4.0)
+                            } else {
+                                outer_rect
+                            };
+
                             let border = if is_sel {
+                                Color32::from_rgb(56, 189, 248)
+                            } else if is_stack_collapsed {
                                 Color32::from_rgb(56, 189, 248)
                             } else {
                                 match entry.flag {
@@ -397,6 +451,31 @@ impl RawSuitePickApp {
                                     CullFlag::Unmarked => Color32::from_rgb(42, 54, 74),
                                 }
                             };
+
+                            if is_stack_collapsed {
+                                for (idx_layer, offset) in
+                                    [Vec2::new(7.0, -5.0), Vec2::new(3.5, -2.5)]
+                                        .into_iter()
+                                        .enumerate()
+                                {
+                                    let stroke_col = if idx_layer == 0 {
+                                        Color32::from_rgb(14, 165, 233)
+                                    } else {
+                                        Color32::from_rgb(56, 189, 248)
+                                    };
+                                    ui.painter().rect_filled(
+                                        card_rect.translate(offset),
+                                        CornerRadius::same(8),
+                                        Color32::from_rgb(38, 52, 74),
+                                    );
+                                    ui.painter().rect_stroke(
+                                        card_rect.translate(offset),
+                                        CornerRadius::same(8),
+                                        Stroke::new(1.5, stroke_col),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                            }
 
                             ui.painter().rect_filled(
                                 card_rect,
@@ -436,6 +515,76 @@ impl RawSuitePickApp {
 
                             paint_grid_rating_badge(ui.painter(), img_rect, entry.rating);
 
+                            if let Some((assign, group_size)) = stack_info {
+                                let tab_ref = &self.tabs[self.active_tab_idx];
+                                let is_expanded = tab_ref.expanded_stacks.contains(&assign.group_id);
+                                let (badge_txt, badge_w, hover_txt) = if tab_ref.stack_groups {
+                                    if !is_expanded {
+                                        (
+                                            format!("📚 {group_size} ▸"),
+                                            62.0,
+                                            format!("Expand {} stack ({group_size} frames) to look inside", assign.group_id),
+                                        )
+                                    } else {
+                                        (
+                                            format!("{} #{} ▾", assign.group_id, assign.rank),
+                                            68.0,
+                                            format!("Collapse {} stack", assign.group_id),
+                                        )
+                                    }
+                                } else {
+                                    (
+                                        format!("{} #{} ({:.0})", assign.group_id, assign.rank, assign.composite_score),
+                                        68.0,
+                                        format!("{} rank #{} (score {:.1})", assign.group_id, assign.rank, assign.composite_score),
+                                    )
+                                };
+                                let badge_bg = if assign.is_best {
+                                    Color32::from_rgba_unmultiplied(16, 185, 129, 235)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(71, 85, 105, 230)
+                                };
+                                let grp_rect = Rect::from_min_size(
+                                    Pos2::new(img_rect.min.x + 4.0, img_rect.min.y + 4.0),
+                                    Vec2::new(badge_w, 18.0),
+                                );
+                                if tab_ref.stack_groups {
+                                    let btn_resp = ui
+                                        .interact(
+                                            grp_rect,
+                                            egui::Id::unique(("grid_stack_btn", tab_ref.id, entry.id)),
+                                            Sense::click(),
+                                        )
+                                        .on_hover_text(hover_txt);
+                                    let bg = if btn_resp.hovered() {
+                                        Color32::from_rgb(56, 189, 248)
+                                    } else {
+                                        badge_bg
+                                    };
+                                    ui.painter().rect_filled(grp_rect, CornerRadius::same(4), bg);
+                                    if btn_resp.clicked() {
+                                        toggle_stack = Some(assign.group_id);
+                                        if clicked_pos == Some(vis_pos) {
+                                            clicked_pos = None;
+                                        }
+                                        double_clicked = false;
+                                    }
+                                } else {
+                                    ui.painter().rect_filled(
+                                        grp_rect,
+                                        CornerRadius::same(4),
+                                        badge_bg,
+                                    );
+                                }
+                                ui.painter().text(
+                                    grp_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    badge_txt,
+                                    FontId::proportional(10.0),
+                                    Color32::WHITE,
+                                );
+                            }
+
                             let footer_rect = Rect::from_min_max(
                                 Pos2::new(card_rect.min.x + 8.0, card_rect.max.y - 30.0),
                                 card_rect.max - Vec2::new(8.0, 4.0),
@@ -463,7 +612,16 @@ impl RawSuitePickApp {
                             ui.painter().rect_stroke(
                                 card_rect,
                                 CornerRadius::same(8),
-                                Stroke::new(if is_sel { 2.5 } else { 1.0 }, border),
+                                Stroke::new(
+                                    if is_sel {
+                                        2.5
+                                    } else if is_stack_collapsed {
+                                        1.8
+                                    } else {
+                                        1.0
+                                    },
+                                    border,
+                                ),
                                 egui::StrokeKind::Inside,
                             );
                         }
@@ -491,8 +649,16 @@ impl RawSuitePickApp {
                 }
             }
         }
+        if let Some(gid) = toggle_stack {
+            let tab = self.tab_mut();
+            if !tab.expanded_stacks.remove(&gid) {
+                tab.expanded_stacks.insert(gid);
+            }
+            tab.rebuild_visible_list(None);
+            self.trigger_current_decode();
+        }
         if let Some(pos) = clicked_pos {
-            self.select_pos(pos, true);
+            self.select_pos_with_modifiers(pos, clicked_modifiers, true);
             if double_clicked {
                 if let Some(path) = self.tab().selected_entry().map(|e| e.path.clone()) {
                     self.open_in_configured_double_click_app(&path);

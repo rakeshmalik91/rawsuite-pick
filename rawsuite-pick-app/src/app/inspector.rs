@@ -231,7 +231,18 @@ impl RawSuitePickApp {
                     }
 
                     ui.add_space(4.0);
+                    let mut req_unmark_all = false;
                     ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                picked + rejected > 0,
+                                egui::Button::new("○ Unmark All"),
+                            )
+                            .on_hover_text("Reset all Picked and Rejected flags in this folder to Unmarked")
+                            .clicked()
+                        {
+                            req_unmark_all = true;
+                        }
                         if ui
                             .add_enabled(picked > 0, egui::Button::new("📤 Copy Picks..."))
                             .on_hover_text("Copy all Picked/Flagged photos to a destination folder")
@@ -250,6 +261,9 @@ impl RawSuitePickApp {
                             }
                         }
                     });
+                    if req_unmark_all {
+                        self.unmark_all_entries();
+                    }
                 });
             self.sync_section_state(
                 ui.ctx(),
@@ -383,10 +397,18 @@ impl RawSuitePickApp {
 
             ui.separator();
             let dup_count = self.tab().duplicate_paths.len();
+            let group_count = self
+                .tab()
+                .grouping_result
+                .as_ref()
+                .map(|g| g.groups.len())
+                .unwrap_or(0);
             let has_entries = !self.tab().all_entries.is_empty();
             let tool_busy = self.active_tool_job.is_some();
             let mut req_rename = false;
             let mut req_find_dups = false;
+            let mut req_group_similar = false;
+            let mut req_clear_groups = false;
             let batch_tools_open = self.section_open("batch_tools", false);
             let batch_tools_salt = ("persisted_section", "batch_tools");
             let batch_tools_response =
@@ -395,6 +417,8 @@ impl RawSuitePickApp {
                 .default_open(batch_tools_open)
                 .show(ui, |ui| {
                     if let Some(job) = &self.active_tool_job {
+                        let done = job.done.load(std::sync::atomic::Ordering::Relaxed);
+                        let total = job.total.load(std::sync::atomic::Ordering::Relaxed);
                         ui.horizontal(|ui| {
                             ui.add(egui::Spinner::new().size(14.0));
                             ui.label(
@@ -403,6 +427,19 @@ impl RawSuitePickApp {
                                     .color(Color32::from_rgb(56, 189, 248)),
                             );
                         });
+                        if total > 0 {
+                            let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::ProgressBar::new(frac)
+                                        .desired_width((ui.available_width() - 62.0).max(80.0))
+                                        .text(format!("{done}/{total}")),
+                                );
+                                if ui.small_button("Cancel").clicked() {
+                                    job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
+                            });
+                        }
                         ui.add_space(4.0);
                     }
                     if ui
@@ -444,6 +481,86 @@ impl RawSuitePickApp {
                     {
                         req_trash = Some(TrashBatchKind::Duplicates);
                     }
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Similarity:").size(11.0).color(Color32::from_rgb(148, 163, 184)));
+                        egui::ComboBox::from_id_salt("similarity_sensitivity_combo")
+                            .width((ui.available_width() - 4.0).max(110.0))
+                            .selected_text(self.similarity_sensitivity.label())
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.similarity_sensitivity,
+                                    rawsuite_pick_core::SimilaritySensitivity::Strict,
+                                    "Strict (0.94)",
+                                );
+                                ui.selectable_value(
+                                    &mut self.similarity_sensitivity,
+                                    rawsuite_pick_core::SimilaritySensitivity::Balanced,
+                                    "Balanced (0.90)",
+                                );
+                                ui.selectable_value(
+                                    &mut self.similarity_sensitivity,
+                                    rawsuite_pick_core::SimilaritySensitivity::Loose,
+                                    "Loose (0.85)",
+                                );
+                                ui.selectable_value(
+                                    &mut self.similarity_sensitivity,
+                                    rawsuite_pick_core::SimilaritySensitivity::Custom(self.similarity_custom_thresh),
+                                    "Custom",
+                                );
+                            });
+                    });
+                    if matches!(self.similarity_sensitivity, rawsuite_pick_core::SimilaritySensitivity::Custom(_)) {
+                        ui.add(
+                            egui::Slider::new(&mut self.similarity_custom_thresh, 0.75..=0.98)
+                                .text("Threshold")
+                                .fixed_decimals(2),
+                        );
+                    }
+                    ui.add_space(3.0);
+                    if ui
+                        .add_enabled(
+                            has_entries && !tool_busy,
+                            egui::Button::new("🧠 Group Similar & Pick Sharpest")
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .on_hover_text(
+                            "Group near-duplicate/burst frames using EXIF, visual embeddings, AF FocusPoint, and subject/eye sharpness",
+                        )
+                        .clicked()
+                    {
+                        req_group_similar = true;
+                    }
+                    if group_count > 0 {
+                        ui.add_space(3.0);
+                        ui.checkbox(
+                            &mut self.include_ungrouped_in_picks,
+                            "Include ungrouped singles",
+                        )
+                        .on_hover_text(
+                            "Also mark standalone (ungrouped) images as Picked so they aren't missed",
+                        );
+                        let mut req_mark_picks = false;
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button(format!("✓ Pick #1 Best ({group_count})"))
+                                .on_hover_text(
+                                    "Mark the sharpest #1 frame in each group (and ungrouped singles if checked) as Picked",
+                                )
+                                .clicked()
+                            {
+                                req_mark_picks = true;
+                            }
+                            if ui.button("Clear").clicked() {
+                                req_clear_groups = true;
+                            }
+                        });
+                        if req_mark_picks {
+                            self.mark_all_group_picks();
+                        }
+                    }
                 });
             self.sync_section_state(
                 ui.ctx(),
@@ -456,6 +573,22 @@ impl RawSuitePickApp {
             }
             if req_find_dups {
                 self.start_find_duplicates_job(&ui.ctx().clone());
+            }
+            if req_group_similar {
+                self.start_group_similar_job(&ui.ctx().clone());
+            }
+            if req_clear_groups {
+                self.tab_mut().grouping_result = None;
+                self.tab_mut().stack_groups = false;
+                self.tab_mut().expanded_stacks.clear();
+                if matches!(
+                    self.tab().filter_mode,
+                    FilterMode::Grouped | FilterMode::BestPerGroup
+                ) {
+                    self.tab_mut().filter_mode = FilterMode::All;
+                }
+                self.tab_mut().rebuild_visible_list(None);
+                self.trigger_current_decode();
             }
 
             if !trash_history.is_empty() {
