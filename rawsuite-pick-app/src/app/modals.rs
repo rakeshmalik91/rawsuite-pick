@@ -587,6 +587,21 @@ impl RawSuitePickApp {
                                                 .size(11.5)
                                                 .color(Color32::from_rgb(148, 163, 184)),
                                         );
+                                        ui.add_space(6.0);
+                                        if ui
+                                            .checkbox(
+                                                &mut self.store_culling_data_in_working_folder,
+                                                "Keep culling data in working folder (.rawsuite-pick.json)",
+                                            )
+                                            .changed()
+                                        {
+                                            self.flush_all_sessions();
+                                        }
+                                        ui.label(
+                                            RichText::new("Stores flags, star ratings, and trash history inside the photo folder (deleted automatically if no culling data exists). When disabled, stores sessions in AppData.")
+                                                .size(11.5)
+                                                .color(Color32::from_rgb(148, 163, 184)),
+                                        );
                                     });
                                 }
                                 PrefsTab::Workspace => {

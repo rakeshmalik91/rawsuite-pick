@@ -28,8 +28,8 @@ use rawsuite_pick_io::export::{
 use rawsuite_pick_io::persistence::{
     AppPaths, FullscreenPanelGeometry, FullscreenPanelsState, ThumbDoubleClickTarget, UserProfile,
     apply_session_to_entries, autodetect_lightroom_path, autodetect_rawsuite_develop_path,
-    autodetect_rawsuite_starstacker_path, export_xmp_sidecars, load_folder_session,
-    save_folder_session, save_user_profile,
+    autodetect_rawsuite_starstacker_path, export_xmp_sidecars, load_folder_session_with_mode,
+    save_folder_session_with_mode, save_user_profile,
 };
 use rawsuite_pick_io::pipeline::{
     ImagePipeline, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES, PipelineEvent,
@@ -701,6 +701,7 @@ pub struct RawSuitePickApp {
     lightroom_path_buf: String,
     thumb_double_click_app: ThumbDoubleClickTarget,
     section_open_states: BTreeMap<String, bool>,
+    store_culling_data_in_working_folder: bool,
     export_settings: ExportSettings,
 
     // Viewport zoom / pan / swipe / GPU shader controls
@@ -856,6 +857,7 @@ impl RawSuitePickApp {
         let load_full_res_on_zoom = profile.load_full_res_on_zoom;
         let swipe_navigation_enabled = profile.swipe_navigation_enabled;
         let section_open_states = profile.section_open_states.clone();
+        let store_culling_data_in_working_folder = profile.store_culling_data_in_working_folder;
         let export_settings = profile.export_settings.clone();
 
         let mut app = Self {
@@ -916,6 +918,7 @@ impl RawSuitePickApp {
             lightroom_path_buf,
             thumb_double_click_app,
             section_open_states,
+            store_culling_data_in_working_folder,
             export_settings,
             zoom: 1.0,
             pan_norm: Vec2::ZERO,
@@ -1305,7 +1308,11 @@ impl RawSuitePickApp {
                         continue;
                     }
                     self.tabs[tab_pos].is_scanning = false;
-                    let session = load_folder_session(&self.app_paths, &folder);
+                    let session = load_folder_session_with_mode(
+                        &self.app_paths,
+                        &folder,
+                        self.store_culling_data_in_working_folder,
+                    );
                     apply_session_to_entries(&session, &mut entries);
                     self.tabs[tab_pos].trash_history = session.trash_history;
                     sort_entries(&mut entries, self.tabs[tab_pos].sort_mode);
@@ -1393,7 +1400,11 @@ impl RawSuitePickApp {
                         .map(|e| (e.path.clone(), e))
                         .collect();
 
-                    let session = load_folder_session(&self.app_paths, &folder);
+                    let session = load_folder_session_with_mode(
+                        &self.app_paths,
+                        &folder,
+                        self.store_culling_data_in_working_folder,
+                    );
                     let mut new_only: Vec<ImageEntry> = Vec::new();
                     let mut merged: Vec<ImageEntry> = Vec::with_capacity(scanned_entries.len());
 
@@ -1659,13 +1670,14 @@ impl RawSuitePickApp {
         }
         if let Some(folder) = &tab.folder {
             let last_name = tab.selected_entry().map(|e| e.file_name.clone());
-            let _ = save_folder_session(
+            let _ = save_folder_session_with_mode(
                 &self.app_paths,
                 folder,
                 &tab.all_entries,
                 &tab.trash_history,
                 self.auto_advance,
                 last_name,
+                self.store_culling_data_in_working_folder,
             );
             tab.session_dirty = false;
             tab.last_session_save = Instant::now();
@@ -1867,6 +1879,7 @@ impl RawSuitePickApp {
         next.swipe_navigation_enabled = self.swipe_navigation_enabled;
         next.section_open_states = self.section_open_states.clone();
         next.fullscreen_panels = self.fullscreen_panels.clone();
+        next.store_culling_data_in_working_folder = self.store_culling_data_in_working_folder;
         next.export_settings = self.export_settings.clone();
         next.inspector_width = self.inspector_width;
         next.folder_tree_width = self.folder_tree_width;

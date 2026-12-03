@@ -113,6 +113,8 @@ pub struct UserProfile {
     pub section_open_states: BTreeMap<String, bool>,
     #[serde(default)]
     pub fullscreen_panels: FullscreenPanelsState,
+    #[serde(default = "default_true")]
+    pub store_culling_data_in_working_folder: bool,
     #[serde(default)]
     pub export_settings: crate::export::ExportSettings,
 }
@@ -146,6 +148,7 @@ impl Default for UserProfile {
             swipe_navigation_enabled: false,
             section_open_states: BTreeMap::new(),
             fullscreen_panels: FullscreenPanelsState::default(),
+            store_culling_data_in_working_folder: true,
             export_settings: crate::export::ExportSettings::default(),
         }
     }
@@ -423,12 +426,36 @@ pub fn save_folder_ai_cache(
     fs::write(paths.ai_cache_file_for(folder), json)
 }
 
+pub const WORKING_FOLDER_CULLING_FILE: &str = ".rawsuite-pick.json";
+
+/// Path to the per-folder culling data file stored directly in the working folder.
+pub fn working_folder_session_file(folder: &Path) -> PathBuf {
+    folder.join(WORKING_FOLDER_CULLING_FILE)
+}
+
 pub fn load_folder_session(paths: &AppPaths, folder: &Path) -> FolderSession {
-    let file = paths.session_file_for(folder);
-    if let Ok(text) = fs::read_to_string(&file)
-        && let Ok(session) = serde_json::from_str::<FolderSession>(&text) {
+    load_folder_session_with_mode(paths, folder, false)
+}
+
+pub fn load_folder_session_with_mode(
+    paths: &AppPaths,
+    folder: &Path,
+    store_in_working_folder: bool,
+) -> FolderSession {
+    if store_in_working_folder {
+        let local_file = working_folder_session_file(folder);
+        if let Ok(text) = fs::read_to_string(&local_file)
+            && let Ok(session) = serde_json::from_str::<FolderSession>(&text)
+        {
             return session;
         }
+    }
+    let file = paths.session_file_for(folder);
+    if let Ok(text) = fs::read_to_string(&file)
+        && let Ok(session) = serde_json::from_str::<FolderSession>(&text)
+    {
+        return session;
+    }
     FolderSession {
         folder: folder.to_string_lossy().to_string(),
         ..Default::default()
@@ -443,7 +470,26 @@ pub fn save_folder_session(
     auto_advance: bool,
     last_selected_file: Option<String>,
 ) -> std::io::Result<()> {
-    fs::create_dir_all(&paths.sessions_dir)?;
+    save_folder_session_with_mode(
+        paths,
+        folder,
+        entries,
+        trash_history,
+        auto_advance,
+        last_selected_file,
+        false,
+    )
+}
+
+pub fn save_folder_session_with_mode(
+    paths: &AppPaths,
+    folder: &Path,
+    entries: &[ImageEntry],
+    trash_history: &[TrashLogEntry],
+    auto_advance: bool,
+    last_selected_file: Option<String>,
+    store_in_working_folder: bool,
+) -> std::io::Result<()> {
     let mut items = HashMap::new();
     for entry in entries {
         if entry.flag != CullFlag::Unmarked || entry.rating > 0 {
@@ -457,6 +503,26 @@ pub fn save_folder_session(
         }
     }
 
+    if store_in_working_folder {
+        let local_file = working_folder_session_file(folder);
+        if items.is_empty() && trash_history.is_empty() {
+            if local_file.exists() {
+                fs::remove_file(&local_file)?;
+            }
+            return Ok(());
+        }
+        let session = FolderSession {
+            folder: folder.to_string_lossy().to_string(),
+            items,
+            trash_history: trash_history.to_vec(),
+            auto_advance,
+            last_selected_file,
+        };
+        let json = serde_json::to_string_pretty(&session)?;
+        return fs::write(local_file, json);
+    }
+
+    fs::create_dir_all(&paths.sessions_dir)?;
     let session = FolderSession {
         folder: folder.to_string_lossy().to_string(),
         items,
@@ -656,5 +722,107 @@ mod tests {
         let json = serde_json::to_string(&profile).expect("serialize");
         let restored: UserProfile = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(restored.fullscreen_panels, profile.fullscreen_panels);
+    }
+
+    #[test]
+    fn working_folder_culling_data_skips_and_deletes_when_empty_and_respects_config() {
+        let base = std::env::temp_dir().join(format!(
+            "rawsuite_pick_wf_cull_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let work_dir = base.join("photos");
+        let sessions_dir = base.join("sessions");
+        fs::create_dir_all(&work_dir).unwrap();
+        let paths = AppPaths {
+            sessions_dir,
+            thumb_cache_dir: base.join("thumbs"),
+        };
+
+        let mut entry = ImageEntry {
+            id: 1,
+            path: work_dir.join("IMG_0001.ARW"),
+            file_name: "IMG_0001.ARW".to_string(),
+            extension_lower: "arw".to_string(),
+            is_raw: true,
+            is_video: false,
+            file_size: 1024,
+            modified_epoch_secs: 0,
+            exif: Default::default(),
+            exif_loaded: false,
+            flag: CullFlag::Unmarked,
+            rating: 0,
+        };
+
+        // 1. Default profile has store_culling_data_in_working_folder = true
+        let legacy: UserProfile = serde_json::from_str("{}").expect("empty profile");
+        assert!(legacy.store_culling_data_in_working_folder);
+
+        // 2. No culling data -> file must not be created even if last_selected_file is Some
+        save_folder_session_with_mode(
+            &paths,
+            &work_dir,
+            std::slice::from_ref(&entry),
+            &[],
+            true,
+            Some("IMG_0001.ARW".to_string()),
+            true,
+        )
+        .unwrap();
+        let local_file = working_folder_session_file(&work_dir);
+        assert!(!local_file.exists());
+
+        // 3. Flagged item -> creates .rawsuite-pick.json in working folder and loads it back
+        entry.flag = CullFlag::Picked;
+        entry.rating = 4;
+        save_folder_session_with_mode(
+            &paths,
+            &work_dir,
+            std::slice::from_ref(&entry),
+            &[],
+            true,
+            Some("IMG_0001.ARW".to_string()),
+            true,
+        )
+        .unwrap();
+        assert!(local_file.is_file());
+        let loaded = load_folder_session_with_mode(&paths, &work_dir, true);
+        assert_eq!(loaded.items.get("IMG_0001.ARW").unwrap().flag, CullFlag::Picked);
+        assert_eq!(loaded.items.get("IMG_0001.ARW").unwrap().rating, 4);
+
+        // 4. Clearing flags/ratings -> deletes .rawsuite-pick.json
+        entry.flag = CullFlag::Unmarked;
+        entry.rating = 0;
+        save_folder_session_with_mode(
+            &paths,
+            &work_dir,
+            std::slice::from_ref(&entry),
+            &[],
+            true,
+            Some("IMG_0001.ARW".to_string()),
+            true,
+        )
+        .unwrap();
+        assert!(!local_file.exists());
+
+        // 5. Turned off -> stores in sessions_dir like before, not in working folder
+        entry.flag = CullFlag::Rejected;
+        save_folder_session_with_mode(
+            &paths,
+            &work_dir,
+            std::slice::from_ref(&entry),
+            &[],
+            true,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(!local_file.exists());
+        assert!(paths.session_file_for(&work_dir).is_file());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
