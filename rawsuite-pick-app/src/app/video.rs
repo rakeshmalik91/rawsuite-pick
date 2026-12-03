@@ -71,10 +71,12 @@ impl VideoPlayback {
                             generation,
                             path,
                             max_edge,
-                            &worker_generation,
-                            &worker_child,
-                            &frame_tx,
-                            &status_tx,
+                            VideoWorkerSink {
+                                current_generation: &worker_generation,
+                                shared_child: &worker_child,
+                                frame_tx: &frame_tx,
+                                status_tx: &status_tx,
+                            },
                         ),
                         Request::Stop => {}
                         Request::Shutdown => break,
@@ -130,16 +132,26 @@ impl Drop for VideoPlayback {
     }
 }
 
+struct VideoWorkerSink<'a> {
+    current_generation: &'a AtomicU64,
+    shared_child: &'a Mutex<Option<Child>>,
+    frame_tx: &'a Sender<VideoFrame>,
+    status_tx: &'a Sender<VideoStatus>,
+}
+
 fn play_video(
     ctx: &egui::Context,
     generation: u64,
     path: PathBuf,
     max_edge: u32,
-    current_generation: &AtomicU64,
-    shared_child: &Mutex<Option<Child>>,
-    frame_tx: &Sender<VideoFrame>,
-    status_tx: &Sender<VideoStatus>,
+    sink: VideoWorkerSink<'_>,
 ) {
+    let VideoWorkerSink {
+        current_generation,
+        shared_child,
+        frame_tx,
+        status_tx,
+    } = sink;
     let result = (|| {
         let (width, height, duration) = probe_video(&path)?;
         let scale = (max_edge as f64 / width as f64)

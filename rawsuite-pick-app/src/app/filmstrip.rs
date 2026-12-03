@@ -227,9 +227,7 @@ impl RawSuitePickApp {
                                     .expanded_stacks
                                     .contains(&assign.group_id)
                         });
-                        let border_color = if is_selected {
-                            Color32::from_rgb(56, 189, 248)
-                        } else if is_stack_collapsed {
+                        let border_color = if is_selected || is_stack_collapsed {
                             Color32::from_rgb(56, 189, 248)
                         } else {
                             match entry.flag {
@@ -491,8 +489,8 @@ impl RawSuitePickApp {
         if let Some(path) = double_clicked_path {
             self.open_in_configured_double_click_app(&path);
         }
-        if let Some(drag_path) = egui::DragAndDrop::payload::<PathBuf>(ui.ctx()) {
-            if let Some(pointer) = ui.ctx().pointer_interact_pos() {
+        if let Some(drag_path) = egui::DragAndDrop::payload::<PathBuf>(ui.ctx())
+            && let Some(pointer) = ui.ctx().pointer_interact_pos() {
                 let name = drag_path
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -506,7 +504,6 @@ impl RawSuitePickApp {
                         });
                     });
             }
-        }
         if let Some(action) = context_action {
             self.apply_thumb_context_action(action, ui.ctx());
         }

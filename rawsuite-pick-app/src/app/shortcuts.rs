@@ -203,11 +203,10 @@ impl RawSuitePickApp {
                     self.set_toast(format!("Pinned {} for Compare", sel.file_name), false);
                 }
             } else {
-                if self.pinned_compare_path.is_none() {
-                    if let Some(sel) = self.tab().selected_entry().cloned() {
+                if self.pinned_compare_path.is_none()
+                    && let Some(sel) = self.tab().selected_entry().cloned() {
                         self.pin_compare_image(sel.path, sel.exif.focus_point);
                     }
-                }
                 self.view_mode = if self.view_mode == ViewMode::Compare {
                     ViewMode::Loupe
                 } else {

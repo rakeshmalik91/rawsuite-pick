@@ -228,16 +228,14 @@ impl DisjointSet {
 }
 
 fn same_camera_gear(a: &AnalyzedCandidate, b: &AnalyzedCandidate) -> bool {
-    if let (Some(ca), Some(cb)) = (&a.camera_model, &b.camera_model) {
-        if ca != cb {
+    if let (Some(ca), Some(cb)) = (&a.camera_model, &b.camera_model)
+        && ca != cb {
             return false;
         }
-    }
-    if let (Some(la), Some(lb)) = (&a.lens_model, &b.lens_model) {
-        if la != lb {
+    if let (Some(la), Some(lb)) = (&a.lens_model, &b.lens_model)
+        && la != lb {
             return false;
         }
-    }
     true
 }
 
@@ -277,8 +275,7 @@ pub fn cluster_and_rank_candidates(
         let i = order[pos_i];
         let ci = &candidates[i];
 
-        for pos_j in (pos_i + 1)..n {
-            let j = order[pos_j];
+        for &j in &order[(pos_i + 1)..n] {
             let cj = &candidates[j];
 
             // Stage 1: EXIF burst window OR perceptual dHash pre-filter

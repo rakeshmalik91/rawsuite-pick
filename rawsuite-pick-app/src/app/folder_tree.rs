@@ -1,5 +1,13 @@
 use super::*;
 
+#[derive(Default)]
+pub(super) struct DirTreeRenderState {
+    pub move_drop: Option<(PathBuf, PathBuf)>,
+    pub paste_to_dir: Option<PathBuf>,
+    pub expanded_this_frame: bool,
+    pub scrolled_to_current: bool,
+}
+
 impl RawSuitePickApp {
     pub(super) fn cached_dir_info(&mut self, dir: &Path) -> (Vec<PathBuf>, usize) {
         if let Some(cached) = self.dir_tree_cache.get(dir) {
@@ -21,15 +29,13 @@ impl RawSuitePickApp {
                 };
                 if ft.is_dir() {
                     subdirs.push(p);
-                } else if ft.is_file() {
-                    if let Some(ext) = p.extension().and_then(|x| x.to_str()) {
-                        if rawsuite_pick_io::scanner::is_supported_extension(
+                } else if ft.is_file()
+                    && let Some(ext) = p.extension().and_then(|x| x.to_str())
+                        && rawsuite_pick_io::scanner::is_supported_extension(
                             &ext.to_ascii_lowercase(),
                         ) {
                             photo_count += 1;
                         }
-                    }
-                }
             }
         }
         subdirs.sort_by(|a, b| {
@@ -56,10 +62,7 @@ impl RawSuitePickApp {
         path: &Path,
         label: &str,
         current_canon: Option<&Path>,
-        move_drop: &mut Option<(PathBuf, PathBuf)>,
-        paste_to_dir: &mut Option<PathBuf>,
-        expanded_this_frame: &mut bool,
-        scrolled_to_current: &mut bool,
+        tree_state: &mut DirTreeRenderState,
     ) {
         let dir_canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let is_current = current_canon == Some(dir_canon.as_path());
@@ -88,7 +91,7 @@ impl RawSuitePickApp {
                 let resp = ui.selectable_label(is_current, text);
                 if is_current && self.scroll_folder_tree_to_active {
                     resp.scroll_to_me(Some(egui::Align::Center));
-                    *scrolled_to_current = true;
+                    tree_state.scrolled_to_current = true;
                 }
                 if resp.dnd_hover_payload::<PathBuf>().is_some() {
                     ui.painter().rect_stroke(
@@ -99,7 +102,7 @@ impl RawSuitePickApp {
                     );
                 }
                 if let Some(dropped_path) = resp.dnd_release_payload::<PathBuf>() {
-                    *move_drop = Some(((*dropped_path).clone(), path.to_path_buf()));
+                    tree_state.move_drop = Some(((*dropped_path).clone(), path.to_path_buf()));
                 }
                 if resp.clicked() {
                     if photo_count > 0 {
@@ -121,7 +124,7 @@ impl RawSuitePickApp {
                         .add_enabled(has_paste_file, egui::Button::new("📋 Paste File"))
                         .clicked()
                     {
-                        *paste_to_dir = Some(path.to_path_buf());
+                        tree_state.paste_to_dir = Some(path.to_path_buf());
                         ui.close();
                     }
                     ui.separator();
@@ -142,7 +145,7 @@ impl RawSuitePickApp {
         if self.scroll_folder_tree_to_active && is_ancestor && !state.is_open() {
             state.set_open(true);
             state.store(ui.ctx());
-            *expanded_this_frame = true;
+            tree_state.expanded_this_frame = true;
         }
 
         let mut toggle_expand = false;
@@ -157,7 +160,7 @@ impl RawSuitePickApp {
             let resp = ui.selectable_label(is_current, text);
             if is_current && self.scroll_folder_tree_to_active {
                 resp.scroll_to_me(Some(egui::Align::Center));
-                *scrolled_to_current = true;
+                tree_state.scrolled_to_current = true;
             }
             if resp.dnd_hover_payload::<PathBuf>().is_some() {
                 ui.painter().rect_stroke(
@@ -168,7 +171,7 @@ impl RawSuitePickApp {
                 );
             }
             if let Some(dropped_path) = resp.dnd_release_payload::<PathBuf>() {
-                *move_drop = Some(((*dropped_path).clone(), path.to_path_buf()));
+                tree_state.move_drop = Some(((*dropped_path).clone(), path.to_path_buf()));
             }
             if resp.clicked() {
                 if photo_count == 0 && has_subdirs {
@@ -192,7 +195,7 @@ impl RawSuitePickApp {
                     .add_enabled(has_paste_file, egui::Button::new("📋 Paste File"))
                     .clicked()
                 {
-                    *paste_to_dir = Some(path.to_path_buf());
+                    tree_state.paste_to_dir = Some(path.to_path_buf());
                     ui.close();
                 }
                 ui.separator();
@@ -220,10 +223,7 @@ impl RawSuitePickApp {
                     &child,
                     &child_label,
                     current_canon,
-                    move_drop,
-                    paste_to_dir,
-                    expanded_this_frame,
-                    scrolled_to_current,
+                    tree_state,
                 );
             }
         });
@@ -246,9 +246,8 @@ impl RawSuitePickApp {
         let folders_open = self.section_open("folders", true);
         let folders_salt = ("persisted_section", "folders");
         let folders_id = ui.make_persistent_id(folders_salt);
-        let mut expanded_this_frame = false;
-        let mut scrolled_to_current = false;
         let mut focus_clicked = false;
+        let mut expanded_this_frame = false;
         egui::CollapsingHeader::new(RichText::new("Folders").strong())
             .id_salt(folders_salt)
             .default_open(folders_open)
@@ -284,8 +283,7 @@ impl RawSuitePickApp {
                     });
                 });
                 ui.separator();
-                let mut move_drop: Option<(PathBuf, PathBuf)> = None;
-                let mut paste_to_dir: Option<PathBuf> = None;
+                let mut tree_state = DirTreeRenderState::default();
                 egui::ScrollArea::both()
                     .wheel_scroll_multiplier(Vec2::new(10.0, 10.0))
                     .auto_shrink([false, false])
@@ -302,10 +300,7 @@ impl RawSuitePickApp {
                                         &root,
                                         &label,
                                         current_canon.as_deref(),
-                                        &mut move_drop,
-                                        &mut paste_to_dir,
-                                        &mut expanded_this_frame,
-                                        &mut scrolled_to_current,
+                                        &mut tree_state,
                                     );
                                 }
                             }
@@ -319,13 +314,17 @@ impl RawSuitePickApp {
                                 &root,
                                 "/",
                                 current_canon.as_deref(),
-                                &mut move_drop,
-                                &mut paste_to_dir,
-                                &mut expanded_this_frame,
-                                &mut scrolled_to_current,
+                                &mut tree_state,
                             );
                         }
                     });
+                let DirTreeRenderState {
+                    move_drop,
+                    paste_to_dir,
+                    expanded_this_frame: tree_expanded,
+                    scrolled_to_current: _,
+                } = tree_state;
+                expanded_this_frame = tree_expanded;
                 if let Some((src, dest_dir)) = move_drop {
                     self.move_file_to_folder(&src, &dest_dir, ctx);
                 }
@@ -334,10 +333,7 @@ impl RawSuitePickApp {
                 }
             });
         self.sync_section_state(ui.ctx(), folders_id, "folders", folders_open);
-        if focus_clicked {
-            self.scroll_folder_tree_to_active = true;
-            ctx.request_repaint();
-        } else if expanded_this_frame {
+        if focus_clicked || expanded_this_frame {
             self.scroll_folder_tree_to_active = true;
             ctx.request_repaint();
         } else {

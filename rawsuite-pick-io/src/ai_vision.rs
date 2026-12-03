@@ -386,7 +386,7 @@ fn propose_subject_and_eye_rois(
         return (Vec::new(), Vec::new());
     }
 
-    let conf = ((max_energy / (mean_energy.max(1.0) * 2.5))).clamp(0.45, 0.92);
+    let conf = (max_energy / (mean_energy.max(1.0) * 2.5)).clamp(0.45, 0.92);
     let subject = SubjectDetection {
         class: SubjectClass::Object,
         confidence: conf,
@@ -585,7 +585,7 @@ mod tests {
                     && y <= (h as usize * 2 / 3);
                 let val = if sharp_center_only && !in_center {
                     100
-                } else if ((x / block) + (y / block)) % 2 == 0 {
+                } else if ((x / block) + (y / block)).is_multiple_of(2) {
                     145
                 } else {
                     110

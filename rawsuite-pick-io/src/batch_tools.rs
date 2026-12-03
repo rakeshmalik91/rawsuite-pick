@@ -18,11 +18,10 @@ pub struct DuplicateScanResult {
 
 /// Strips any prior `NNNN_` sequence prefix added by RawSuite: Pick so re-running stays clean.
 fn strip_seq_prefix(stem: &str) -> &str {
-    if let Some((prefix, rest)) = stem.split_once('_') {
-        if prefix.len() >= 4 && prefix.chars().all(|c| c.is_ascii_digit()) && !rest.is_empty() {
+    if let Some((prefix, rest)) = stem.split_once('_')
+        && prefix.len() >= 4 && prefix.chars().all(|c| c.is_ascii_digit()) && !rest.is_empty() {
             return rest;
         }
-    }
     stem
 }
 

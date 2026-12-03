@@ -33,11 +33,10 @@ pub fn decode_thumbnail(
 ) -> Result<DecodedFrame, String> {
     let start = Instant::now();
 
-    if let Some(dir) = cache_dir {
-        if let Some(cached) = try_read_disk_thumb(dir, fingerprint, path, start) {
+    if let Some(dir) = cache_dir
+        && let Some(cached) = try_read_disk_thumb(dir, fingerprint, path, start) {
             return Ok(cached);
         }
-    }
 
     if cancel_flag.is_some_and(|c| c.load(Ordering::Relaxed)) {
         return Err("Cancelled".to_string());
@@ -500,7 +499,7 @@ pub fn decode_jpeg_bytes_rgba(
 
 fn rgb_to_rgba(rgb: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity((rgb.len() / 3) * 4);
-    for px in rgb.chunks_exact(3) {
+    for px in rgb.as_chunks::<3>().0 {
         out.extend_from_slice(&[px[0], px[1], px[2], 255]);
     }
     out
@@ -516,7 +515,7 @@ fn luma_to_rgba(luma: &[u8]) -> Vec<u8> {
 
 fn lumaa_to_rgba(la: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(la.len() * 2);
-    for px in la.chunks_exact(2) {
+    for px in la.as_chunks::<2>().0 {
         out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
     }
     out
@@ -571,26 +570,22 @@ pub fn apply_orientation_rgba(img: RgbaImage, orientation: Orientation) -> RgbaI
 
 fn detect_jpeg_orientation(bytes: &[u8]) -> Orientation {
     let mut cursor = std::io::Cursor::new(bytes);
-    if let Ok(exif) = exif::Reader::new().read_from_container(&mut cursor) {
-        if let Some(f) = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY) {
-            if let Some(v) = f.value.get_uint(0) {
+    if let Ok(exif) = exif::Reader::new().read_from_container(&mut cursor)
+        && let Some(f) = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+            && let Some(v) = f.value.get_uint(0) {
                 return Orientation::from_u16(v as u16);
             }
-        }
-    }
     Orientation::Normal
 }
 
 fn detect_file_orientation(path: &Path) -> Orientation {
     if let Ok(file) = File::open(path) {
         let mut reader = BufReader::new(file.take(256 * 1024));
-        if let Ok(exif) = exif::Reader::new().read_from_container(&mut reader) {
-            if let Some(f) = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY) {
-                if let Some(v) = f.value.get_uint(0) {
+        if let Ok(exif) = exif::Reader::new().read_from_container(&mut reader)
+            && let Some(f) = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+                && let Some(v) = f.value.get_uint(0) {
                     return Orientation::from_u16(v as u16);
                 }
-            }
-        }
     }
     Orientation::Normal
 }
@@ -770,7 +765,7 @@ fn write_disk_thumb(
 ) -> std::io::Result<()> {
     fs::create_dir_all(cache_dir)?;
     let mut rgb = Vec::with_capacity((rgba_pixels.len() / 4) * 3);
-    for px in rgba_pixels.chunks_exact(4) {
+    for px in rgba_pixels.as_chunks::<4>().0 {
         let a = px[3] as u16;
         if a == 255 {
             rgb.extend_from_slice(&px[0..3]);
@@ -787,7 +782,7 @@ fn write_disk_thumb(
     let mut jpeg_buf = Vec::with_capacity(24 * 1024);
     let mut enc = JpegEncoder::new_with_quality(&mut jpeg_buf, 86);
     enc.encode(&rgb, width, height, ExtendedColorType::Rgb8)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("{e}")))?;
+        .map_err(|e| std::io::Error::other(format!("{e}")))?;
 
     let cache_path = thumb_cache_path(cache_dir, fingerprint);
     let file = File::create(cache_path)?;

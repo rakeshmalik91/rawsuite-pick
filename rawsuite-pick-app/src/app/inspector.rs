@@ -130,8 +130,8 @@ impl RawSuitePickApp {
                                     "Size",
                                     &format!("{:.2} MB", entry.file_size as f64 / (1024.0 * 1024.0)),
                                 );
-                                if let Some(frame) = &self.current_frame {
-                                    if frame.path == entry.path {
+                                if let Some(frame) = &self.current_frame
+                                    && frame.path == entry.path {
                                         kv_row(
                                             ui,
                                             "Dims",
@@ -143,7 +143,6 @@ impl RawSuitePickApp {
                                             &format!("{} ({:.0} ms)", frame.source_kind, frame.decode_ms),
                                         );
                                     }
-                                }
                                 if let Some(cam) = &entry.exif.camera_model {
                                     kv_row(ui, "Camera", cam);
                                 }
@@ -290,11 +289,9 @@ impl RawSuitePickApp {
                         )
                         .on_hover_text("Open selected photo in RawSuite: Develop [Ctrl+E]")
                         .clicked()
-                    {
-                        if let Some(p) = &selected_path_for_edit {
+                        && let Some(p) = &selected_path_for_edit {
                             self.launch_rawsuite_develop(p);
                         }
-                    }
                     ui.add_space(4.0);
                     if ui
                         .add_enabled(
@@ -304,11 +301,9 @@ impl RawSuitePickApp {
                         )
                         .on_hover_text("Open the active folder in RawSuite - StarStacker")
                         .clicked()
-                    {
-                        if let Some(folder) = &active_folder_for_stacker {
+                        && let Some(folder) = &active_folder_for_stacker {
                             self.launch_rawsuite_starstacker(folder);
                         }
-                    }
                     ui.add_space(4.0);
                     if ui
                         .add_enabled(
@@ -318,11 +313,9 @@ impl RawSuitePickApp {
                         )
                         .on_hover_text("Open selected photo in Adobe Lightroom")
                         .clicked()
-                    {
-                        if let Some(p) = &selected_path_for_edit {
+                        && let Some(p) = &selected_path_for_edit {
                             self.launch_lightroom(p);
                         }
-                    }
                 });
             self.sync_section_state(
                 ui.ctx(),

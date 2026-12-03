@@ -269,11 +269,10 @@ pub fn user_profile_path() -> PathBuf {
 
 pub fn load_user_profile() -> UserProfile {
     let path = user_profile_path();
-    if let Ok(text) = fs::read_to_string(&path) {
-        if let Ok(profile) = serde_json::from_str::<UserProfile>(&text) {
+    if let Ok(text) = fs::read_to_string(&path)
+        && let Ok(profile) = serde_json::from_str::<UserProfile>(&text) {
             return profile;
         }
-    }
     UserProfile::default()
 }
 
@@ -402,13 +401,11 @@ impl Default for FolderAiCache {
 
 pub fn load_folder_ai_cache(paths: &AppPaths, folder: &Path) -> FolderAiCache {
     let file = paths.ai_cache_file_for(folder);
-    if let Ok(text) = fs::read_to_string(&file) {
-        if let Ok(cache) = serde_json::from_str::<FolderAiCache>(&text) {
-            if cache.version == AI_CACHE_VERSION {
+    if let Ok(text) = fs::read_to_string(&file)
+        && let Ok(cache) = serde_json::from_str::<FolderAiCache>(&text)
+            && cache.version == AI_CACHE_VERSION {
                 return cache;
             }
-        }
-    }
     FolderAiCache {
         version: AI_CACHE_VERSION,
         folder: folder.to_string_lossy().to_string(),
@@ -428,11 +425,10 @@ pub fn save_folder_ai_cache(
 
 pub fn load_folder_session(paths: &AppPaths, folder: &Path) -> FolderSession {
     let file = paths.session_file_for(folder);
-    if let Ok(text) = fs::read_to_string(&file) {
-        if let Ok(session) = serde_json::from_str::<FolderSession>(&text) {
+    if let Ok(text) = fs::read_to_string(&file)
+        && let Ok(session) = serde_json::from_str::<FolderSession>(&text) {
             return session;
         }
-    }
     FolderSession {
         folder: folder.to_string_lossy().to_string(),
         ..Default::default()
@@ -561,14 +557,16 @@ mod tests {
         assert_eq!(parsed.inspector_width, 275.0);
         assert_eq!(parsed.filmstrip_height, 116.0);
 
-        let mut custom = UserProfile::default();
-        custom.subject_tracking_zoom = true;
-        custom.swipe_navigation_enabled = true;
-        custom.thumb_double_click_app = ThumbDoubleClickTarget::Lightroom;
-        custom.lightroom_path = Some(PathBuf::from("C:/Program Files/Adobe/Lightroom.exe"));
-        custom.rawsuite_starstacker_path = Some(PathBuf::from(
-            "C:/Program Files/RawSuiteStarStacker/rawsuite-starstacker.exe",
-        ));
+        let mut custom = UserProfile {
+            subject_tracking_zoom: true,
+            swipe_navigation_enabled: true,
+            thumb_double_click_app: ThumbDoubleClickTarget::Lightroom,
+            lightroom_path: Some(PathBuf::from("C:/Program Files/Adobe/Lightroom.exe")),
+            rawsuite_starstacker_path: Some(PathBuf::from(
+                "C:/Program Files/RawSuiteStarStacker/rawsuite-starstacker.exe",
+            )),
+            ..Default::default()
+        };
         custom
             .section_open_states
             .insert("cull_trash".to_string(), false);
@@ -640,5 +638,23 @@ mod tests {
         };
         let loaded = load_folder_session(&paths, Path::new("Z:/nonexistent_folder_xyz"));
         assert!(loaded.auto_advance);
+    }
+
+    #[test]
+    fn fullscreen_panels_roundtrip_and_legacy_defaults() {
+        let legacy: UserProfile = serde_json::from_str("{}").expect("empty profile");
+        assert_eq!(legacy.fullscreen_panels, FullscreenPanelsState::default());
+        assert!(!legacy.fullscreen_panels.inspector.open);
+
+        let mut profile = UserProfile::default();
+        profile.fullscreen_panels.folders = FullscreenPanelGeometry {
+            open: true,
+            pos: Some([24.0, 96.0]),
+            size: Some([310.0, 480.0]),
+        };
+        profile.fullscreen_panels.inspector.open = true;
+        let json = serde_json::to_string(&profile).expect("serialize");
+        let restored: UserProfile = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(restored.fullscreen_panels, profile.fullscreen_panels);
     }
 }

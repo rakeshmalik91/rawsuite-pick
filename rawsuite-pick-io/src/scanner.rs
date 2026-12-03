@@ -150,41 +150,31 @@ pub fn populate_summary_from_kamadak(exif: &exif::Exif, summary: &mut ExifSummar
     if let Some(f) = exif.get_field(Tag::LensModel, In::PRIMARY) {
         summary.lens_model = Some(clean_exif_string(&f.display_value().to_string()));
     }
-    if let Some(f) = exif.get_field(Tag::Orientation, In::PRIMARY) {
-        if let Some(val) = f.value.get_uint(0) {
+    if let Some(f) = exif.get_field(Tag::Orientation, In::PRIMARY)
+        && let Some(val) = f.value.get_uint(0) {
             summary.orientation_tag = val as u16;
         }
-    }
-    if let Some(f) = exif.get_field(Tag::PhotographicSensitivity, In::PRIMARY) {
-        if let Some(val) = f.value.get_uint(0) {
+    if let Some(f) = exif.get_field(Tag::PhotographicSensitivity, In::PRIMARY)
+        && let Some(val) = f.value.get_uint(0) {
             summary.iso = Some(val);
         }
-    }
-    if let Some(f) = exif.get_field(Tag::FNumber, In::PRIMARY) {
-        if let Value::Rational(ref r) = f.value {
-            if let Some(first) = r.first() {
-                if first.denom != 0 {
+    if let Some(f) = exif.get_field(Tag::FNumber, In::PRIMARY)
+        && let Value::Rational(ref r) = f.value
+            && let Some(first) = r.first()
+                && first.denom != 0 {
                     summary.aperture_f = Some(first.num as f32 / first.denom as f32);
                 }
-            }
-        }
-    }
-    if let Some(f) = exif.get_field(Tag::FocalLength, In::PRIMARY) {
-        if let Value::Rational(ref r) = f.value {
-            if let Some(first) = r.first() {
-                if first.denom != 0 {
+    if let Some(f) = exif.get_field(Tag::FocalLength, In::PRIMARY)
+        && let Value::Rational(ref r) = f.value
+            && let Some(first) = r.first()
+                && first.denom != 0 {
                     summary.focal_length_mm = Some(first.num as f32 / first.denom as f32);
                 }
-            }
-        }
-    }
-    if let Some(f) = exif.get_field(Tag::ExposureTime, In::PRIMARY) {
-        if let Value::Rational(ref r) = f.value {
-            if let Some(first) = r.first() {
+    if let Some(f) = exif.get_field(Tag::ExposureTime, In::PRIMARY)
+        && let Value::Rational(ref r) = f.value
+            && let Some(first) = r.first() {
                 summary.shutter_speed = Some(format_shutter(first.num, first.denom));
             }
-        }
-    }
     if let Some(f) = exif
         .get_field(Tag::DateTimeOriginal, In::PRIMARY)
         .or_else(|| exif.get_field(Tag::DateTime, In::PRIMARY))
@@ -237,6 +227,14 @@ pub fn sort_entries(entries: &mut [ImageEntry], mode: SortMode) {
     });
 }
 
+fn flag_rank(flag: rawsuite_pick_core::model::CullFlag) -> u8 {
+    match flag {
+        rawsuite_pick_core::model::CullFlag::Picked => 0,
+        rawsuite_pick_core::model::CullFlag::Unmarked => 1,
+        rawsuite_pick_core::model::CullFlag::Rejected => 2,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,13 +250,5 @@ mod tests {
             assert!(!is_raw_extension(extension));
         }
         assert!(!is_video_extension("jpg"));
-    }
-}
-
-fn flag_rank(flag: rawsuite_pick_core::model::CullFlag) -> u8 {
-    match flag {
-        rawsuite_pick_core::model::CullFlag::Picked => 0,
-        rawsuite_pick_core::model::CullFlag::Unmarked => 1,
-        rawsuite_pick_core::model::CullFlag::Rejected => 2,
     }
 }

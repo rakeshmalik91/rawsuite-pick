@@ -34,12 +34,11 @@ fn init_file_logger() {
     let log_dir = base_dir.join("logs");
     let _ = std::fs::create_dir_all(&log_dir);
     let log_path = log_dir.join("rawsuite-pick.log");
-    if let Ok(meta) = std::fs::metadata(&log_path) {
-        if meta.len() > 5 * 1024 * 1024 {
+    if let Ok(meta) = std::fs::metadata(&log_path)
+        && meta.len() > 5 * 1024 * 1024 {
             let backup = log_dir.join("rawsuite-pick.log.1");
             let _ = std::fs::rename(&log_path, backup);
         }
-    }
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,wgpu=warn,naga=warn"));
 
@@ -117,11 +116,10 @@ fn main() -> eframe::Result {
         .with_min_inner_size([960.0, 640.0])
         .with_maximized(profile.maximized)
         .with_icon(Arc::new(icon_data));
-    if !profile.maximized {
-        if let Some([x, y]) = profile.window_pos {
+    if !profile.maximized
+        && let Some([x, y]) = profile.window_pos {
             viewport = viewport.with_position(egui::pos2(x, y));
         }
-    }
 
     let options = eframe::NativeOptions {
         viewport,

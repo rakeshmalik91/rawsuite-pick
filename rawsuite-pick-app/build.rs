@@ -49,14 +49,12 @@ fn main() {
                 &res_obj.to_string_lossy(),
             ])
             .status()
-        {
-            if status.success() {
+            && status.success() {
                 println!(
                     "cargo:rustc-link-arg-bin=rawsuite-pick={}",
                     res_obj.display()
                 );
                 return;
             }
-        }
     }
 }

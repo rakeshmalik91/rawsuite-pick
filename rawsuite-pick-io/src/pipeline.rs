@@ -11,7 +11,7 @@ use rawsuite_pick_core::model::{DecodeTier, DecodedFrame, ExifSummary};
 use std::collections::{HashSet, VecDeque};
 use std::hash::Hash;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -291,8 +291,8 @@ impl ImagePipeline {
         self.thumb_cache.write().get(path)
     }
 
-    pub fn get_cached_main(&self, path: &PathBuf, tier: DecodeTier) -> Option<DecodedFrame> {
-        self.main_cache.write().get(&(path.clone(), tier))
+    pub fn get_cached_main(&self, path: &Path, tier: DecodeTier) -> Option<DecodedFrame> {
+        self.main_cache.write().get(&(path.to_path_buf(), tier))
     }
 
     /// Resets active queues when switching tabs or folders while preserving shared bounded RAM caches.
@@ -504,8 +504,8 @@ impl ImagePipeline {
                 let (lock, _) = &*queue;
                 lock.lock().epoch
             };
-            if task.epoch == current_epoch {
-                if let Ok(frame) = decode_thumbnail(
+            if task.epoch == current_epoch
+                && let Ok(frame) = decode_thumbnail(
                     &task.path,
                     &task.fingerprint,
                     max_edge,
@@ -520,7 +520,6 @@ impl ImagePipeline {
                     let _ = tx.send(PipelineEvent::ThumbnailReady(frame));
                     ctx.request_repaint();
                 }
-            }
 
             let (lock, _) = &*queue;
             lock.lock().in_flight.remove(&task.path);

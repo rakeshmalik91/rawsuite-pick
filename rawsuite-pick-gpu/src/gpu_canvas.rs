@@ -330,8 +330,8 @@ impl GpuViewportState {
                             UploadMsg::Shutdown => break,
                             UploadMsg::Upload { key, rgba } => {
                                 let already = bg_cache.lock().contains(&key);
-                                if !already {
-                                    if let Some(tex) = build_gpu_texture(
+                                if !already
+                                    && let Some(tex) = build_gpu_texture(
                                         &bg_device, &bg_queue, &bg_bgl, &bg_lin, &bg_near, &key,
                                         &rgba,
                                     ) {
@@ -340,7 +340,6 @@ impl GpuViewportState {
                                         bg_mirror.store(guard.current_bytes, Ordering::Relaxed);
                                         egui_ctx.request_repaint();
                                     }
-                                }
                                 bg_inflight.lock().remove(&key);
                             }
                         }

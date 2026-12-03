@@ -174,11 +174,10 @@ impl RawSuitePickApp {
         if let Some(idx) = close_req {
             self.close_tab(idx);
         }
-        if add_tab_req {
-            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+        if add_tab_req
+            && let Some(folder) = rfd::FileDialog::new().pick_folder() {
                 self.open_folder_tab(folder, true, ctx.clone());
             }
-        }
     }
 
     pub(super) fn render_top_toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -236,11 +235,9 @@ impl RawSuitePickApp {
                 .on_hover_text("2-Up Compare view [C]")
                 .clicked()
                 && self.pinned_compare_path.is_none()
-            {
-                if let Some(sel) = self.tab().selected_entry().cloned() {
+                && let Some(sel) = self.tab().selected_entry().cloned() {
                     self.pin_compare_image(sel.path, sel.exif.focus_point);
                 }
-            }
 
             ui.separator();
 

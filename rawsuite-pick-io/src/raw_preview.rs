@@ -85,8 +85,8 @@ pub fn extract_embedded_jpeg(path: &Path, target: EmbeddedJpegTarget) -> Option<
             EmbeddedJpegTarget::Largest => candidates.iter().max_by_key(|&&(_, len)| len).copied(),
         };
 
-        if let Some((offset, len)) = chosen {
-            if let Some(jpeg_bytes) = read_exact_jpeg_at(&mut file, file_len, offset, len) {
+        if let Some((offset, len)) = chosen
+            && let Some(jpeg_bytes) = read_exact_jpeg_at(&mut file, file_len, offset, len) {
                 let note = if target == EmbeddedJpegTarget::FastThumb && len < 1_800_000 {
                     "RAW Medium Preview (Seek)"
                 } else {
@@ -98,7 +98,6 @@ pub fn extract_embedded_jpeg(path: &Path, target: EmbeddedJpegTarget) -> Option<
                     source_note: note,
                 });
             }
-        }
     }
 
     // 3. Fallback for Canon CR3 ISOBMFF or non-TIFF containers: scan bounded prefix (<= 24 MB).
@@ -136,7 +135,7 @@ fn read_exact_jpeg_at(
     offset: usize,
     len: usize,
 ) -> Option<Vec<u8>> {
-    if len < 2048 || len > MAX_EMBEDDED_JPEG_BYTES || offset.checked_add(len)? > file_len {
+    if !(2048..=MAX_EMBEDDED_JPEG_BYTES).contains(&len) || offset.checked_add(len)? > file_len {
         return None;
     }
     file.seek(SeekFrom::Start(offset as u64)).ok()?;
@@ -224,13 +223,11 @@ pub fn format_shutter(num: u32, den: u32) -> String {
 
 fn detect_raw_orientation_from_bytes(header: &[u8]) -> Orientation {
     let mut cursor = std::io::Cursor::new(header);
-    if let Ok(exif) = exif::Reader::new().read_from_container(&mut cursor) {
-        if let Some(field) = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY) {
-            if let Some(val) = field.value.get_uint(0) {
+    if let Ok(exif) = exif::Reader::new().read_from_container(&mut cursor)
+        && let Some(field) = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+            && let Some(val) = field.value.get_uint(0) {
                 return Orientation::from_u16(val as u16);
             }
-        }
-    }
     Orientation::Normal
 }
 
@@ -324,22 +321,19 @@ fn collect_tiff_jpeg_candidates(header: &[u8], file_len: usize) -> Vec<(usize, u
         }
 
         for (o, l) in [(jpg_off, jpg_len), (strip_off, strip_len)] {
-            if let (Some(off), Some(len)) = (o, l) {
-                if len >= 2048
-                    && len <= MAX_EMBEDDED_JPEG_BYTES
+            if let (Some(off), Some(len)) = (o, l)
+                && (2048..=MAX_EMBEDDED_JPEG_BYTES).contains(&len)
                     && off.checked_add(len).is_some_and(|end| end <= file_len)
                 {
                     out.push((off, len));
                 }
-            }
         }
 
         let next_ifd_ptr = ifd_off + 2 + count * 12;
-        if let Some(next_off) = read_u32(next_ifd_ptr) {
-            if next_off != 0 {
+        if let Some(next_off) = read_u32(next_ifd_ptr)
+            && next_off != 0 {
                 stack.push(next_off as usize);
             }
-        }
     }
 
     out
@@ -353,9 +347,9 @@ fn find_largest_embedded_jpeg_scan(data: &[u8]) -> Option<&[u8]> {
     while i + 16 < len {
         if data[i] == 0xFF && data[i + 1] == 0xD8 && data[i + 2] == 0xFF {
             let marker = data[i + 3];
-            if matches!(marker, 0xE0..=0xEF | 0xDB | 0xC4 | 0xC0 | 0xC2) {
-                if let Some(slice) = extract_jpeg_until_eoi(&data[i..]) {
-                    if slice.len() > 24 * 1024 && best.map_or(true, |b| slice.len() > b.len()) {
+            if matches!(marker, 0xE0..=0xEF | 0xDB | 0xC4 | 0xC0 | 0xC2)
+                && let Some(slice) = extract_jpeg_until_eoi(&data[i..])
+                    && slice.len() > 24 * 1024 && best.is_none_or(|b| slice.len() > b.len()) {
                         let mut dec =
                             zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(slice));
                         if dec.decode_headers().is_ok() {
@@ -364,8 +358,6 @@ fn find_largest_embedded_jpeg_scan(data: &[u8]) -> Option<&[u8]> {
                             continue;
                         }
                     }
-                }
-            }
         }
         i += 1;
     }

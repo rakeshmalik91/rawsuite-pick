@@ -102,7 +102,7 @@ mod tiff_reader {
         })
     }
 
-    pub fn read_maker_note<'a>(exif: &'a Exif) -> Option<(&'a [u8], usize)> {
+    pub fn read_maker_note(exif: &Exif) -> Option<(&[u8], usize)> {
         let field = exif.get_field(Tag::MakerNote, In::PRIMARY)?;
         if let Value::Undefined(ref bytes, tiff_offset) = field.value {
             Some((bytes.as_slice(), tiff_offset as usize))
@@ -223,13 +223,12 @@ pub mod sony {
 
         // Sony MakerNotes typically start with "SONY DSC \0\0\0" (12 bytes) before the IFD,
         // or directly with the IFD on older models. Offsets are relative to `tiff_buf`.
-        let header_skip = if mn_bytes.starts_with(b"SONY DSC \0\0\0") {
-            12
-        } else if mn_bytes.starts_with(b"SONY CAM \0\0\0") {
-            12
-        } else {
-            0
-        };
+        let header_skip =
+            if mn_bytes.starts_with(b"SONY DSC \0\0\0") || mn_bytes.starts_with(b"SONY CAM \0\0\0") {
+                12
+            } else {
+                0
+            };
 
         let ifd_off = mn_tiff_offset + header_skip;
         for entry in iter_ifd(tiff_buf, ifd_off, endian) {
@@ -284,11 +283,10 @@ pub mod nikon {
                 // then at offset 16 (version 0100) or 18 (some variants):
                 // AFImageWidth (u16), AFImageHeight (u16), AFAreaXPosition (u16),
                 // AFAreaYPosition (u16), AFAreaWidth (u16), AFAreaHeight (u16).
-                if data.len() >= 28 {
-                    if let Some(fp) = parse_nikon_af_rect(data, 16, endian) {
+                if data.len() >= 28
+                    && let Some(fp) = parse_nikon_af_rect(data, 16, endian) {
                         return Some(fp);
                     }
-                }
             }
         }
         None

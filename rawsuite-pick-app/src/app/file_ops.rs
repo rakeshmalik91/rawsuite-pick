@@ -241,13 +241,12 @@ impl RawSuitePickApp {
         }
         self.dir_tree_cache.remove(dest_dir);
 
-        if let Some(cur) = self.tab().folder.clone() {
-            if src_parent.as_deref() == Some(cur.as_path()) || cur.as_path() == dest_dir {
+        if let Some(cur) = self.tab().folder.clone()
+            && (src_parent.as_deref() == Some(cur.as_path()) || cur.as_path() == dest_dir) {
                 let idx = self.active_tab_idx;
                 self.flush_tab_session(idx);
                 self.start_scan_in_tab(idx, cur, ctx.clone());
             }
-        }
         let name = dest
             .file_name()
             .and_then(|n| n.to_str())

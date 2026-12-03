@@ -378,14 +378,13 @@ impl RawSuitePickApp {
                                                 };
                                                 self.profile_dirty = true;
                                             }
-                                            if ui.button("Browse...").clicked() {
-                                                if let Some(file) = rfd::FileDialog::new().pick_file() {
+                                            if ui.button("Browse...").clicked()
+                                                && let Some(file) = rfd::FileDialog::new().pick_file() {
                                                     self.rawsuite_develop_path_buf =
                                                         file.to_string_lossy().to_string();
                                                     self.profile.rawsuite_develop_path = Some(file);
                                                     self.profile_dirty = true;
                                                 }
-                                            }
                                             if ui.button("Auto-Detect").clicked() {
                                                 if let Some(found) = autodetect_rawsuite_develop_path() {
                                                     self.rawsuite_develop_path_buf =
@@ -440,14 +439,13 @@ impl RawSuitePickApp {
                                                 };
                                                 self.profile_dirty = true;
                                             }
-                                            if ui.button("Browse...").clicked() {
-                                                if let Some(file) = rfd::FileDialog::new().pick_file() {
+                                            if ui.button("Browse...").clicked()
+                                                && let Some(file) = rfd::FileDialog::new().pick_file() {
                                                     self.rawsuite_starstacker_path_buf =
                                                         file.to_string_lossy().to_string();
                                                     self.profile.rawsuite_starstacker_path = Some(file);
                                                     self.profile_dirty = true;
                                                 }
-                                            }
                                             if ui.button("Auto-Detect").clicked() {
                                                 if let Some(found) = autodetect_rawsuite_starstacker_path() {
                                                     self.rawsuite_starstacker_path_buf =
@@ -508,14 +506,13 @@ impl RawSuitePickApp {
                                                 };
                                                 self.profile_dirty = true;
                                             }
-                                            if ui.button("Browse...").clicked() {
-                                                if let Some(file) = rfd::FileDialog::new().pick_file() {
+                                            if ui.button("Browse...").clicked()
+                                                && let Some(file) = rfd::FileDialog::new().pick_file() {
                                                     self.lightroom_path_buf =
                                                         file.to_string_lossy().to_string();
                                                     self.profile.lightroom_path = Some(file);
                                                     self.profile_dirty = true;
                                                 }
-                                            }
                                             if ui.button("Auto-Detect").clicked() {
                                                 if let Some(found) = autodetect_lightroom_path() {
                                                     self.lightroom_path_buf =
@@ -766,12 +763,11 @@ impl RawSuitePickApp {
                                         .hint_text("Choose target directory...")
                                         .desired_width(290.0),
                                     );
-                                    if ui.button("Browse...").clicked() {
-                                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    if ui.button("Browse...").clicked()
+                                        && let Some(dir) = rfd::FileDialog::new().pick_folder() {
                                             self.export_settings.specific_dir =
                                                 dir.to_string_lossy().to_string();
                                         }
-                                    }
                                 });
                             }
                         }
@@ -845,11 +841,10 @@ impl RawSuitePickApp {
                 open = false;
             }
             self.show_export_modal = open;
-            if let Some((fmt, out_path)) = trigger_export {
-                if self.export_current_to_path(ctx, fmt, &out_path) {
+            if let Some((fmt, out_path)) = trigger_export
+                && self.export_current_to_path(ctx, fmt, &out_path) {
                     self.show_export_modal = false;
                 }
-            }
         }
     }
 }

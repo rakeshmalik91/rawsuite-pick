@@ -217,8 +217,8 @@ impl RawSuitePickApp {
                 );
                 ui.painter().add(cb);
 
-                if self.show_focus_point {
-                    if let Some(fp) = focus_point {
+                if self.show_focus_point
+                    && let Some(fp) = focus_point {
                         paint_focus_point_box(
                             &ui.painter().with_clip_rect(rect),
                             rect,
@@ -229,7 +229,6 @@ impl RawSuitePickApp {
                             fp,
                         );
                     }
-                }
 
                 if is_preview_fallback {
                     draw_pill(
@@ -440,9 +439,7 @@ impl RawSuitePickApp {
                                 outer_rect
                             };
 
-                            let border = if is_sel {
-                                Color32::from_rgb(56, 189, 248)
-                            } else if is_stack_collapsed {
+                            let border = if is_sel || is_stack_collapsed {
                                 Color32::from_rgb(56, 189, 248)
                             } else {
                                 match entry.flag {
@@ -659,14 +656,13 @@ impl RawSuitePickApp {
         }
         if let Some(pos) = clicked_pos {
             self.select_pos_with_modifiers(pos, clicked_modifiers, true);
-            if double_clicked {
-                if let Some(path) = self.tab().selected_entry().map(|e| e.path.clone()) {
+            if double_clicked
+                && let Some(path) = self.tab().selected_entry().map(|e| e.path.clone()) {
                     self.open_in_configured_double_click_app(&path);
                 }
-            }
         }
-        if let Some(drag_path) = egui::DragAndDrop::payload::<PathBuf>(ui.ctx()) {
-            if let Some(pointer) = ui.ctx().pointer_interact_pos() {
+        if let Some(drag_path) = egui::DragAndDrop::payload::<PathBuf>(ui.ctx())
+            && let Some(pointer) = ui.ctx().pointer_interact_pos() {
                 let name = drag_path
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -680,7 +676,6 @@ impl RawSuitePickApp {
                         });
                     });
             }
-        }
         if let Some(action) = context_action {
             self.apply_thumb_context_action(action, ui.ctx());
         }

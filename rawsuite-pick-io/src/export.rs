@@ -133,12 +133,11 @@ pub fn export_image(
         ));
     }
 
-    if let Some(parent) = output_path.parent() {
-        if !parent.as_os_str().is_empty() {
+    if let Some(parent) = output_path.parent()
+        && !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create output dir: {e}"))?;
         }
-    }
 
     let file = File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?;
     let writer = BufWriter::new(file);
@@ -146,7 +145,7 @@ pub fn export_image(
     match format {
         ExportFormat::Jpeg { quality } => {
             let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
-            for px in pixels_rgba8.chunks_exact(4) {
+            for px in pixels_rgba8.as_chunks::<4>().0 {
                 rgb.extend_from_slice(&px[..3]);
             }
             let encoder = JpegEncoder::new_with_quality(writer, quality.clamp(1, 100));
@@ -162,7 +161,7 @@ pub fn export_image(
         }
         ExportFormat::Tiff16 => {
             let mut rgb16 = Vec::with_capacity((width as usize) * (height as usize) * 3);
-            for px in pixels_rgba8.chunks_exact(4) {
+            for px in pixels_rgba8.as_chunks::<4>().0 {
                 rgb16.push((px[0] as u16) * 257);
                 rgb16.push((px[1] as u16) * 257);
                 rgb16.push((px[2] as u16) * 257);
@@ -311,11 +310,10 @@ fn should_copy_exif_field(field: &Field) -> bool {
     {
         return false;
     }
-    if let Value::Undefined(bytes, _) = &field.value {
-        if bytes.len() > 256 {
+    if let Value::Undefined(bytes, _) = &field.value
+        && bytes.len() > 256 {
             return false;
         }
-    }
     true
 }
 
@@ -462,14 +460,18 @@ mod tests {
     #[test]
     fn resolve_export_path_expands_variables() {
         let src = PathBuf::from("C:/photos/Gulmarg/DSC0001.ARW");
-        let mut exif = ExifSummary::default();
-        exif.capture_time = Some("2026-10-17 08:54:14".to_string());
-        exif.camera_model = Some("ILCE-7RM5".to_string());
-        exif.iso = Some(400);
+        let exif = ExifSummary {
+            capture_time: Some("2026-10-17 08:54:14".to_string()),
+            camera_model: Some("ILCE-7RM5".to_string()),
+            iso: Some(400),
+            ..Default::default()
+        };
 
-        let mut s = ExportSettings::default();
-        s.subfolder_template = "{date}".to_string();
-        s.filename_template = "{name}_{camera}_ISO{iso}".to_string();
+        let s = ExportSettings {
+            subfolder_template: "{date}".to_string(),
+            filename_template: "{name}_{camera}_ISO{iso}".to_string(),
+            ..Default::default()
+        };
 
         let out = resolve_export_path(&src, &exif, &s);
         assert_eq!(
