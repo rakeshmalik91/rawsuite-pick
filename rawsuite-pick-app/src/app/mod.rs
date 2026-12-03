@@ -26,8 +26,8 @@ use rawsuite_pick_io::export::{
     export_image, resolve_export_path,
 };
 use rawsuite_pick_io::persistence::{
-    AppPaths, ThumbDoubleClickTarget, UserProfile, apply_session_to_entries,
-    autodetect_lightroom_path, autodetect_rawsuite_develop_path,
+    AppPaths, FullscreenPanelGeometry, FullscreenPanelsState, ThumbDoubleClickTarget, UserProfile,
+    apply_session_to_entries, autodetect_lightroom_path, autodetect_rawsuite_develop_path,
     autodetect_rawsuite_starstacker_path, export_xmp_sidecars, load_folder_session,
     save_folder_session, save_user_profile,
 };
@@ -691,7 +691,7 @@ pub struct RawSuitePickApp {
     filmstrip_height: f32,
     last_filmstrip_step_w: f32,
     is_fullscreen: bool,
-    fullscreen_panels: fullscreen::FullscreenPanelState,
+    fullscreen_panels: FullscreenPanelsState,
     show_help_modal: bool,
     show_about_modal: bool,
     show_preferences_modal: bool,
@@ -808,6 +808,7 @@ impl RawSuitePickApp {
         let show_top_toolbar = profile.show_top_toolbar;
         let show_filmstrip = profile.show_filmstrip;
         let show_action_dock = profile.show_action_dock;
+        let fullscreen_panels = profile.fullscreen_panels.clone();
         let show_inspector = profile.show_inspector;
         let show_folder_tree = profile.show_folder_tree;
         let show_focus_point = profile.show_focus_point;
@@ -905,7 +906,7 @@ impl RawSuitePickApp {
             filmstrip_height,
             last_filmstrip_step_w: 0.0,
             is_fullscreen: false,
-            fullscreen_panels: fullscreen::FullscreenPanelState::default(),
+            fullscreen_panels,
             show_help_modal: false,
             show_about_modal: false,
             show_preferences_modal: false,
@@ -1843,7 +1844,6 @@ impl RawSuitePickApp {
             return;
         }
         self.is_fullscreen = fullscreen;
-        self.fullscreen_panels = fullscreen::FullscreenPanelState::default();
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
     }
 
@@ -1879,6 +1879,7 @@ impl RawSuitePickApp {
         next.load_full_res_on_zoom = self.load_full_res_on_zoom;
         next.swipe_navigation_enabled = self.swipe_navigation_enabled;
         next.section_open_states = self.section_open_states.clone();
+        next.fullscreen_panels = self.fullscreen_panels.clone();
         next.export_settings = self.export_settings.clone();
         next.inspector_width = self.inspector_width;
         next.folder_tree_width = self.folder_tree_width;

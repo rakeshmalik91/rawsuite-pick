@@ -39,6 +39,25 @@ pub enum ThumbDoubleClickTarget {
     LoupeView,
 }
 
+/// Persisted open state, position, and size of a single floating fullscreen panel.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct FullscreenPanelGeometry {
+    pub open: bool,
+    pub pos: Option<[f32; 2]>,
+    pub size: Option<[f32; 2]>,
+}
+
+/// Persisted state, position, and size of all floating fullscreen panels.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct FullscreenPanelsState {
+    pub folders: FullscreenPanelGeometry,
+    pub inspector: FullscreenPanelGeometry,
+    pub filmstrip: FullscreenPanelGeometry,
+    pub tabs: FullscreenPanelGeometry,
+}
+
 /// Global user profile stored in the user's home directory (`~/.rawsuite-pick/profile.json`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UserProfile {
@@ -93,6 +112,8 @@ pub struct UserProfile {
     #[serde(default)]
     pub section_open_states: BTreeMap<String, bool>,
     #[serde(default)]
+    pub fullscreen_panels: FullscreenPanelsState,
+    #[serde(default)]
     pub export_settings: crate::export::ExportSettings,
 }
 
@@ -124,6 +145,7 @@ impl Default for UserProfile {
             load_full_res_on_zoom: false,
             swipe_navigation_enabled: false,
             section_open_states: BTreeMap::new(),
+            fullscreen_panels: FullscreenPanelsState::default(),
             export_settings: crate::export::ExportSettings::default(),
         }
     }

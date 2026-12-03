@@ -34,7 +34,7 @@ if not exist "%RAWSUITE_STARSTACKER_DIR%\Cargo.toml" (
 call :build_app "%RAWSUITE_PICK_DIR%\Cargo.toml" "rawsuite-pick-app" "RawSuite: Pick"
 if errorlevel 1 exit /b 1
 
-call :build_app "%RAWSUITE_DEVELOP_DIR%\Cargo.toml" "rawsuite-develop-app" "RawSuite: Develop"
+call :build_app "%RAWSUITE_DEVELOP_DIR%\Cargo.toml" "" "RawSuite: Develop"
 if errorlevel 1 exit /b 1
 
 call :build_app "%RAWSUITE_STARSTACKER_DIR%\Cargo.toml" "" "RawSuite - StarStacker"

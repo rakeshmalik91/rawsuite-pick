@@ -1,13 +1,5 @@
 use super::*;
 
-#[derive(Default)]
-pub(super) struct FullscreenPanelState {
-    pub folders_open: bool,
-    pub inspector_open: bool,
-    pub filmstrip_open: bool,
-    pub tabs_open: bool,
-}
-
 impl RawSuitePickApp {
     pub(super) fn render_fullscreen_overlays(&mut self, ctx: &egui::Context) {
         self.render_fullscreen_controls(ctx);
@@ -68,19 +60,19 @@ impl RawSuitePickApp {
                             toggle_panel_button(
                                 ui,
                                 "Folders",
-                                &mut self.fullscreen_panels.folders_open,
+                                &mut self.fullscreen_panels.folders.open,
                             );
                             toggle_panel_button(
                                 ui,
                                 "Info",
-                                &mut self.fullscreen_panels.inspector_open,
+                                &mut self.fullscreen_panels.inspector.open,
                             );
                             toggle_panel_button(
                                 ui,
                                 "Strip",
-                                &mut self.fullscreen_panels.filmstrip_open,
+                                &mut self.fullscreen_panels.filmstrip.open,
                             );
-                            toggle_panel_button(ui, "Tabs", &mut self.fullscreen_panels.tabs_open);
+                            toggle_panel_button(ui, "Tabs", &mut self.fullscreen_panels.tabs.open);
                             if touch_button(ui, "Exit", true).clicked() {
                                 self.set_fullscreen(ctx, false);
                             }
@@ -153,21 +145,57 @@ impl RawSuitePickApp {
 
                             ui.separator();
                             for value in 0..=5 {
-                                let label = if value == 0 {
-                                    "0".to_string()
+                                let button = egui::Button::new(if value == 0 {
+                                    RichText::new("0").size(17.0).strong()
                                 } else {
-                                    format!("{value}★")
-                                };
-                                let button =
-                                    egui::Button::new(RichText::new(label).size(17.0).strong())
-                                        .fill(if rating == value {
-                                            Color32::from_rgb(161, 98, 7)
-                                        } else {
-                                            Color32::from_rgb(30, 41, 59)
-                                        })
-                                        .corner_radius(CornerRadius::same(10))
-                                        .min_size(Vec2::new(58.0, 58.0));
-                                if ui.add_enabled(has_selection, button).clicked() {
+                                    RichText::new("")
+                                })
+                                .fill(if rating == value {
+                                    Color32::from_rgb(161, 98, 7)
+                                } else {
+                                    Color32::from_rgb(30, 41, 59)
+                                })
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(Vec2::new(58.0, 58.0));
+                                let resp = ui.add_enabled(has_selection, button);
+                                if value > 0 {
+                                    let text_color = if has_selection {
+                                        ui.visuals().strong_text_color()
+                                    } else {
+                                        ui.visuals().weak_text_color()
+                                    };
+                                    let star_color = if has_selection {
+                                        Color32::from_rgb(251, 191, 36)
+                                    } else {
+                                        text_color
+                                    };
+                                    let center = resp.rect.center();
+                                    let galley = ui.painter().layout_no_wrap(
+                                        value.to_string(),
+                                        egui::FontId::proportional(17.0),
+                                        text_color,
+                                    );
+                                    let gap = 3.0;
+                                    let star_r = 7.0;
+                                    let galley_size = galley.size();
+                                    let total_w = galley_size.x + gap + star_r * 2.0;
+                                    let start_x = center.x - total_w * 0.5;
+                                    let star_center =
+                                        Pos2::new(start_x + galley_size.x + gap + star_r, center.y);
+                                    ui.painter().galley(
+                                        Pos2::new(start_x, center.y - galley_size.y * 0.5),
+                                        galley,
+                                        text_color,
+                                    );
+                                    paint_star(
+                                        ui.painter(),
+                                        star_center,
+                                        star_r,
+                                        Some(star_color),
+                                        Stroke::NONE,
+                                    );
+                                }
+                                if resp.clicked() {
                                     self.set_current_rating(value);
                                 }
                             }
@@ -183,50 +211,101 @@ impl RawSuitePickApp {
         let bottom = (screen.bottom() - 250.0).max(screen.top() + 80.0);
         let tabs_left = (screen.center().x - 210.0).max(left);
 
-        let mut folders_open = self.fullscreen_panels.folders_open;
-        egui::Window::new("Folders")
-            .id(egui::Id::unique("pick_fullscreen_folders"))
-            .default_pos(Pos2::new(left, screen.top() + 82.0))
-            .default_size(Vec2::new(290.0, 460.0))
-            .resizable(true)
-            .movable(true)
-            .open(&mut folders_open)
-            .show(ctx, |ui| self.render_folder_tree_panel(ui, ctx));
-        self.fullscreen_panels.folders_open = folders_open;
+        let mut folders_geo = self.fullscreen_panels.folders;
+        show_persisted_fullscreen_window(
+            ctx,
+            "pick_fullscreen_folders",
+            "Folders",
+            screen,
+            Pos2::new(left, screen.top() + 82.0),
+            Vec2::new(290.0, 460.0),
+            &mut folders_geo,
+            |ui| self.render_folder_tree_panel(ui, ctx),
+        );
+        self.fullscreen_panels.folders = folders_geo;
 
-        let mut inspector_open = self.fullscreen_panels.inspector_open;
-        egui::Window::new("Inspector")
-            .id(egui::Id::unique("pick_fullscreen_inspector"))
-            .default_pos(Pos2::new(right, screen.top() + 82.0))
-            .default_size(Vec2::new(310.0, 500.0))
-            .resizable(true)
-            .movable(true)
-            .open(&mut inspector_open)
-            .show(ctx, |ui| self.render_right_inspector(ui));
-        self.fullscreen_panels.inspector_open = inspector_open;
+        let mut inspector_geo = self.fullscreen_panels.inspector;
+        show_persisted_fullscreen_window(
+            ctx,
+            "pick_fullscreen_inspector",
+            "Inspector",
+            screen,
+            Pos2::new(right, screen.top() + 82.0),
+            Vec2::new(310.0, 500.0),
+            &mut inspector_geo,
+            |ui| self.render_right_inspector(ui),
+        );
+        self.fullscreen_panels.inspector = inspector_geo;
 
-        let mut filmstrip_open = self.fullscreen_panels.filmstrip_open;
-        egui::Window::new("Filmstrip")
-            .id(egui::Id::unique("pick_fullscreen_filmstrip"))
-            .default_pos(Pos2::new(left, bottom))
-            .default_size(Vec2::new((screen.width() * 0.6).clamp(320.0, 900.0), 220.0))
-            .resizable(true)
-            .movable(true)
-            .open(&mut filmstrip_open)
-            .show(ctx, |ui| self.render_filmstrip(ui));
-        self.fullscreen_panels.filmstrip_open = filmstrip_open;
+        let mut filmstrip_geo = self.fullscreen_panels.filmstrip;
+        show_persisted_fullscreen_window(
+            ctx,
+            "pick_fullscreen_filmstrip",
+            "Filmstrip",
+            screen,
+            Pos2::new(left, bottom),
+            Vec2::new((screen.width() * 0.6).clamp(320.0, 900.0), 220.0),
+            &mut filmstrip_geo,
+            |ui| self.render_filmstrip(ui),
+        );
+        self.fullscreen_panels.filmstrip = filmstrip_geo;
 
-        let mut tabs_open = self.fullscreen_panels.tabs_open;
-        egui::Window::new("Workspaces")
-            .id(egui::Id::unique("pick_fullscreen_tabs"))
-            .default_pos(Pos2::new(tabs_left, screen.top() + 82.0))
-            .default_size(Vec2::new(420.0, 120.0))
-            .resizable(true)
-            .movable(true)
-            .open(&mut tabs_open)
-            .show(ctx, |ui| self.render_tab_bar(ui, ctx));
-        self.fullscreen_panels.tabs_open = tabs_open;
+        let mut tabs_geo = self.fullscreen_panels.tabs;
+        show_persisted_fullscreen_window(
+            ctx,
+            "pick_fullscreen_tabs",
+            "Workspaces",
+            screen,
+            Pos2::new(tabs_left, screen.top() + 82.0),
+            Vec2::new(420.0, 120.0),
+            &mut tabs_geo,
+            |ui| self.render_tab_bar(ui, ctx),
+        );
+        self.fullscreen_panels.tabs = tabs_geo;
     }
+}
+
+fn show_persisted_fullscreen_window(
+    ctx: &egui::Context,
+    id_str: &str,
+    title: &str,
+    screen: Rect,
+    default_pos: Pos2,
+    default_size: Vec2,
+    state: &mut FullscreenPanelGeometry,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let mut open = state.open;
+    let init_pos = state
+        .pos
+        .map(|[x, y]| {
+            Pos2::new(
+                x.clamp(screen.left(), (screen.right() - 80.0).max(screen.left())),
+                y.clamp(screen.top(), (screen.bottom() - 40.0).max(screen.top())),
+            )
+        })
+        .unwrap_or(default_pos);
+    let init_size = state
+        .size
+        .map(|[w, h]| Vec2::new(w.max(120.0), h.max(80.0)))
+        .unwrap_or(default_size);
+
+    if let Some(ir) = egui::Window::new(title)
+        .id(egui::Id::unique(id_str))
+        .default_pos(init_pos)
+        .default_size(init_size)
+        .resizable(true)
+        .movable(true)
+        .open(&mut open)
+        .show(ctx, add_contents)
+    {
+        let rect = ir.response.rect;
+        state.pos = Some([rect.min.x, rect.min.y]);
+        if ir.inner.is_some() {
+            state.size = Some([rect.width(), rect.height()]);
+        }
+    }
+    state.open = open;
 }
 
 fn touch_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
@@ -256,10 +335,10 @@ mod tests {
 
     #[test]
     fn fullscreen_panel_windows_start_hidden() {
-        let panels = FullscreenPanelState::default();
-        assert!(!panels.folders_open);
-        assert!(!panels.inspector_open);
-        assert!(!panels.filmstrip_open);
-        assert!(!panels.tabs_open);
+        let panels = FullscreenPanelsState::default();
+        assert!(!panels.folders.open);
+        assert!(!panels.inspector.open);
+        assert!(!panels.filmstrip.open);
+        assert!(!panels.tabs.open);
     }
 }
