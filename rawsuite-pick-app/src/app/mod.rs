@@ -12,7 +12,9 @@ use rawsuite_pick_core::model::{
     CullFlag, DecodeTier, DecodedFrame, FilterMode, FocusPoint, ImageEntry, ImageStats,
     MemoryBudgetStats, SortMode, TrashBatchKind, TrashLogEntry, ViewMode,
 };
-use rawsuite_pick_core::{GroupId, GroupingResult, SimilaritySensitivity};
+use rawsuite_pick_core::{
+    GroupId, GroupingMode, GroupingOptions, GroupingResult, SimilaritySensitivity,
+};
 use rawsuite_pick_gpu::gpu_canvas::{
     GpuImageKey, GpuUploaderHandle, GpuViewportState, InspectionSettings, MAX_MAIN_VRAM_BYTES,
     ViewportPaintCallback,
@@ -20,7 +22,7 @@ use rawsuite_pick_gpu::gpu_canvas::{
 use rawsuite_pick_io::batch_tools::{
     DuplicateScanResult, execute_rename_plan, find_exact_duplicates, plan_date_taken_renames,
 };
-use rawsuite_pick_io::grouping::group_similar_and_pick_sharpest;
+use rawsuite_pick_io::grouping::group_similar_and_pick_sharpest_with_options;
 use rawsuite_pick_io::export::{
     ExportFormat, ExportFormatKind, ExportSettings, ExportTargetDirMode, copy_exif_from_source,
     export_image, resolve_export_path,
@@ -28,8 +30,9 @@ use rawsuite_pick_io::export::{
 use rawsuite_pick_io::persistence::{
     AppPaths, FullscreenPanelGeometry, FullscreenPanelsState, ThumbDoubleClickTarget, UserProfile,
     apply_session_to_entries, autodetect_lightroom_path, autodetect_rawsuite_develop_path,
-    autodetect_rawsuite_starstacker_path, export_xmp_sidecars, load_folder_session_with_mode,
-    save_folder_session_with_mode, save_user_profile,
+    autodetect_rawsuite_starstacker_path, export_xmp_sidecars, load_folder_ai_cache_with_mode,
+    load_folder_session_with_mode, save_folder_ai_cache_with_mode, save_folder_session_with_mode,
+    save_user_profile,
 };
 use rawsuite_pick_io::pipeline::{
     ImagePipeline, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES, PipelineEvent,
@@ -374,21 +377,46 @@ impl FolderTab {
                 }),
                 _ => true,
             })
-            .filter(|(_, e)| {
-                if !stack_groups || self.filter_mode == FilterMode::BestPerGroup {
-                    return true;
-                }
-                let Some(g) = grouping else {
-                    return true;
-                };
-                match g.assignments.get(&e.path) {
-                    Some(assign) => assign.is_best || expanded_stacks.contains(&assign.group_id),
-                    None => true,
-                }
-            })
             .filter(|(_, e)| q.is_empty() || e.file_name.to_ascii_lowercase().contains(&q))
             .map(|(idx, _)| idx)
             .collect();
+
+        if stack_groups && self.filter_mode != FilterMode::BestPerGroup
+            && let Some(g) = grouping
+        {
+            // For each collapsed group, pick one representative among the matching entries:
+            // prefer `is_best`, otherwise fall back to the lowest-rank matching member so
+            // active filters never hide an entire stack.
+            let mut collapsed_rep: HashMap<GroupId, (usize, bool, usize)> = HashMap::new();
+            for &idx in &self.visible_indices {
+                if let Some(assign) = g.assignments.get(&self.all_entries[idx].path)
+                    && !expanded_stacks.contains(&assign.group_id)
+                {
+                    let candidate = (idx, assign.is_best, assign.rank);
+                    collapsed_rep
+                        .entry(assign.group_id)
+                        .and_modify(|best| {
+                            let replace = (!best.1 && candidate.1)
+                                || (best.1 == candidate.1 && candidate.2 < best.2);
+                            if replace {
+                                *best = candidate;
+                            }
+                        })
+                        .or_insert(candidate);
+                }
+            }
+            self.visible_indices.retain(|&idx| {
+                let Some(assign) = g.assignments.get(&self.all_entries[idx].path) else {
+                    return true;
+                };
+                if expanded_stacks.contains(&assign.group_id) {
+                    return true;
+                }
+                collapsed_rep
+                    .get(&assign.group_id)
+                    .is_some_and(|&(rep_idx, _, _)| rep_idx == idx)
+            });
+        }
 
         if self.filter_mode == FilterMode::Grouped {
             if let Some(g) = self.grouping_result.as_ref() {
@@ -739,6 +767,11 @@ pub struct RawSuitePickApp {
     pending_trash_modal: Option<PendingTrashModal>,
     active_trash_job: Option<ActiveTrashJob>,
     active_tool_job: Option<ActiveToolJob>,
+    sort_mode: SortMode,
+    grouping_mode: GroupingMode,
+    grouping_burst_gap_ms: i64,
+    grouping_pick_sharpest: bool,
+    grouping_pick_count: usize,
     similarity_sensitivity: SimilaritySensitivity,
     similarity_custom_thresh: f32,
     include_ungrouped_in_picks: bool,
@@ -858,6 +891,14 @@ impl RawSuitePickApp {
         let swipe_navigation_enabled = profile.swipe_navigation_enabled;
         let section_open_states = profile.section_open_states.clone();
         let store_culling_data_in_working_folder = profile.store_culling_data_in_working_folder;
+        let sort_mode = profile.sort_mode;
+        let grouping_mode = profile.grouping_mode;
+        let grouping_burst_gap_ms = profile.grouping_burst_gap_ms.clamp(50, 60000);
+        let grouping_pick_sharpest = profile.grouping_pick_sharpest;
+        let grouping_pick_count = profile.grouping_pick_count.clamp(1, 10);
+        let grouping_sensitivity = profile.grouping_sensitivity;
+        let grouping_custom_thresh = profile.grouping_custom_thresh.clamp(0.75, 0.98);
+        let grouping_include_ungrouped = profile.grouping_include_ungrouped;
         let export_settings = profile.export_settings.clone();
 
         let mut app = Self {
@@ -951,9 +992,14 @@ impl RawSuitePickApp {
             pending_trash_modal: None,
             active_trash_job: None,
             active_tool_job: None,
-            similarity_sensitivity: SimilaritySensitivity::Balanced,
-            similarity_custom_thresh: 0.90,
-            include_ungrouped_in_picks: true,
+            sort_mode,
+            grouping_mode,
+            grouping_burst_gap_ms,
+            grouping_pick_sharpest,
+            grouping_pick_count,
+            similarity_sensitivity: grouping_sensitivity,
+            similarity_custom_thresh: grouping_custom_thresh,
+            include_ungrouped_in_picks: grouping_include_ungrouped,
             external_app_launch: None,
             last_folder_watch: Instant::now(),
             folder_watch_in_flight: false,
@@ -971,7 +1017,9 @@ impl RawSuitePickApp {
 
         if base_folders.is_empty() && initial_folders.is_empty() {
             let id = app.alloc_tab_id();
-            app.tabs.push(FolderTab::new(id, None));
+            let mut tab = FolderTab::new(id, None);
+            tab.sort_mode = app.sort_mode;
+            app.tabs.push(tab);
         } else {
             for folder in base_folders {
                 app.open_path_tab(folder, false, cc.egui_ctx.clone());
@@ -1084,7 +1132,9 @@ impl RawSuitePickApp {
             0
         } else {
             let id = self.alloc_tab_id();
-            self.tabs.push(FolderTab::new(id, Some(folder.clone())));
+            let mut tab = FolderTab::new(id, Some(folder.clone()));
+            tab.sort_mode = self.sort_mode;
+            self.tabs.push(tab);
             self.tabs.len() - 1
         };
 
@@ -1316,6 +1366,21 @@ impl RawSuitePickApp {
                     apply_session_to_entries(&session, &mut entries);
                     self.tabs[tab_pos].trash_history = session.trash_history;
                     sort_entries(&mut entries, self.tabs[tab_pos].sort_mode);
+
+                    let ai_cache = load_folder_ai_cache_with_mode(
+                        &self.app_paths,
+                        &folder,
+                        self.store_culling_data_in_working_folder,
+                    );
+                    if let Some(mut saved_grouping) = ai_cache.last_grouping {
+                        let valid_paths: HashSet<PathBuf> =
+                            entries.iter().map(|e| e.path.clone()).collect();
+                        saved_grouping.retain_existing_paths(&valid_paths);
+                        if !saved_grouping.groups.is_empty() {
+                            self.tabs[tab_pos].grouping_result = Some(saved_grouping);
+                            self.tabs[tab_pos].stack_groups = true;
+                        }
+                    }
 
                     let restore_name = self.tabs[tab_pos]
                         .pending_select_file
@@ -1880,6 +1945,14 @@ impl RawSuitePickApp {
         next.section_open_states = self.section_open_states.clone();
         next.fullscreen_panels = self.fullscreen_panels.clone();
         next.store_culling_data_in_working_folder = self.store_culling_data_in_working_folder;
+        next.sort_mode = self.sort_mode;
+        next.grouping_mode = self.grouping_mode;
+        next.grouping_burst_gap_ms = self.grouping_burst_gap_ms;
+        next.grouping_pick_sharpest = self.grouping_pick_sharpest;
+        next.grouping_pick_count = self.grouping_pick_count;
+        next.grouping_sensitivity = self.similarity_sensitivity;
+        next.grouping_custom_thresh = self.similarity_custom_thresh;
+        next.grouping_include_ungrouped = self.include_ungrouped_in_picks;
         next.export_settings = self.export_settings.clone();
         next.inspector_width = self.inspector_width;
         next.folder_tree_width = self.folder_tree_width;
@@ -2308,6 +2381,12 @@ impl RawSuitePickApp {
             }
             other => other,
         };
+        let options = GroupingOptions {
+            mode: self.grouping_mode,
+            burst_gap_ms: self.grouping_burst_gap_ms,
+            sensitivity,
+        };
+        let store_in_working_folder = self.store_culling_data_in_working_folder;
         let app_paths = AppPaths::resolve();
         let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let total = Arc::new(std::sync::atomic::AtomicUsize::new(entries.len()));
@@ -2321,11 +2400,12 @@ impl RawSuitePickApp {
         std::thread::Builder::new()
             .name("sc-tools-group".to_string())
             .spawn(move || {
-                let result = group_similar_and_pick_sharpest(
+                let result = group_similar_and_pick_sharpest_with_options(
                     &entries,
-                    sensitivity,
+                    options,
                     Some(&app_paths),
                     folder.as_deref(),
+                    store_in_working_folder,
                     &cancel_w,
                     |d, t| {
                         done_w.store(d, std::sync::atomic::Ordering::Relaxed);
@@ -2349,14 +2429,16 @@ impl RawSuitePickApp {
 
     fn mark_all_group_picks(&mut self) {
         let include_ungrouped = self.include_ungrouped_in_picks;
+        let pick_count = self.grouping_pick_count.max(1);
         let (group_picked, single_picked) = {
             let tab = self.tab_mut();
             let Some(grouping) = tab.grouping_result.clone() else {
                 return;
             };
-            let (g_cnt, s_cnt) = apply_group_and_single_picks(
+            let (g_cnt, s_cnt) = apply_group_top_n_and_single_picks(
                 &mut tab.all_entries,
                 &grouping,
+                pick_count,
                 include_ungrouped,
             );
             tab.session_dirty = true;
@@ -2368,16 +2450,50 @@ impl RawSuitePickApp {
         if include_ungrouped && single_picked > 0 {
             self.set_toast(
                 format!(
-                    "Marked {group_picked} group #1 pick(s) + {single_picked} ungrouped single(s) as Picked."
+                    "Marked {group_picked} top-{pick_count} group pick(s) + {single_picked} ungrouped single(s) as Picked."
                 ),
                 false,
             );
         } else {
             self.set_toast(
-                format!("Marked {group_picked} sharpest #1 frame(s) as Picked."),
+                format!("Marked {group_picked} top-{pick_count} group pick(s) as Picked."),
                 false,
             );
         }
+    }
+
+    pub(super) fn clear_tab_grouping(&mut self) {
+        let folder = {
+            let tab = self.tab_mut();
+            tab.grouping_result = None;
+            tab.stack_groups = false;
+            tab.expanded_stacks.clear();
+            if matches!(
+                tab.filter_mode,
+                FilterMode::Grouped | FilterMode::BestPerGroup
+            ) {
+                tab.filter_mode = FilterMode::All;
+            }
+            tab.rebuild_visible_list(None);
+            tab.folder.clone()
+        };
+        if let Some(dir) = folder {
+            let mut cache = load_folder_ai_cache_with_mode(
+                &self.app_paths,
+                &dir,
+                self.store_culling_data_in_working_folder,
+            );
+            if cache.last_grouping.is_some() {
+                cache.last_grouping = None;
+                let _ = save_folder_ai_cache_with_mode(
+                    &self.app_paths,
+                    &dir,
+                    &cache,
+                    self.store_culling_data_in_working_folder,
+                );
+            }
+        }
+        self.trigger_current_decode();
     }
 
     fn handle_tool_result(&mut self, msg: ToolJobResult) {
@@ -2496,11 +2612,24 @@ impl RawSuitePickApp {
                 }
                 let group_count = result.groups.len();
                 let grouped_images = result.grouped_images;
+                let pick_sharpest = self.grouping_pick_sharpest;
+                let pick_count = self.grouping_pick_count.max(1);
+                let include_ungrouped = self.include_ungrouped_in_picks;
+                let mut auto_picked = (0usize, 0usize);
                 if let Some(tab_pos) = self.tabs.iter().position(|t| t.id == tab_id) {
                     {
                         let tab = &mut self.tabs[tab_pos];
                         tab.expanded_stacks.clear();
                         if group_count > 0 {
+                            if pick_sharpest {
+                                auto_picked = apply_group_top_n_and_single_picks(
+                                    &mut tab.all_entries,
+                                    &result,
+                                    pick_count,
+                                    include_ungrouped,
+                                );
+                                tab.session_dirty = true;
+                            }
                             tab.grouping_result = Some(result);
                             tab.stack_groups = true;
                         } else {
@@ -2509,19 +2638,39 @@ impl RawSuitePickApp {
                         }
                         tab.rebuild_visible_list(None);
                     }
+                    if pick_sharpest && group_count > 0 {
+                        self.flush_tab_session(tab_pos);
+                    }
                     if tab_pos == self.active_tab_idx {
                         self.trigger_current_decode();
                     }
                 }
                 if group_count == 0 {
                     self.set_toast(
-                        "No visually similar burst groups found at current sensitivity.",
+                        "No similar/burst groups found with current grouping settings.",
                         false,
                     );
+                } else if pick_sharpest {
+                    let (g_cnt, s_cnt) = auto_picked;
+                    if include_ungrouped && s_cnt > 0 {
+                        self.set_toast(
+                            format!(
+                                "Found {group_count} group(s) ({grouped_images} frames) — picked {g_cnt} top-{pick_count} + {s_cnt} single(s)."
+                            ),
+                            false,
+                        );
+                    } else {
+                        self.set_toast(
+                            format!(
+                                "Found {group_count} group(s) ({grouped_images} frames) — picked {g_cnt} top-{pick_count} sharpest."
+                            ),
+                            false,
+                        );
+                    }
                 } else {
                     self.set_toast(
                         format!(
-                            "Found {group_count} similar group(s) ({grouped_images} frames) — stacked by sharpest #1."
+                            "Found {group_count} similar group(s) ({grouped_images} frames) — stacked."
                         ),
                         false,
                     );
@@ -3489,18 +3638,77 @@ mod tests {
             cancelled: false,
         };
 
-        let (g_cnt, s_cnt) = apply_group_and_single_picks(&mut entries, &grouping, false);
+        let (g_cnt, s_cnt) = apply_group_top_n_and_single_picks(&mut entries, &grouping, 1, false);
         assert_eq!((g_cnt, s_cnt), (1, 0));
         assert_eq!(entries[0].flag, CullFlag::Unmarked);
         assert_eq!(entries[1].flag, CullFlag::Picked);
         assert_eq!(entries[2].flag, CullFlag::Unmarked);
 
         entries[1].flag = CullFlag::Unmarked;
-        let (g_cnt, s_cnt) = apply_group_and_single_picks(&mut entries, &grouping, true);
+        let (g_cnt, s_cnt) = apply_group_top_n_and_single_picks(&mut entries, &grouping, 1, true);
         assert_eq!((g_cnt, s_cnt), (1, 1));
         assert_eq!(entries[0].flag, CullFlag::Unmarked);
         assert_eq!(entries[1].flag, CullFlag::Picked);
         assert_eq!(entries[2].flag, CullFlag::Picked);
+
+        // Top-2 pick marks both rank 1 and rank 2
+        for e in &mut entries {
+            e.flag = CullFlag::Unmarked;
+        }
+        let (g_cnt, s_cnt) = apply_group_top_n_and_single_picks(&mut entries, &grouping, 2, false);
+        assert_eq!((g_cnt, s_cnt), (2, 0));
+        assert_eq!(entries[0].flag, CullFlag::Picked);
+        assert_eq!(entries[1].flag, CullFlag::Picked);
+        assert_eq!(entries[2].flag, CullFlag::Unmarked);
+    }
+
+    #[test]
+    fn collapsed_stack_survives_filter_when_best_does_not_match() {
+        use rawsuite_pick_core::{DuplicateGroup, GroupAssignment};
+
+        let mut tab = FolderTab::new(1, None);
+        tab.all_entries = vec![
+            make_test_entry(1, "G1_PICKED_RANK2.ARW", CullFlag::Picked),
+            make_test_entry(2, "G1_UNMARKED_BEST.ARW", CullFlag::Unmarked),
+        ];
+        let mut assignments = HashMap::new();
+        assignments.insert(
+            tab.all_entries[0].path.clone(),
+            GroupAssignment {
+                group_id: GroupId(1),
+                rank: 2,
+                is_best: false,
+                composite_score: 70.0,
+            },
+        );
+        assignments.insert(
+            tab.all_entries[1].path.clone(),
+            GroupAssignment {
+                group_id: GroupId(1),
+                rank: 1,
+                is_best: true,
+                composite_score: 90.0,
+            },
+        );
+        tab.grouping_result = Some(GroupingResult {
+            groups: vec![DuplicateGroup {
+                id: GroupId(1),
+                member_paths: vec![
+                    tab.all_entries[1].path.clone(),
+                    tab.all_entries[0].path.clone(),
+                ],
+                best_path: tab.all_entries[1].path.clone(),
+                scores: Vec::new(),
+            }],
+            assignments,
+            total_analyzed: 2,
+            grouped_images: 2,
+            cancelled: false,
+        });
+        tab.stack_groups = true;
+        tab.filter_mode = FilterMode::Picked;
+        tab.rebuild_visible_list(None);
+        assert_eq!(tab.visible_indices, vec![0]);
     }
 
     #[test]

@@ -191,6 +191,44 @@ impl SimilaritySensitivity {
     }
 }
 
+/// Strategy used to group photos into stacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GroupingMode {
+    /// Group consecutive frames shot within the configured EXIF time gap (same camera/lens).
+    BurstTimeGapOnly,
+    /// Group frames using both EXIF burst time gap and visual similarity.
+    #[default]
+    BurstAndVisualSimilarity,
+}
+
+impl GroupingMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BurstTimeGapOnly => "Burst Time Gap Only",
+            Self::BurstAndVisualSimilarity => "Burst + Visual Similarity",
+        }
+    }
+}
+
+/// User-configurable options for grouping similar/burst photos.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GroupingOptions {
+    pub mode: GroupingMode,
+    /// Maximum capture time gap in milliseconds between consecutive burst frames.
+    pub burst_gap_ms: i64,
+    pub sensitivity: SimilaritySensitivity,
+}
+
+impl Default for GroupingOptions {
+    fn default() -> Self {
+        Self {
+            mode: GroupingMode::BurstAndVisualSimilarity,
+            burst_gap_ms: 4000,
+            sensitivity: SimilaritySensitivity::Balanced,
+        }
+    }
+}
+
 /// Per-member ranking and sharpness breakdown inside a `DuplicateGroup`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupMemberScore {
@@ -229,6 +267,54 @@ pub struct GroupingResult {
     pub total_analyzed: usize,
     pub grouped_images: usize,
     pub cancelled: bool,
+}
+
+impl GroupingResult {
+    /// Filters out paths no longer present in the folder and drops groups with fewer than 2 remaining members.
+    pub fn retain_existing_paths(&mut self, valid_paths: &std::collections::HashSet<PathBuf>) {
+        self.assignments.clear();
+        let mut kept_groups = Vec::with_capacity(self.groups.len());
+        let mut grouped_images = 0usize;
+
+        for mut group in self.groups.drain(..) {
+            group.member_paths.retain(|p| valid_paths.contains(p));
+            group.scores.retain(|s| valid_paths.contains(&s.path));
+            if group.member_paths.len() < 2 {
+                continue;
+            }
+            if !valid_paths.contains(&group.best_path)
+                && let Some(first) = group.member_paths.first()
+            {
+                group.best_path = first.clone();
+            }
+            for (idx, s) in group.scores.iter_mut().enumerate() {
+                s.rank = idx + 1;
+            }
+            for (idx, path) in group.member_paths.iter().enumerate() {
+                let rank = idx + 1;
+                let composite_score = group
+                    .scores
+                    .iter()
+                    .find(|s| &s.path == path)
+                    .map(|s| s.breakdown.composite_score)
+                    .unwrap_or(0.0);
+                self.assignments.insert(
+                    path.clone(),
+                    GroupAssignment {
+                        group_id: group.id,
+                        rank,
+                        is_best: *path == group.best_path,
+                        composite_score,
+                    },
+                );
+            }
+            grouped_images += group.member_paths.len();
+            kept_groups.push(group);
+        }
+
+        self.groups = kept_groups;
+        self.grouped_images = grouped_images;
+    }
 }
 
 #[cfg(test)]

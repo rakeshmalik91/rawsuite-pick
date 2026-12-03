@@ -415,6 +415,8 @@ impl RawSuitePickApp {
         }
         if sort_changed {
             let mode = self.tab().sort_mode;
+            self.sort_mode = mode;
+            self.profile_dirty = true;
             sort_entries(&mut self.tab_mut().all_entries, mode);
             self.tab_mut().rebuild_visible_list(None);
             self.trigger_current_decode();

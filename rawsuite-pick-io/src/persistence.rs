@@ -2,9 +2,10 @@
 //! stored in OS-standard local app data, plus optional XMP sidecar export.
 
 use directories::{BaseDirs, ProjectDirs};
-use rawsuite_pick_core::model::{CullFlag, ImageEntry, TrashLogEntry, ViewMode};
+use rawsuite_pick_core::model::{CullFlag, ImageEntry, SortMode, TrashLogEntry, ViewMode};
 use rawsuite_pick_core::{
-    EyeHeadRoi, GroupingResult, SharpnessBreakdown, SubjectDetection,
+    EyeHeadRoi, GroupingMode, GroupingResult, SharpnessBreakdown, SimilaritySensitivity,
+    SubjectDetection,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -29,6 +30,18 @@ fn default_folder_tree_width() -> f32 {
 
 fn default_filmstrip_height() -> f32 {
     116.0
+}
+
+fn default_grouping_burst_gap_ms() -> i64 {
+    4000
+}
+
+fn default_grouping_pick_count() -> usize {
+    1
+}
+
+fn default_grouping_custom_thresh() -> f32 {
+    0.90
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -92,6 +105,8 @@ pub struct UserProfile {
     #[serde(default)]
     pub view_mode: ViewMode,
     #[serde(default)]
+    pub sort_mode: SortMode,
+    #[serde(default)]
     pub last_opened_folders: Vec<PathBuf>,
     #[serde(default)]
     pub active_folder_index: usize,
@@ -116,6 +131,20 @@ pub struct UserProfile {
     #[serde(default = "default_true")]
     pub store_culling_data_in_working_folder: bool,
     #[serde(default)]
+    pub grouping_mode: GroupingMode,
+    #[serde(default = "default_grouping_burst_gap_ms")]
+    pub grouping_burst_gap_ms: i64,
+    #[serde(default = "default_true")]
+    pub grouping_pick_sharpest: bool,
+    #[serde(default = "default_grouping_pick_count")]
+    pub grouping_pick_count: usize,
+    #[serde(default)]
+    pub grouping_sensitivity: SimilaritySensitivity,
+    #[serde(default = "default_grouping_custom_thresh")]
+    pub grouping_custom_thresh: f32,
+    #[serde(default = "default_true")]
+    pub grouping_include_ungrouped: bool,
+    #[serde(default)]
     pub export_settings: crate::export::ExportSettings,
 }
 
@@ -137,6 +166,7 @@ impl Default for UserProfile {
             filmstrip_height: default_filmstrip_height(),
             auto_advance: true,
             view_mode: ViewMode::Loupe,
+            sort_mode: SortMode::FileName,
             last_opened_folders: Vec::new(),
             active_folder_index: 0,
             rawsuite_develop_path: None,
@@ -149,6 +179,13 @@ impl Default for UserProfile {
             section_open_states: BTreeMap::new(),
             fullscreen_panels: FullscreenPanelsState::default(),
             store_culling_data_in_working_folder: true,
+            grouping_mode: GroupingMode::BurstAndVisualSimilarity,
+            grouping_burst_gap_ms: default_grouping_burst_gap_ms(),
+            grouping_pick_sharpest: true,
+            grouping_pick_count: default_grouping_pick_count(),
+            grouping_sensitivity: SimilaritySensitivity::Balanced,
+            grouping_custom_thresh: default_grouping_custom_thresh(),
+            grouping_include_ungrouped: true,
             export_settings: crate::export::ExportSettings::default(),
         }
     }
@@ -367,7 +404,13 @@ impl AppPaths {
     }
 }
 
-pub const AI_CACHE_VERSION: u32 = 1;
+pub const AI_CACHE_VERSION: u32 = 2;
+pub const WORKING_FOLDER_AI_CACHE_FILE: &str = ".rawsuite-pick-ai.json";
+
+/// Path to the per-folder AI feature & grouping cache stored directly in the working folder.
+pub fn working_folder_ai_cache_file(folder: &Path) -> PathBuf {
+    folder.join(WORKING_FOLDER_AI_CACHE_FILE)
+}
 
 /// Cached per-image AI visual embedding, subject/eye detections, and sharpness breakdown.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -403,12 +446,30 @@ impl Default for FolderAiCache {
 }
 
 pub fn load_folder_ai_cache(paths: &AppPaths, folder: &Path) -> FolderAiCache {
+    load_folder_ai_cache_with_mode(paths, folder, false)
+}
+
+pub fn load_folder_ai_cache_with_mode(
+    paths: &AppPaths,
+    folder: &Path,
+    store_in_working_folder: bool,
+) -> FolderAiCache {
+    if store_in_working_folder {
+        let local_file = working_folder_ai_cache_file(folder);
+        if let Ok(text) = fs::read_to_string(&local_file)
+            && let Ok(cache) = serde_json::from_str::<FolderAiCache>(&text)
+            && cache.version == AI_CACHE_VERSION
+        {
+            return cache;
+        }
+    }
     let file = paths.ai_cache_file_for(folder);
     if let Ok(text) = fs::read_to_string(&file)
         && let Ok(cache) = serde_json::from_str::<FolderAiCache>(&text)
-            && cache.version == AI_CACHE_VERSION {
-                return cache;
-            }
+        && cache.version == AI_CACHE_VERSION
+    {
+        return cache;
+    }
     FolderAiCache {
         version: AI_CACHE_VERSION,
         folder: folder.to_string_lossy().to_string(),
@@ -421,6 +482,26 @@ pub fn save_folder_ai_cache(
     folder: &Path,
     cache: &FolderAiCache,
 ) -> std::io::Result<()> {
+    save_folder_ai_cache_with_mode(paths, folder, cache, false)
+}
+
+pub fn save_folder_ai_cache_with_mode(
+    paths: &AppPaths,
+    folder: &Path,
+    cache: &FolderAiCache,
+    store_in_working_folder: bool,
+) -> std::io::Result<()> {
+    if store_in_working_folder {
+        let local_file = working_folder_ai_cache_file(folder);
+        if cache.features.is_empty() && cache.last_grouping.is_none() {
+            if local_file.exists() {
+                fs::remove_file(&local_file)?;
+            }
+            return Ok(());
+        }
+        let json = serde_json::to_string(cache)?;
+        return fs::write(local_file, json);
+    }
     fs::create_dir_all(&paths.sessions_dir)?;
     let json = serde_json::to_string(cache)?;
     fs::write(paths.ai_cache_file_for(folder), json)
@@ -822,6 +903,23 @@ mod tests {
         .unwrap();
         assert!(!local_file.exists());
         assert!(paths.session_file_for(&work_dir).is_file());
+
+        // 6. AI cache persists in working folder when store_in_working_folder = true
+        let mut ai_cache = FolderAiCache {
+            version: AI_CACHE_VERSION,
+            folder: work_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        ai_cache.last_grouping = Some(GroupingResult {
+            total_analyzed: 5,
+            grouped_images: 2,
+            ..Default::default()
+        });
+        save_folder_ai_cache_with_mode(&paths, &work_dir, &ai_cache, true).unwrap();
+        let local_ai = working_folder_ai_cache_file(&work_dir);
+        assert!(local_ai.is_file());
+        let loaded_ai = load_folder_ai_cache_with_mode(&paths, &work_dir, true);
+        assert_eq!(loaded_ai.last_grouping.unwrap().total_analyzed, 5);
 
         let _ = fs::remove_dir_all(&base);
     }

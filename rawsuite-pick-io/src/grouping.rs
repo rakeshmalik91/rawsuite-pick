@@ -6,30 +6,29 @@ use crate::ai_vision::{
 };
 use crate::decoder::{compute_stats, decode_thumbnail};
 use crate::persistence::{
-    AiImageFeatures, AppPaths, FolderAiCache, load_folder_ai_cache, save_folder_ai_cache,
+    AiImageFeatures, AppPaths, FolderAiCache, load_folder_ai_cache_with_mode,
+    save_folder_ai_cache_with_mode,
 };
 use crate::scanner::extract_exif_summary;
 use rawsuite_pick_core::model::ImageEntry;
 use rawsuite_pick_core::{
-    DuplicateGroup, EyeHeadRoi, GroupAssignment, GroupId, GroupMemberScore, GroupingResult,
-    SharpnessBreakdown, SimilaritySensitivity, SubjectDetection,
+    DuplicateGroup, EyeHeadRoi, GroupAssignment, GroupId, GroupMemberScore, GroupingMode,
+    GroupingOptions, GroupingResult, SharpnessBreakdown, SimilaritySensitivity, SubjectDetection,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// Default EXIF capture-time burst window in seconds for Stage 1 pre-clustering.
-const BURST_WINDOW_SECS: i64 = 4;
 /// Maximum dHash Hamming distance for Stage 1 perceptual pre-filtering.
-const DHASH_PREFILTER_MAX_DIST: u32 = 16;
+const DHASH_PREFILTER_MAX_DIST: u32 = 12;
 
 /// Intermediate analyzed record for a single image frame.
 #[derive(Debug, Clone)]
 pub struct AnalyzedCandidate {
     pub path: PathBuf,
     pub file_name: String,
-    pub capture_epoch_secs: Option<i64>,
+    pub capture_epoch_ms: Option<i64>,
     pub camera_model: Option<String>,
     pub lens_model: Option<String>,
     pub dhash: u64,
@@ -71,12 +70,46 @@ pub fn parse_exif_datetime_secs(dt: &str) -> Option<i64> {
     Some(days * 86400 + hour * 3600 + min * 60 + sec)
 }
 
+/// Parses EXIF `YYYY:MM:DD HH:MM:SS` plus optional sub-second milliseconds into epoch milliseconds.
+pub fn parse_exif_datetime_ms(dt: &str, subsec_ms: Option<u16>) -> Option<i64> {
+    let secs = parse_exif_datetime_secs(dt)?;
+    let ms = subsec_ms.unwrap_or(0).min(999) as i64;
+    Some(secs * 1000 + ms)
+}
+
 /// Runs the full multi-signal grouping & sharpest-frame selection pipeline on `entries`.
 pub fn group_similar_and_pick_sharpest<F>(
     entries: &[ImageEntry],
     sensitivity: SimilaritySensitivity,
     app_paths: Option<&AppPaths>,
     folder: Option<&Path>,
+    cancel: &AtomicBool,
+    progress_cb: F,
+) -> GroupingResult
+where
+    F: Fn(usize, usize) + Send + Sync,
+{
+    group_similar_and_pick_sharpest_with_options(
+        entries,
+        GroupingOptions {
+            sensitivity,
+            ..GroupingOptions::default()
+        },
+        app_paths,
+        folder,
+        false,
+        cancel,
+        progress_cb,
+    )
+}
+
+/// Runs the configurable grouping & sharpest-frame selection pipeline on `entries`.
+pub fn group_similar_and_pick_sharpest_with_options<F>(
+    entries: &[ImageEntry],
+    options: GroupingOptions,
+    app_paths: Option<&AppPaths>,
+    folder: Option<&Path>,
+    store_in_working_folder: bool,
     cancel: &AtomicBool,
     progress_cb: F,
 ) -> GroupingResult
@@ -93,7 +126,9 @@ where
     }
 
     let mut cache = match (app_paths, folder) {
-        (Some(paths), Some(dir)) => load_folder_ai_cache(paths, dir),
+        (Some(paths), Some(dir)) => {
+            load_folder_ai_cache_with_mode(paths, dir, store_in_working_folder)
+        }
         _ => FolderAiCache::default(),
     };
 
@@ -113,10 +148,10 @@ where
             } else {
                 extract_exif_summary(&entry.path, entry.is_raw)
             };
-            let capture_epoch_secs = exif
+            let capture_epoch_ms = exif
                 .capture_time
                 .as_deref()
-                .and_then(parse_exif_datetime_secs);
+                .and_then(|dt| parse_exif_datetime_ms(dt, exif.capture_subsec_ms));
 
             let thumb_cache_dir = app_paths.map(|p| p.thumb_cache_dir.as_path());
             let feat = if let Some(cached) = cache.features.get(&fp) {
@@ -161,7 +196,7 @@ where
             let candidate = AnalyzedCandidate {
                 path: entry.path.clone(),
                 file_name: entry.file_name.clone(),
-                capture_epoch_secs,
+                capture_epoch_ms,
                 camera_model: exif.camera_model,
                 lens_model: exif.lens_model,
                 dhash: feat.dhash,
@@ -188,43 +223,15 @@ where
         candidates.push(item.2);
     }
 
-    let mut grouping = cluster_and_rank_candidates(&candidates, sensitivity);
+    let mut grouping = cluster_and_rank_candidates_with_options(&candidates, options);
     grouping.total_analyzed = candidates.len();
 
     if let (Some(paths), Some(dir)) = (app_paths, folder) {
         cache.last_grouping = Some(grouping.clone());
-        let _ = save_folder_ai_cache(paths, dir, &cache);
+        let _ = save_folder_ai_cache_with_mode(paths, dir, &cache, store_in_working_folder);
     }
 
     grouping
-}
-
-struct DisjointSet {
-    parent: Vec<usize>,
-}
-
-impl DisjointSet {
-    fn new(n: usize) -> Self {
-        Self {
-            parent: (0..n).collect(),
-        }
-    }
-
-    fn find(&mut self, mut x: usize) -> usize {
-        while self.parent[x] != x {
-            self.parent[x] = self.parent[self.parent[x]];
-            x = self.parent[x];
-        }
-        x
-    }
-
-    fn union(&mut self, a: usize, b: usize) {
-        let ra = self.find(a);
-        let rb = self.find(b);
-        if ra != rb {
-            self.parent[rb] = ra;
-        }
-    }
 }
 
 fn same_camera_gear(a: &AnalyzedCandidate, b: &AnalyzedCandidate) -> bool {
@@ -239,12 +246,25 @@ fn same_camera_gear(a: &AnalyzedCandidate, b: &AnalyzedCandidate) -> bool {
     true
 }
 
-/// Clusters pre-analyzed candidates using Stage 1 (EXIF burst window + dHash pre-filter)
-/// and Stage 2 (L2-normalized visual embedding cosine similarity), then ranks each group
-/// by hierarchical composite sharpness.
+/// Clusters pre-analyzed candidates using default `GroupingOptions` and the given `sensitivity`.
 pub fn cluster_and_rank_candidates(
     candidates: &[AnalyzedCandidate],
     sensitivity: SimilaritySensitivity,
+) -> GroupingResult {
+    cluster_and_rank_candidates_with_options(
+        candidates,
+        GroupingOptions {
+            sensitivity,
+            ..GroupingOptions::default()
+        },
+    )
+}
+
+/// Clusters pre-analyzed candidates using either burst-time-gap-only or anchor-bounded
+/// burst + visual similarity clustering, then ranks each group by hierarchical composite sharpness.
+pub fn cluster_and_rank_candidates_with_options(
+    candidates: &[AnalyzedCandidate],
+    options: GroupingOptions,
 ) -> GroupingResult {
     let n = candidates.len();
     if n < 2 {
@@ -258,8 +278,8 @@ pub fn cluster_and_rank_candidates(
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| {
         candidates[a]
-            .capture_epoch_secs
-            .cmp(&candidates[b].capture_epoch_secs)
+            .capture_epoch_ms
+            .cmp(&candidates[b].capture_epoch_ms)
             .then_with(|| {
                 candidates[a]
                     .file_name
@@ -268,55 +288,76 @@ pub fn cluster_and_rank_candidates(
             })
     });
 
-    let sim_thresh = sensitivity.threshold();
-    let mut dsu = DisjointSet::new(n);
+    let burst_gap_ms = options.burst_gap_ms.max(0);
+    let sim_thresh = options.sensitivity.threshold();
+    let mut assigned = vec![false; n];
+    let mut raw_groups: Vec<Vec<usize>> = Vec::new();
 
     for pos_i in 0..n {
-        let i = order[pos_i];
-        let ci = &candidates[i];
+        let anchor = order[pos_i];
+        if assigned[anchor] {
+            continue;
+        }
+        let c_anchor = &candidates[anchor];
+        let mut members = vec![anchor];
+        let mut last_time = c_anchor.capture_epoch_ms;
 
         for &j in &order[(pos_i + 1)..n] {
+            if assigned[j] {
+                continue;
+            }
             let cj = &candidates[j];
-
-            // Stage 1: EXIF burst window OR perceptual dHash pre-filter
-            let in_burst_window = match (ci.capture_epoch_secs, cj.capture_epoch_secs) {
-                (Some(ti), Some(tj)) => {
-                    (tj - ti).abs() <= BURST_WINDOW_SECS && same_camera_gear(ci, cj)
-                }
-                _ => false,
-            };
-            let dhash_close = dhash_hamming(ci.dhash, cj.dhash) <= DHASH_PREFILTER_MAX_DIST;
-
-            if !in_burst_window && !dhash_close {
+            if !same_camera_gear(c_anchor, cj) {
                 continue;
             }
 
-            // Stage 2: Visual embedding cosine similarity
-            let sim = cosine_similarity(&ci.embedding, &cj.embedding);
-            if sim >= sim_thresh {
-                dsu.union(i, j);
+            let in_burst_window = match (last_time, cj.capture_epoch_ms) {
+                (Some(tl), Some(tj)) => (tj - tl).abs() <= burst_gap_ms,
+                _ => false,
+            };
+
+            match options.mode {
+                GroupingMode::BurstTimeGapOnly => {
+                    if in_burst_window {
+                        members.push(j);
+                        last_time = cj.capture_epoch_ms;
+                    } else if last_time.is_some() && cj.capture_epoch_ms.is_some() {
+                        // Sorted by capture_epoch_ms, so subsequent frames have even larger gap.
+                        break;
+                    }
+                }
+                GroupingMode::BurstAndVisualSimilarity => {
+                    let dhash_close =
+                        dhash_hamming(c_anchor.dhash, cj.dhash) <= DHASH_PREFILTER_MAX_DIST;
+                    if !in_burst_window && !dhash_close {
+                        continue;
+                    }
+                    // Compare against the group anchor (not transitive union-find) to prevent chaining unrelated scenes.
+                    let sim = cosine_similarity(&c_anchor.embedding, &cj.embedding);
+                    if sim >= sim_thresh {
+                        members.push(j);
+                        if in_burst_window {
+                            last_time = cj.capture_epoch_ms;
+                        }
+                    }
+                }
             }
         }
-    }
 
-    // Collect clusters with >= 2 members
-    let mut clusters: HashMap<usize, Vec<usize>> = HashMap::new();
-    for i in 0..n {
-        let root = dsu.find(i);
-        clusters.entry(root).or_default().push(i);
+        if members.len() >= 2 {
+            for &m in &members {
+                assigned[m] = true;
+            }
+            raw_groups.push(members);
+        }
     }
-
-    let mut raw_groups: Vec<Vec<usize>> = clusters
-        .into_values()
-        .filter(|members| members.len() >= 2)
-        .collect();
 
     // Order groups deterministically by earliest capture time / filename
     raw_groups.sort_by(|ga, gb| {
         let a0 = &candidates[ga[0]];
         let b0 = &candidates[gb[0]];
-        a0.capture_epoch_secs
-            .cmp(&b0.capture_epoch_secs)
+        a0.capture_epoch_ms
+            .cmp(&b0.capture_epoch_ms)
             .then_with(|| {
                 a0.file_name
                     .to_ascii_lowercase()
@@ -415,7 +456,7 @@ mod tests {
 
     fn mk_cand(
         name: &str,
-        ts: i64,
+        ts_ms: i64,
         dhash: u64,
         emb: Vec<f32>,
         score: f32,
@@ -423,7 +464,7 @@ mod tests {
         AnalyzedCandidate {
             path: PathBuf::from(format!("D:/burst/{name}")),
             file_name: name.to_string(),
-            capture_epoch_secs: Some(ts),
+            capture_epoch_ms: Some(ts_ms),
             camera_model: Some("Sony A1".to_string()),
             lens_model: Some("200-600mm".to_string()),
             dhash,
@@ -445,12 +486,12 @@ mod tests {
 
     #[test]
     fn parse_exif_datetime_and_cluster_burst_selects_sharpest() {
-        let t0 = parse_exif_datetime_secs("2026:11:27 08:15:00").unwrap();
-        let t1 = parse_exif_datetime_secs("2026:11:27 08:15:01").unwrap();
-        let t2 = parse_exif_datetime_secs("2026:11:27 08:15:02").unwrap();
-        let t3 = parse_exif_datetime_secs("2026:11:27 08:25:00").unwrap();
-        assert_eq!(t1 - t0, 1);
-        assert_eq!(t2 - t0, 2);
+        let t0 = parse_exif_datetime_ms("2026:11:27 08:15:00", Some(100)).unwrap();
+        let t1 = parse_exif_datetime_ms("2026:11:27 08:15:01", Some(250)).unwrap();
+        let t2 = parse_exif_datetime_ms("2026:11:27 08:15:02", Some(400)).unwrap();
+        let t3 = parse_exif_datetime_ms("2026:11:27 08:25:00", None).unwrap();
+        assert_eq!(t1 - t0, 1150);
+        assert_eq!(t2 - t0, 2300);
 
         let emb_burst = mk_emb(1.0);
         let mut emb_other = vec![0.0f32; 384];
@@ -473,5 +514,75 @@ mod tests {
         assert_eq!(g.scores[1].rank, 2);
         assert_eq!(g.scores[2].rank, 3);
         assert!(!res.assignments.contains_key(&PathBuf::from("D:/burst/IMG_004.ARW")));
+    }
+
+    #[test]
+    fn burst_time_gap_only_groups_even_divergent_embeddings_and_respects_gap() {
+        let t0 = parse_exif_datetime_ms("2026:11:27 08:15:00", Some(200)).unwrap();
+        let mut emb_a = vec![0.0f32; 384];
+        emb_a[0] = 1.0;
+        let mut emb_b = vec![0.0f32; 384];
+        emb_b[100] = 1.0;
+
+        let candidates = vec![
+            mk_cand("IMG_001.ARW", t0, 0x1111_1111_1111_1111, emb_a, 50.0),
+            mk_cand("IMG_002.ARW", t0 + 350, 0xFFFF_FFFF_FFFF_FFFF, emb_b.clone(), 80.0),
+            mk_cand("IMG_003.ARW", t0 + 1200, 0x2222_2222_2222_2222, emb_b, 90.0),
+        ];
+
+        // Gap = 250ms: none grouped
+        let res_250ms = cluster_and_rank_candidates_with_options(
+            &candidates,
+            GroupingOptions {
+                mode: GroupingMode::BurstTimeGapOnly,
+                burst_gap_ms: 250,
+                sensitivity: SimilaritySensitivity::Balanced,
+            },
+        );
+        assert!(res_250ms.groups.is_empty());
+
+        // Gap = 500ms: IMG_001 & IMG_002 grouped (350ms gap), IMG_003 (850ms from IMG_002) is separate
+        let res_500ms = cluster_and_rank_candidates_with_options(
+            &candidates,
+            GroupingOptions {
+                mode: GroupingMode::BurstTimeGapOnly,
+                burst_gap_ms: 500,
+                sensitivity: SimilaritySensitivity::Balanced,
+            },
+        );
+        assert_eq!(res_500ms.groups.len(), 1);
+        assert_eq!(res_500ms.groups[0].member_paths.len(), 2);
+        assert_eq!(
+            res_500ms.groups[0].best_path,
+            PathBuf::from("D:/burst/IMG_002.ARW")
+        );
+    }
+
+    #[test]
+    fn anchor_clustering_prevents_transitive_chaining() {
+        let t0 = parse_exif_datetime_ms("2026:11:27 08:15:00", None).unwrap();
+        let mut emb_a = vec![0.0f32; 384];
+        emb_a[0] = 1.0;
+        let mut emb_b = vec![0.0f32; 384];
+        emb_b[0] = 0.91;
+        emb_b[1] = (1.0f32 - 0.91 * 0.91).sqrt();
+        let mut emb_c = vec![0.0f32; 384];
+        emb_c[0] = 0.70;
+        emb_c[1] = 0.65;
+        let norm_c = (emb_c[0] * emb_c[0] + emb_c[1] * emb_c[1]).sqrt();
+        emb_c[0] /= norm_c;
+        emb_c[1] /= norm_c;
+
+        // A~B (>=0.90) and B~C (>=0.90), but A~C (~0.73 < 0.90)
+        let candidates = vec![
+            mk_cand("IMG_001.ARW", t0, 0xAAAA_AAAA_AAAA_AAAA, emb_a, 80.0),
+            mk_cand("IMG_002.ARW", t0 + 1000, 0xAAAA_AAAA_AAAA_AAAB, emb_b, 70.0),
+            mk_cand("IMG_003.ARW", t0 + 2000, 0xAAAA_AAAA_AAAA_AAAC, emb_c, 90.0),
+        ];
+
+        let res = cluster_and_rank_candidates(&candidates, SimilaritySensitivity::Balanced);
+        assert_eq!(res.groups.len(), 1);
+        assert_eq!(res.groups[0].member_paths.len(), 2);
+        assert!(!res.assignments.contains_key(&PathBuf::from("D:/burst/IMG_003.ARW")));
     }
 }

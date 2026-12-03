@@ -225,16 +225,21 @@ pub(super) fn filmstrip_card_height(available_height: f32) -> f32 {
     (available_height - 24.0).clamp(54.0, 220.0)
 }
 
-pub(super) fn apply_group_and_single_picks(
+pub(super) fn apply_group_top_n_and_single_picks(
     entries: &mut [ImageEntry],
     grouping: &GroupingResult,
+    top_n: usize,
     include_ungrouped: bool,
 ) -> (usize, usize) {
-    let best_paths: HashSet<&PathBuf> = grouping.groups.iter().map(|g| &g.best_path).collect();
+    let pick_limit = top_n.max(1);
     let mut group_picked = 0usize;
     let mut single_picked = 0usize;
     for entry in entries.iter_mut() {
-        if best_paths.contains(&entry.path) {
+        if grouping
+            .assignments
+            .get(&entry.path)
+            .is_some_and(|a| a.rank <= pick_limit)
+        {
             entry.flag = CullFlag::Picked;
             group_picked += 1;
         } else if include_ungrouped

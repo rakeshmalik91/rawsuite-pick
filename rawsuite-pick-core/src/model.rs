@@ -178,6 +178,8 @@ pub struct ExifSummary {
     pub shutter_speed: Option<String>,
     pub iso: Option<u32>,
     pub capture_time: Option<String>,
+    #[serde(default)]
+    pub capture_subsec_ms: Option<u16>,
     pub orientation_tag: u16,
     pub raw_dimensions: Option<(u32, u32)>,
     #[serde(default)]

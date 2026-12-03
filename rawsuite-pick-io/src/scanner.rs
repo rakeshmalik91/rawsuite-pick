@@ -181,7 +181,28 @@ pub fn populate_summary_from_kamadak(exif: &exif::Exif, summary: &mut ExifSummar
     {
         summary.capture_time = Some(clean_exif_string(&f.display_value().to_string()));
     }
+    if let Some(f) = exif
+        .get_field(Tag::SubSecTimeOriginal, In::PRIMARY)
+        .or_else(|| exif.get_field(Tag::SubSecTimeDigitized, In::PRIMARY))
+        .or_else(|| exif.get_field(Tag::SubSecTime, In::PRIMARY))
+    {
+        summary.capture_subsec_ms = parse_subsec_ms(&clean_exif_string(&f.display_value().to_string()));
+    }
     summary.focus_point = crate::focus_point::extract_focus_point(exif, summary.orientation_tag);
+}
+
+fn parse_subsec_ms(s: &str) -> Option<u16> {
+    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).take(3).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let val: u16 = digits.parse().ok()?;
+    let ms = match digits.len() {
+        1 => val * 100,
+        2 => val * 10,
+        _ => val,
+    };
+    Some(ms.min(999))
 }
 
 fn clean_exif_string(s: &str) -> String {
@@ -201,6 +222,12 @@ pub fn sort_entries(entries: &mut [ImageEntry], mode: SortMode) {
             .as_deref()
             .unwrap_or("")
             .cmp(b.exif.capture_time.as_deref().unwrap_or(""))
+            .then_with(|| {
+                a.exif
+                    .capture_subsec_ms
+                    .unwrap_or(0)
+                    .cmp(&b.exif.capture_subsec_ms.unwrap_or(0))
+            })
             .then_with(|| {
                 a.file_name
                     .to_ascii_lowercase()
