@@ -3620,6 +3620,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

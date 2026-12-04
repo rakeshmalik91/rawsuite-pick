@@ -59,6 +59,7 @@ mod tray;
 mod video;
 mod viewport;
 mod widgets;
+mod win_shell;
 
 use widgets::*;
 
@@ -83,26 +84,7 @@ enum ThumbContextAction {
 }
 
 fn open_containing_folder(path: &Path) {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer")
-            .arg("/select,")
-            .arg(path)
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open")
-            .arg("-R")
-            .arg(path)
-            .spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Some(parent) = path.parent() {
-            let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
-        }
-    }
+    win_shell::reveal_file_in_explorer(path);
 }
 
 fn render_thumb_context_menu(

@@ -246,20 +246,7 @@ impl RawSuitePickApp {
 
 #[cfg(windows)]
 pub(super) fn windows_clipboard_path(path: &std::path::Path) -> Option<String> {
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().ok()?.join(path)
-    };
-    let path = path.to_string_lossy();
-    let path = if let Some(path) = path.strip_prefix("\\\\?\\UNC\\") {
-        format!("\\\\{path}")
-    } else if let Some(path) = path.strip_prefix("\\\\?\\") {
-        path.to_string()
-    } else {
-        path.into_owned()
-    };
-    std::path::Path::new(&path).is_absolute().then_some(path)
+    super::win_shell::windows_clean_path(path)
 }
 
 #[cfg(all(test, windows))]

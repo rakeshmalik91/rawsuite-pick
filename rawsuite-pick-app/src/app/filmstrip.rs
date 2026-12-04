@@ -489,21 +489,36 @@ impl RawSuitePickApp {
         if let Some(path) = double_clicked_path {
             self.open_in_configured_double_click_app(&path);
         }
-        if let Some(drag_path) = egui::DragAndDrop::payload::<PathBuf>(ui.ctx())
-            && let Some(pointer) = ui.ctx().pointer_interact_pos() {
-                let name = drag_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("file");
+        if let Some(drag_path) = egui::DragAndDrop::payload::<PathBuf>(ui.ctx()) {
+            let drag_paths: Vec<PathBuf> = if self.tab().selected_paths.contains(drag_path.as_ref())
+                && self.tab().selected_paths.len() > 1
+            {
+                self.tab().selected_paths.iter().cloned().collect()
+            } else {
+                vec![drag_path.as_ref().clone()]
+            };
+            if !win_shell::maybe_start_external_file_drag(ui.ctx(), &drag_paths)
+                && let Some(pointer) = ui.ctx().pointer_interact_pos()
+            {
+                let label = if drag_paths.len() > 1 {
+                    format!("Move {} files", drag_paths.len())
+                } else {
+                    let name = drag_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file");
+                    format!("Move {name}")
+                };
                 egui::Area::new(egui::Id::unique("pick_thumb_drag_preview"))
                     .interactable(false)
                     .fixed_pos(pointer + Vec2::new(14.0, 14.0))
                     .show(ui.ctx(), |ui| {
                         egui::Frame::popup(ui.style()).show(ui, |ui| {
-                            ui.label(RichText::new(format!("Move {name}")).size(11.5));
+                            ui.label(RichText::new(label).size(11.5));
                         });
                     });
             }
+        }
         if let Some(action) = context_action {
             self.apply_thumb_context_action(action, ui.ctx());
         }
