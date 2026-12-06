@@ -63,13 +63,16 @@ impl RawSuitePickApp {
                         .fill(Color32::from_rgb(185, 28, 28))
                         .min_size(Vec2::new(210.0, 36.0));
                         if ui.add(ok_btn).clicked()
-                            || ctx.input(|i| i.key_pressed(egui::Key::D))
+                            || ctx.input(|i| {
+                                i.key_pressed(egui::Key::D) || i.key_pressed(egui::Key::Enter)
+                            })
                         {
                             confirm = true;
                         }
                         if ui
                             .add(egui::Button::new("Cancel [Esc]").min_size(Vec2::new(110.0, 36.0)))
                             .clicked()
+                            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
                         {
                             cancel = true;
                         }
@@ -210,6 +213,9 @@ impl RawSuitePickApp {
                             }
                         });
                 });
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) {
+                open = false;
+            }
             self.show_help_modal = open;
         }
 
@@ -257,6 +263,9 @@ impl RawSuitePickApp {
                         );
                     });
                 });
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) {
+                open = false;
+            }
             self.show_about_modal = open;
         }
 
@@ -856,6 +865,8 @@ impl RawSuitePickApp {
                             .as_ref()
                             .is_some_and(|f| f.path == entry.path);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let enter_pressed =
+                                can_export && ctx.input(|i| i.key_pressed(egui::Key::Enter));
                             if ui
                                 .add_enabled_ui(can_export, |ui| {
                                     ui.add_sized(
@@ -865,6 +876,7 @@ impl RawSuitePickApp {
                                 })
                                 .inner
                                 .clicked()
+                                || enter_pressed
                             {
                                 trigger_export =
                                     Some((self.export_settings.active_format(), resolved));
@@ -883,7 +895,7 @@ impl RawSuitePickApp {
                         );
                     }
                 });
-            if cancel_clicked {
+            if cancel_clicked || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 open = false;
             }
             self.show_export_modal = open;
