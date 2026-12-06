@@ -824,7 +824,10 @@ impl RawSuitePickApp {
         let (scan_tx, scan_rx) = unbounded();
         let (export_tx, export_rx) = unbounded();
 
-        let view_mode = profile.view_mode;
+        let view_mode = match profile.view_mode {
+            ViewMode::Compare | ViewMode::SplitCompare => ViewMode::Loupe,
+            other => other,
+        };
         let auto_advance = profile.auto_advance;
         let show_tab_bar = profile.show_tab_bar;
         let show_top_toolbar = profile.show_top_toolbar;

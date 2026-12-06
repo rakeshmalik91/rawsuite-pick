@@ -291,10 +291,13 @@ impl RawSuitePickApp {
         let split_pos = self.split_compare_pos.clamp(0.05, 0.95);
         let split_x = rect.left() + rect.width() * split_pos;
 
+        // Allocate the canvas interaction first, then interact with the divider handle on top
+        // so egui's topmost-widget hit-testing gives the slider priority over canvas pan/swipe.
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let handle_center = Pos2::new(split_x, rect.center().y);
         let handle_hit = Rect::from_center_size(
             handle_center,
-            Vec2::new(24.0, rect.height().max(40.0)),
+            Vec2::new(28.0, rect.height().max(40.0)),
         );
         let slider_resp = ui.interact(
             handle_hit,
@@ -311,10 +314,10 @@ impl RawSuitePickApp {
             self.split_compare_pos = ((pos.x - rect.left()) / rect.width()).clamp(0.05, 0.95);
         }
 
-        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let hovered_any = resp.hovered() || slider_resp.hovered();
         let pinch = ui
             .input(|i| i.multi_touch())
-            .filter(|touch| resp.hovered() && rect.contains(touch.center_pos));
+            .filter(|touch| hovered_any && rect.contains(touch.center_pos));
         if let Some(touch) = pinch {
             let anchor = (touch.center_pos - rect.center()) / rect.size().max(Vec2::splat(1.0));
             if apply_zoom_at_anchor(
@@ -331,7 +334,7 @@ impl RawSuitePickApp {
                 }
             }
         }
-        if pinch.is_none() && resp.hovered() {
+        if pinch.is_none() && hovered_any {
             let (scroll_y, scroll_x) =
                 ui.input(|i| (i.smooth_scroll_delta.y, i.smooth_scroll_delta.x));
             if scroll_y.abs() > 0.1 {
