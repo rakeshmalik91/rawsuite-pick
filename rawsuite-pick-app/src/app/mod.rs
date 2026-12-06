@@ -746,6 +746,7 @@ pub struct RawSuitePickApp {
     compare_frame: Option<DecodedFrame>,
     pinned_compare_path: Option<PathBuf>,
     pinned_compare_focus: Option<FocusPoint>,
+    split_compare_pos: f32,
     active_decode_error: Option<(PathBuf, String)>,
     scroll_filmstrip_to_selected: bool,
 
@@ -980,6 +981,7 @@ impl RawSuitePickApp {
             compare_frame: None,
             pinned_compare_path: None,
             pinned_compare_focus: None,
+            split_compare_pos: 0.5,
             active_decode_error: None,
             scroll_filmstrip_to_selected: false,
             pending_trash_modal: None,
@@ -3051,7 +3053,7 @@ impl eframe::App for RawSuitePickApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::from_rgb(10, 13, 20)))
             .show(ui, |ui| match self.view_mode {
-                ViewMode::Loupe | ViewMode::Compare => {
+                ViewMode::Loupe | ViewMode::Compare | ViewMode::SplitCompare => {
                     actual_vp = self.render_loupe_or_compare(ui);
                 }
                 ViewMode::Grid => {

@@ -37,6 +37,8 @@ pub enum ViewMode {
     Grid,
     /// Side-by-side synchronized A/B compare view.
     Compare,
+    /// Slider-based split A/B compare view.
+    SplitCompare,
 }
 
 /// Filter applied to the visible image list.

@@ -559,6 +559,7 @@ pub struct ViewportPaintCallback {
     pub zoom: f32,
     pub pan_norm: egui::Vec2,
     pub inspection: InspectionSettings,
+    pub split_clip_x: Option<(f32, f32)>,
 }
 
 impl ViewportPaintCallback {
@@ -661,6 +662,21 @@ impl CallbackTrait for ViewportPaintCallback {
         } else {
             &tex.bind_group_linear
         };
+
+        if let Some((x0, x1)) = self.split_clip_x {
+            let vp = _info.viewport_in_pixels();
+            let clip = _info.clip_rect_in_pixels();
+            let sx0 = (vp.left_px + (vp.width_px as f32 * x0).round() as i32).max(clip.left_px);
+            let sx1 = (vp.left_px + (vp.width_px as f32 * x1).round() as i32)
+                .min(clip.left_px + clip.width_px);
+            let sw = (sx1 - sx0).max(0) as u32;
+            let sy = clip.top_px.max(0) as u32;
+            let sh = clip.height_px.max(0) as u32;
+            if sw == 0 || sh == 0 {
+                return;
+            }
+            render_pass.set_scissor_rect(sx0.max(0) as u32, sy, sw, sh);
+        }
 
         render_pass.set_pipeline(&state.pipeline);
         render_pass.set_bind_group(0, &slot.bind_group, &[]);

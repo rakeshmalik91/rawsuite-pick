@@ -21,6 +21,11 @@ impl RawSuitePickApp {
             return avail_rect.size();
         }
 
+        if self.view_mode == ViewMode::SplitCompare {
+            self.render_split_compare_canvas(ui, avail_rect);
+            return avail_rect.size();
+        }
+
         if self.view_mode == ViewMode::Compare {
             let pinned_path = self.pinned_compare_path.clone();
             let pinned_banner = pinned_path.as_ref().and_then(|p| {
@@ -213,6 +218,7 @@ impl RawSuitePickApp {
                         zoom: self.zoom,
                         pan_norm: self.pan_norm,
                         inspection: self.inspection,
+                        split_clip_x: None,
                     },
                 );
                 ui.painter().add(cb);
@@ -273,6 +279,231 @@ impl RawSuitePickApp {
                 ui.painter(),
                 rect.left_top() + Vec2::new(14.0, 14.0),
                 egui::Align2::LEFT_TOP,
+                &title,
+                Color32::from_rgba_unmultiplied(11, 15, 24, 210),
+                Color32::from_rgb(226, 232, 240),
+            );
+        }
+    }
+
+    fn render_split_compare_canvas(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        self.last_viewport_size = rect.size();
+        let split_pos = self.split_compare_pos.clamp(0.05, 0.95);
+        let split_x = rect.left() + rect.width() * split_pos;
+
+        let handle_center = Pos2::new(split_x, rect.center().y);
+        let handle_hit = Rect::from_center_size(
+            handle_center,
+            Vec2::new(24.0, rect.height().max(40.0)),
+        );
+        let slider_resp = ui.interact(
+            handle_hit,
+            ui.scope_id().with("split_compare_slider"),
+            Sense::drag(),
+        );
+        if slider_resp.hovered() || slider_resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if slider_resp.dragged()
+            && let Some(pos) = slider_resp.interact_pointer_pos()
+            && rect.width() > 1.0
+        {
+            self.split_compare_pos = ((pos.x - rect.left()) / rect.width()).clamp(0.05, 0.95);
+        }
+
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let pinch = ui
+            .input(|i| i.multi_touch())
+            .filter(|touch| resp.hovered() && rect.contains(touch.center_pos));
+        if let Some(touch) = pinch {
+            let anchor = (touch.center_pos - rect.center()) / rect.size().max(Vec2::splat(1.0));
+            if apply_zoom_at_anchor(
+                &mut self.zoom,
+                &mut self.pan_norm,
+                anchor,
+                touch.zoom_delta,
+                0.25,
+                16.0,
+            ) {
+                self.fit_mode = (self.zoom - 1.0).abs() < 0.02;
+                if self.zoom >= 1.15 {
+                    self.trigger_current_decode();
+                }
+            }
+        }
+        if pinch.is_none() && resp.hovered() {
+            let (scroll_y, scroll_x) =
+                ui.input(|i| (i.smooth_scroll_delta.y, i.smooth_scroll_delta.x));
+            if scroll_y.abs() > 0.1 {
+                let factor = (1.0 + scroll_y * 0.0025).clamp(0.75, 1.35);
+                let old_zoom = self.zoom;
+                let new_zoom = (old_zoom * factor).clamp(0.25, 16.0);
+                if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
+                    let rel = (pointer - rect.center()) / rect.size().max(Vec2::splat(1.0));
+                    let ratio = new_zoom / old_zoom;
+                    self.pan_norm = (self.pan_norm - rel) * ratio + rel;
+                }
+                self.zoom = new_zoom;
+                self.fit_mode = (self.zoom - 1.0).abs() < 0.02;
+                if self.zoom >= 1.15 {
+                    self.trigger_current_decode();
+                }
+            } else if self.swipe_navigation_enabled
+                && self.fit_mode
+                && scroll_x.abs() > 28.0
+                && self.last_wheel_swipe_at.elapsed() > Duration::from_millis(220)
+            {
+                if scroll_x < 0.0 {
+                    self.step_selection(1);
+                } else {
+                    self.step_selection(-1);
+                }
+                self.last_wheel_swipe_at = Instant::now();
+            }
+        }
+        if pinch.is_none() && !slider_resp.dragged() {
+            if resp.drag_started() {
+                self.swipe_accum_x = 0.0;
+                self.swipe_triggered = false;
+            }
+            if resp.dragged() {
+                if self.fit_mode && self.swipe_navigation_enabled {
+                    self.swipe_accum_x += resp.drag_delta().x;
+                    if !self.swipe_triggered && self.swipe_accum_x.abs() >= 60.0 {
+                        if self.swipe_accum_x < 0.0 {
+                            self.step_selection(1);
+                        } else {
+                            self.step_selection(-1);
+                        }
+                        self.swipe_triggered = true;
+                    }
+                } else if !self.fit_mode {
+                    let delta = resp.drag_delta() / rect.size().max(Vec2::splat(1.0));
+                    self.pan_norm += delta;
+                }
+            }
+            if resp.double_clicked() {
+                self.toggle_100_percent_zoom(rect.size());
+            }
+        }
+
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(12, 15, 22));
+
+        let split_pos = self.split_compare_pos.clamp(0.05, 0.95);
+        let split_x = rect.left() + rect.width() * split_pos;
+        let left_rect = Rect::from_min_max(rect.min, Pos2::new(split_x, rect.max.y));
+        let right_rect = Rect::from_min_max(Pos2::new(split_x, rect.min.y), rect.max);
+
+        let pinned_banner = self.pinned_compare_path.as_ref().and_then(|p| {
+            p.file_name()
+                .map(|n| format!("PINNED A · {}", n.to_string_lossy()))
+        });
+        let pinned_fp = self.pinned_compare_focus;
+        let right_sel = self.tab().selected_entry();
+        let right_banner = right_sel.map(|e| format!("LIVE B · {}", e.file_name));
+        let right_fp = right_sel.and_then(|e| e.exif.focus_point);
+
+        let halves = [
+            (0usize, left_rect, (0.0_f32, split_pos), self.compare_frame.clone(), pinned_fp),
+            (1usize, right_rect, (split_pos, 1.0_f32), self.current_frame.clone(), right_fp),
+        ];
+        for (slot_id, clip_rect, clip_x, frame_opt, focus_point) in halves {
+            if let Some(frame) = frame_opt {
+                if frame.source_kind == "Video" {
+                    if let Some(texture) = &self.video_texture {
+                        let image_rect = video_draw_rect(
+                            rect,
+                            Vec2::new(frame.width as f32, frame.height as f32),
+                            self.zoom,
+                            self.pan_norm,
+                        );
+                        ui.painter().with_clip_rect(clip_rect).image(
+                            texture.id(),
+                            image_rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
+                } else {
+                    let key = GpuImageKey {
+                        path: frame.path.clone(),
+                        width: frame.width,
+                        height: frame.height,
+                        is_preview_fallback: frame.tier == DecodeTier::Thumbnail,
+                    };
+                    let cb = ViewportPaintCallback::into_paint_callback(
+                        rect,
+                        ViewportPaintCallback {
+                            slot_id,
+                            viewport_size: rect.size(),
+                            key,
+                            rgba: Arc::clone(&frame.rgba),
+                            zoom: self.zoom,
+                            pan_norm: self.pan_norm,
+                            inspection: self.inspection,
+                            split_clip_x: Some(clip_x),
+                        },
+                    );
+                    ui.painter().add(cb);
+
+                    if self.show_focus_point
+                        && let Some(fp) = focus_point
+                    {
+                        paint_focus_point_box(
+                            &ui.painter().with_clip_rect(clip_rect),
+                            rect,
+                            frame.width,
+                            frame.height,
+                            self.zoom,
+                            self.pan_norm,
+                            fp,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Divider line and center drag handle
+        let painter = ui.painter();
+        painter.line_segment(
+            [Pos2::new(split_x, rect.top()), Pos2::new(split_x, rect.bottom())],
+            Stroke::new(2.0, Color32::from_rgba_unmultiplied(248, 250, 252, 220)),
+        );
+        let handle_pos = Pos2::new(split_x, rect.center().y);
+        painter.circle_filled(
+            handle_pos,
+            15.0,
+            Color32::from_rgba_unmultiplied(15, 23, 42, 235),
+        );
+        painter.circle_stroke(
+            handle_pos,
+            15.0,
+            Stroke::new(1.5, Color32::from_rgba_unmultiplied(248, 250, 252, 230)),
+        );
+        painter.text(
+            handle_pos,
+            egui::Align2::CENTER_CENTER,
+            "⇄",
+            FontId::proportional(14.0),
+            Color32::WHITE,
+        );
+
+        if let Some(title) = pinned_banner {
+            draw_pill(
+                painter,
+                rect.left_top() + Vec2::new(14.0, 14.0),
+                egui::Align2::LEFT_TOP,
+                &title,
+                Color32::from_rgba_unmultiplied(11, 15, 24, 210),
+                Color32::from_rgb(226, 232, 240),
+            );
+        }
+        if let Some(title) = right_banner {
+            draw_pill(
+                painter,
+                rect.right_top() + Vec2::new(-14.0, 14.0),
+                egui::Align2::RIGHT_TOP,
                 &title,
                 Color32::from_rgba_unmultiplied(11, 15, 24, 210),
                 Color32::from_rgb(226, 232, 240),

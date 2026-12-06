@@ -241,6 +241,14 @@ impl RawSuitePickApp {
                 && let Some(sel) = self.tab().selected_entry().cloned() {
                     self.pin_compare_image(sel.path, sel.exif.focus_point);
                 }
+            if ui
+                .selectable_value(&mut self.view_mode, ViewMode::SplitCompare, "◧")
+                .on_hover_text("Slider Split Compare view [S]")
+                .clicked()
+                && self.pinned_compare_path.is_none()
+                && let Some(sel) = self.tab().selected_entry().cloned() {
+                    self.pin_compare_image(sel.path, sel.exif.focus_point);
+                }
 
             ui.separator();
 

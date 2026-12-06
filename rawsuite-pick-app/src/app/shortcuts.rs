@@ -213,6 +213,16 @@ impl RawSuitePickApp {
                     ViewMode::Compare
                 };
             }
+        } else if input.key_pressed(egui::Key::S) && !input.modifiers.ctrl {
+            if self.pinned_compare_path.is_none()
+                && let Some(sel) = self.tab().selected_entry().cloned() {
+                    self.pin_compare_image(sel.path, sel.exif.focus_point);
+                }
+            self.view_mode = if self.view_mode == ViewMode::SplitCompare {
+                ViewMode::Loupe
+            } else {
+                ViewMode::SplitCompare
+            };
         } else if input.key_pressed(egui::Key::Z) {
             self.toggle_100_percent_zoom(viewport_size);
         } else if input.key_pressed(egui::Key::F) {
