@@ -126,7 +126,7 @@ impl RawSuitePickApp {
                     Color32::from_rgb(42, 54, 74)
                 };
 
-                egui::Frame::new()
+                let frame_resp = egui::Frame::new()
                     .fill(fill)
                     .stroke(Stroke::new(1.0, stroke_col))
                     .corner_radius(CornerRadius::same(6))
@@ -157,6 +157,9 @@ impl RawSuitePickApp {
                             }
                         });
                     });
+                if frame_resp.response.middle_clicked() && self.tabs.len() > 1 {
+                    close_req = Some(idx);
+                }
             }
 
             if ui

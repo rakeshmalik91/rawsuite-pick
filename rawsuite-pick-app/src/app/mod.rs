@@ -64,7 +64,7 @@ mod win_shell;
 use widgets::*;
 
 const APP_ICON_512: &[u8] = include_bytes!("../../../resources/icons/rawsuite-pick-512.png");
-const SPLASH_MIN_DURATION: Duration = Duration::from_millis(1250);
+const SPLASH_MIN_DURATION: Duration = Duration::from_millis(350);
 const PREVIEW_MAX_EDGE: u32 = 3200;
 const THUMB_MAX_EDGE: u32 = 320;
 const MAX_GPU_THUMB_UPLOADS_PER_FRAME: usize = 6;
@@ -259,6 +259,7 @@ struct FolderTab {
     folder: Option<PathBuf>,
     recursive_scan: bool,
     is_scanning: bool,
+    needs_scan: bool,
     pending_select_file: Option<String>,
     all_entries: Vec<ImageEntry>,
     visible_indices: Vec<usize>,
@@ -291,6 +292,7 @@ impl FolderTab {
             folder,
             recursive_scan: false,
             is_scanning: false,
+            needs_scan: false,
             pending_select_file: None,
             all_entries: Vec::new(),
             visible_indices: Vec::new(),
@@ -701,6 +703,8 @@ pub struct RawSuitePickApp {
     show_help_modal: bool,
     show_about_modal: bool,
     show_preferences_modal: bool,
+    explorer_context_menu_enabled: Option<bool>,
+    egui_ctx: egui::Context,
     show_export_modal: bool,
     is_exporting: bool,
     export_tx: crossbeam_channel::Sender<ExportJobResult>,
@@ -810,7 +814,12 @@ impl RawSuitePickApp {
             }
         };
 
-        let splash_logo = load_rgba_texture(&cc.egui_ctx, "rawsuite_pick_logo", APP_ICON_512);
+        let show_splash = !skip_splash && initial_folders.is_empty();
+        let splash_logo = if show_splash {
+            load_rgba_texture(&cc.egui_ctx, "rawsuite_pick_logo", APP_ICON_512)
+        } else {
+            None
+        };
         let (scan_tx, scan_rx) = unbounded();
         let (export_tx, export_rx) = unbounded();
 
@@ -898,7 +907,7 @@ impl RawSuitePickApp {
             _instance_guard: instance_guard,
             ipc_rx,
             system_tray,
-            show_splash: !skip_splash,
+            show_splash,
             splash_started_at: Instant::now(),
             splash_logo,
             tabs: Vec::new(),
@@ -931,6 +940,8 @@ impl RawSuitePickApp {
             show_help_modal: false,
             show_about_modal: false,
             show_preferences_modal: false,
+            explorer_context_menu_enabled: None,
+            egui_ctx: cc.egui_ctx.clone(),
             show_export_modal: false,
             is_exporting: false,
             export_tx,
@@ -1003,10 +1014,19 @@ impl RawSuitePickApp {
             tab.sort_mode = app.sort_mode;
             app.tabs.push(tab);
         } else {
+            let defer_background_scans = !initial_folders.is_empty();
             for folder in base_folders {
-                app.open_path_tab(folder, false, cc.egui_ctx.clone());
+                if defer_background_scans {
+                    let id = app.alloc_tab_id();
+                    let mut tab = FolderTab::new(id, Some(folder));
+                    tab.sort_mode = app.sort_mode;
+                    tab.needs_scan = true;
+                    app.tabs.push(tab);
+                } else {
+                    app.open_path_tab(folder, false, cc.egui_ctx.clone());
+                }
             }
-            if !app.tabs.is_empty() {
+            if !app.tabs.is_empty() && !defer_background_scans {
                 let idx = saved_active_idx.min(app.tabs.len() - 1);
                 app.activate_tab(idx);
             }
@@ -1190,6 +1210,12 @@ impl RawSuitePickApp {
         }
         self.flush_tab_session(self.active_tab_idx);
         self.active_tab_idx = idx;
+        if self.tabs[idx].needs_scan
+            && let Some(folder) = self.tabs[idx].folder.clone()
+        {
+            self.tabs[idx].needs_scan = false;
+            self.start_scan_in_tab(idx, folder, self.egui_ctx.clone());
+        }
         self.pending_thumb_frames.clear();
         self.thumbs_loaded_for_tab.clear();
         self.current_frame = None;

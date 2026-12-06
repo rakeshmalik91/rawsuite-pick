@@ -128,6 +128,103 @@ pub(super) fn maybe_start_external_file_drag(_ctx: &egui::Context, _paths: &[Pat
 }
 
 #[cfg(windows)]
+pub(super) fn is_folder_context_menu_registered() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW};
+    use windows::core::HSTRING;
+
+    let subkey = HSTRING::from(r"Software\Classes\Directory\shell\RawSuitePick\command");
+    let mut hkey = Default::default();
+    let ok = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &subkey, Some(0), KEY_READ, &mut hkey) }.is_ok();
+    if ok {
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+    }
+    ok
+}
+
+#[cfg(not(windows))]
+pub(super) fn is_folder_context_menu_registered() -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub(super) fn set_folder_context_menu_registered(enable: bool) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+        RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
+    };
+    use windows::core::{HSTRING, PCWSTR};
+
+    fn write_sz(subkey: &str, name: Option<&str>, val: &str) -> Result<(), String> {
+        let key_w = HSTRING::from(subkey);
+        let mut hkey = Default::default();
+        let res = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                &key_w,
+                Some(0),
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                None,
+                &mut hkey,
+                None,
+            )
+        };
+        if res.is_err() {
+            return Err(format!("Failed to create registry key '{subkey}': {res:?}"));
+        }
+        let wide: Vec<u16> = OsStr::new(val).encode_wide().chain(Some(0)).collect();
+        let bytes: &[u8] =
+            unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
+        let name_h = name.map(HSTRING::from);
+        let name_pcwstr = name_h
+            .as_ref()
+            .map(|h| PCWSTR(h.as_ptr()))
+            .unwrap_or(PCWSTR::null());
+        let set_res = unsafe { RegSetValueExW(hkey, name_pcwstr, Some(0), REG_SZ, Some(bytes)) };
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        if set_res.is_err() {
+            return Err(format!("Failed to write registry value in '{subkey}': {set_res:?}"));
+        }
+        Ok(())
+    }
+
+    let dir_key = r"Software\Classes\Directory\shell\RawSuitePick";
+    let bg_key = r"Software\Classes\Directory\Background\shell\RawSuitePick";
+
+    if enable {
+        let exe = std::env::current_exe().map_err(|e| format!("Failed to locate executable: {e}"))?;
+        let exe_str = windows_clean_path(&exe).unwrap_or_else(|| exe.to_string_lossy().replace('/', "\\"));
+        let icon = format!("{exe_str},0");
+        write_sz(dir_key, None, "Open with RawSuite Pick")?;
+        write_sz(dir_key, Some("Icon"), &icon)?;
+        write_sz(&format!(r"{dir_key}\command"), None, &format!("\"{exe_str}\" \"%1\""))?;
+        write_sz(bg_key, None, "Open with RawSuite Pick")?;
+        write_sz(bg_key, Some("Icon"), &icon)?;
+        write_sz(&format!(r"{bg_key}\command"), None, &format!("\"{exe_str}\" \"%V\""))?;
+    } else {
+        for k in [dir_key, bg_key] {
+            let kw = HSTRING::from(k);
+            unsafe {
+                let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &kw);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(super) fn set_folder_context_menu_registered(_enable: bool) -> Result<(), String> {
+    Err("Windows Explorer context menu is only supported on Windows.".to_string())
+}
+
+#[cfg(windows)]
 mod ole_dnd {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;

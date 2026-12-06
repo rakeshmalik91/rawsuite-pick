@@ -9,9 +9,9 @@
 
 ### 04-12-2026
 
-- [ ] To check if we can store culling data directly in exif or metadata of the image. does it violate any standardization? may it cause file to corrupt?
-- [ ] Make app startup faster (at least when opened with a single image in params)
-- [ ] from settings, associate fodler context menu item "Open with RawSuite Pick"
+- [x] To check if we can store culling data directly in exif or metadata of the image. does it violate any standardization? may it cause file to corrupt?
+- [x] Make app startup faster (at least when opened with a single image in params)
+- [x] from settings, associate fodler context menu item "Open with RawSuite Pick"
 
 ### 30-11-2026
 

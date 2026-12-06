@@ -646,6 +646,37 @@ impl RawSuitePickApp {
                                         self.trigger_current_decode();
                                     }
                                     ui.add_space(10.0);
+                                    ui.label(RichText::new("Windows Explorer Integration").strong().size(13.0));
+                                    ui.add_space(4.0);
+                                    let mut ctx_menu_enabled = *self
+                                        .explorer_context_menu_enabled
+                                        .get_or_insert_with(win_shell::is_folder_context_menu_registered);
+                                    if ui
+                                        .checkbox(
+                                            &mut ctx_menu_enabled,
+                                            "Add \"Open with RawSuite Pick\" to folder context menu",
+                                        )
+                                        .on_hover_text(
+                                            "Registers a Windows Explorer right-click entry on folders (current user, no admin required).",
+                                        )
+                                        .changed()
+                                    {
+                                        match win_shell::set_folder_context_menu_registered(ctx_menu_enabled) {
+                                            Ok(()) => {
+                                                self.explorer_context_menu_enabled = Some(ctx_menu_enabled);
+                                                let msg = if ctx_menu_enabled {
+                                                    "Added \"Open with RawSuite Pick\" to folder context menu."
+                                                } else {
+                                                    "Removed \"Open with RawSuite Pick\" from folder context menu."
+                                                };
+                                                self.set_toast(msg, false);
+                                            }
+                                            Err(err) => {
+                                                self.set_toast(err, true);
+                                            }
+                                        }
+                                    }
+                                    ui.add_space(10.0);
                                     ui.label(RichText::new("Visible Panels").strong().size(13.0));
                                     ui.add_space(4.0);
                                     ui.checkbox(&mut self.show_tab_bar, "Tab bar");
