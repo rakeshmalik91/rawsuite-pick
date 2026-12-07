@@ -382,14 +382,34 @@ fn decode_to_rgba_bounded(
             (oriented, ow, oh, note.to_string())
         }
     } else if ext == "jpg" || ext == "jpeg" {
+        if fast_resize
+            && raw_target == EmbeddedJpegTarget::FastThumb
+            && max_edge > 0
+            && let Some(res) = try_decode_jpeg_exif_thumbnail(path, max_edge, cancel_flag)
+        {
+            return Ok(res);
+        }
         let bytes =
             fs::read(path).map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
         let orient = detect_jpeg_orientation(&bytes);
         let (rgba, orig_w, orig_h) = decode_jpeg_bytes_rgba(&bytes, cancel_flag)?;
         drop(bytes);
-        let oriented = apply_orientation_rgba(rgba, orient);
         let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
-        (oriented, ow, oh, "JPEG (zune-jpeg SIMD)".to_string())
+        let long_edge = orig_w.max(orig_h);
+        let resized = if max_edge > 0 && long_edge > max_edge {
+            let scale = max_edge as f64 / long_edge as f64;
+            let dst_w = ((orig_w as f64 * scale).round() as u32).max(1);
+            let dst_h = ((orig_h as f64 * scale).round() as u32).max(1);
+            if fast_resize && long_edge > max_edge * 4 {
+                fast_thumb_downsample_rgba(&rgba, dst_w, dst_h)
+            } else {
+                simd_resize_rgba(rgba, dst_w, dst_h, fast_resize)?
+            }
+        } else {
+            rgba
+        };
+        let oriented = apply_orientation_rgba(resized, orient);
+        return Ok((oriented, ow, oh, "JPEG (zune-jpeg SIMD)".to_string()));
     } else if ext == "heic" || ext == "heif" {
         let dyn_img = decode_heic_via_ffmpeg(path)?;
         let orient = detect_file_orientation(path);
@@ -492,9 +512,127 @@ pub fn decode_jpeg_bytes_rgba(
     if rgba_buf.len() < expected {
         return Err("Decoded JPEG buffer shorter than expected".to_string());
     }
-    let img = RgbaImage::from_raw(width, height, rgba_buf[..expected].to_vec())
+    let mut owned = rgba_buf;
+    owned.truncate(expected);
+    let img = RgbaImage::from_raw(width, height, owned)
         .ok_or_else(|| "Failed to build RgbaImage from JPEG buffer".to_string())?;
     Ok((img, width, height))
+}
+
+fn try_decode_jpeg_exif_thumbnail(
+    path: &Path,
+    max_edge: u32,
+    cancel_flag: Option<&Arc<AtomicBool>>,
+) -> Option<(RgbaImage, u32, u32, String)> {
+    let file = File::open(path).ok()?;
+    let mut header = Vec::with_capacity(64 * 1024);
+    file.take(256 * 1024).read_to_end(&mut header).ok()?;
+
+    let mut cursor = std::io::Cursor::new(&header);
+    let exif = exif::Reader::new().read_from_container(&mut cursor).ok()?;
+    let orient = exif
+        .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .map(|v| Orientation::from_u16(v as u16))
+        .unwrap_or(Orientation::Normal);
+
+    let offset = exif
+        .get_field(exif::Tag::JPEGInterchangeFormat, exif::In::THUMBNAIL)?
+        .value
+        .get_uint(0)? as usize;
+    let len = exif
+        .get_field(exif::Tag::JPEGInterchangeFormatLength, exif::In::THUMBNAIL)?
+        .value
+        .get_uint(0)? as usize;
+    let raw_exif = exif.buf();
+    let end = offset.checked_add(len)?;
+    if len < 64 || end > raw_exif.len() {
+        return None;
+    }
+    let thumb_bytes = &raw_exif[offset..end];
+    if !thumb_bytes.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+
+    let (thumb_rgba, tw, th) = decode_jpeg_bytes_rgba(thumb_bytes, cancel_flag).ok()?;
+    if tw.max(th) < 120 {
+        return None;
+    }
+
+    let mut hdr_dec = JpegDecoder::new_with_options(
+        ZCursor::new(&header),
+        DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA),
+    );
+    let (src_w, src_h) = if hdr_dec.decode_headers().is_ok()
+        && let Some(info) = hdr_dec.info()
+    {
+        rotated_dims(info.width as u32, info.height as u32, orient)
+    } else {
+        rotated_dims(tw, th, orient)
+    };
+
+    let oriented = apply_orientation_rgba(thumb_rgba, orient);
+    let cur_w = oriented.width();
+    let cur_h = oriented.height();
+    let long_edge = cur_w.max(cur_h);
+    let final_img = if long_edge > max_edge && max_edge > 0 {
+        let scale = max_edge as f64 / long_edge as f64;
+        let dst_w = ((cur_w as f64 * scale).round() as u32).max(1);
+        let dst_h = ((cur_h as f64 * scale).round() as u32).max(1);
+        simd_resize_rgba(oriented, dst_w, dst_h, true).ok()?
+    } else {
+        oriented
+    };
+    Some((
+        final_img,
+        src_w,
+        src_h,
+        "JPEG EXIF Thumbnail (<1ms)".to_string(),
+    ))
+}
+
+fn fast_thumb_downsample_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
+    use rayon::prelude::*;
+    let src_w = src.width().max(1) as usize;
+    let src_h = src.height().max(1) as usize;
+    let dw = dst_w.max(1) as usize;
+    let dh = dst_h.max(1) as usize;
+    let src_raw = src.as_raw();
+    let mut dst_raw = vec![0u8; dw * dh * 4];
+
+    dst_raw
+        .par_chunks_exact_mut(dw * 4)
+        .enumerate()
+        .for_each(|(dy, row)| {
+            let y0 = (dy * src_h) / dh;
+            let y1 = (((dy + 1) * src_h) / dh).max(y0 + 1).min(src_h);
+            let ym = (y0 + y1) / 2;
+            let ys = [y0, ym, (y1 - 1).max(y0)];
+            for dx in 0..dw {
+                let x0 = (dx * src_w) / dw;
+                let x1 = (((dx + 1) * src_w) / dw).max(x0 + 1).min(src_w);
+                let xm = (x0 + x1) / 2;
+                let xs = [x0, xm, (x1 - 1).max(x0)];
+                let mut acc = [0u32; 4];
+                for &sy in &ys {
+                    let row_off = sy * src_w * 4;
+                    for &sx in &xs {
+                        let p = row_off + sx * 4;
+                        acc[0] += src_raw[p] as u32;
+                        acc[1] += src_raw[p + 1] as u32;
+                        acc[2] += src_raw[p + 2] as u32;
+                        acc[3] += src_raw[p + 3] as u32;
+                    }
+                }
+                let out = dx * 4;
+                row[out] = (acc[0] / 9) as u8;
+                row[out + 1] = (acc[1] / 9) as u8;
+                row[out + 2] = (acc[2] / 9) as u8;
+                row[out + 3] = (acc[3] / 9) as u8;
+            }
+        });
+
+    RgbaImage::from_raw(dst_w.max(1), dst_h.max(1), dst_raw).expect("dst buffer size")
 }
 
 fn rgb_to_rgba(rgb: &[u8]) -> Vec<u8> {
