@@ -428,11 +428,19 @@ impl RawSuitePickApp {
                             );
                         }
 
+                        let font = FontId::proportional(10.5);
+                        let stars_w = if entry.rating > 0 {
+                            entry.rating as f32 * 9.0 + 6.0
+                        } else {
+                            0.0
+                        };
+                        let label_max_w = (card_rect.width() - 10.0 - stars_w).max(24.0);
+                        let label = fit_text_middle(ui.painter(), &entry.file_name, &font, label_max_w);
                         ui.painter().text(
                             Pos2::new(card_rect.min.x + 5.0, card_rect.max.y - 11.0),
                             egui::Align2::LEFT_CENTER,
-                            truncate_middle(&entry.file_name, 14),
-                            FontId::proportional(10.5),
+                            label,
+                            font,
                             Color32::from_rgb(203, 213, 225),
                         );
                         if entry.rating > 0 {

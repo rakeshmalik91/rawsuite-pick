@@ -283,3 +283,65 @@ pub(super) fn truncate_middle(s: &str, max_chars: usize) -> String {
     let tail_s: String = chars[chars.len() - tail..].iter().collect();
     format!("{head_s}...{tail_s}")
 }
+
+/// Truncates `s` in the middle only as much as needed to fit within `max_width` pixels.
+pub(super) fn fit_text_middle(
+    painter: &egui::Painter,
+    s: &str,
+    font_id: &FontId,
+    max_width: f32,
+) -> String {
+    if max_width <= 0.0 {
+        return String::new();
+    }
+    let fits = |candidate: String| -> bool {
+        painter
+            .layout_no_wrap(candidate, font_id.clone(), Color32::WHITE)
+            .size()
+            .x
+            <= max_width
+    };
+    if fits(s.to_string()) {
+        return s.to_string();
+    }
+    let char_count = s.chars().count();
+    if char_count <= 6 {
+        return s.to_string();
+    }
+    let mut lo = 6usize;
+    let mut hi = char_count.saturating_sub(1);
+    let mut best = truncate_middle(s, 6);
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let candidate = truncate_middle(s, mid);
+        if fits(candidate.clone()) {
+            best = candidate;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_text_middle_preserves_full_text_when_width_allows() {
+        let context = egui::Context::default();
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            let font = FontId::proportional(10.5);
+            let name = "DSC03475_before.jpg";
+            assert_eq!(fit_text_middle(ui.painter(), name, &font, 300.0), name);
+
+            let narrow = fit_text_middle(ui.painter(), name, &font, 75.0);
+            assert!(narrow.contains("..."));
+            assert!(narrow.len() < name.len());
+        });
+        output.textures_delta.clear();
+    }
+}

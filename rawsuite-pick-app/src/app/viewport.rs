@@ -935,12 +935,17 @@ impl RawSuitePickApp {
                                 Pos2::new(card_rect.min.x + 8.0, card_rect.max.y - 30.0),
                                 card_rect.max - Vec2::new(8.0, 4.0),
                             );
+                            let footer_font = FontId::proportional(11.5);
+                            let label_max_w = (footer_rect.width() - 48.0).max(24.0);
+                            let footer_label = fit_text_middle(
+                                ui.painter(),
+                                &entry.file_name,
+                                &footer_font,
+                                label_max_w,
+                            );
                             ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(truncate_middle(&entry.file_name, 14))
-                                            .size(11.5),
-                                    );
+                                    ui.label(RichText::new(footer_label).size(11.5));
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
