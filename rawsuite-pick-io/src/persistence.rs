@@ -109,6 +109,8 @@ pub struct UserProfile {
     #[serde(default)]
     pub last_opened_folders: Vec<PathBuf>,
     #[serde(default)]
+    pub last_opened_files: Vec<Option<String>>,
+    #[serde(default)]
     pub active_folder_index: usize,
     #[serde(default)]
     pub rawsuite_develop_path: Option<PathBuf>,
@@ -168,6 +170,7 @@ impl Default for UserProfile {
             view_mode: ViewMode::Loupe,
             sort_mode: SortMode::FileName,
             last_opened_folders: Vec::new(),
+            last_opened_files: Vec::new(),
             active_folder_index: 0,
             rawsuite_develop_path: None,
             rawsuite_starstacker_path: None,

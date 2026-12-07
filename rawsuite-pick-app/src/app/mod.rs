@@ -852,12 +852,14 @@ impl RawSuitePickApp {
         let inspector_width = profile.inspector_width.clamp(230.0, 600.0);
         let folder_tree_width = profile.folder_tree_width.clamp(170.0, 380.0);
         let filmstrip_height = profile.filmstrip_height.clamp(84.0, 260.0);
-        let saved_folders: Vec<PathBuf> = profile
-            .last_opened_folders
-            .iter()
-            .filter(|p| p.is_dir())
-            .cloned()
-            .collect();
+        let mut saved_folders: Vec<PathBuf> = Vec::new();
+        let mut saved_files: Vec<Option<String>> = Vec::new();
+        for (idx, p) in profile.last_opened_folders.iter().enumerate() {
+            if p.is_dir() {
+                saved_folders.push(p.clone());
+                saved_files.push(profile.last_opened_files.get(idx).cloned().flatten());
+            }
+        }
         let saved_active_idx = profile.active_folder_index;
         let detected_rawsuite_develop = profile
             .rawsuite_develop_path
@@ -1018,30 +1020,43 @@ impl RawSuitePickApp {
             toast: None,
         };
 
-        let base_folders = if !saved_folders.is_empty() {
+        let base_entries: Vec<(PathBuf, Option<String>)> = if !saved_folders.is_empty() {
             saved_folders
+                .into_iter()
+                .zip(saved_files)
+                .collect()
         } else if initial_folders.is_empty() {
-            default_test_images_folder().into_iter().collect()
+            default_test_images_folder()
+                .into_iter()
+                .map(|p| (p, None))
+                .collect()
         } else {
             Vec::new()
         };
 
-        if base_folders.is_empty() && initial_folders.is_empty() {
+        if base_entries.is_empty() && initial_folders.is_empty() {
             let id = app.alloc_tab_id();
             let mut tab = FolderTab::new(id, None);
             tab.sort_mode = app.sort_mode;
             app.tabs.push(tab);
         } else {
             let defer_background_scans = !initial_folders.is_empty();
-            for folder in base_folders {
+            for (folder, saved_file) in base_entries {
                 if defer_background_scans {
                     let id = app.alloc_tab_id();
                     let mut tab = FolderTab::new(id, Some(folder));
                     tab.sort_mode = app.sort_mode;
+                    tab.pending_select_file = saved_file;
                     tab.needs_scan = true;
                     app.tabs.push(tab);
                 } else {
                     app.open_path_tab(folder, false, cc.egui_ctx.clone());
+                    if let Some(fname) = saved_file
+                        && let Some(last_tab) = app.tabs.last_mut()
+                        && last_tab.pending_select_file.is_none()
+                    {
+                        last_tab.pending_select_file = Some(fname);
+                    }
                 }
             }
             if !app.tabs.is_empty() && !defer_background_scans {
@@ -1995,6 +2010,16 @@ impl RawSuitePickApp {
         next.auto_advance = self.auto_advance;
         next.view_mode = self.view_mode;
         next.last_opened_folders = self.tabs.iter().filter_map(|t| t.folder.clone()).collect();
+        next.last_opened_files = self
+            .tabs
+            .iter()
+            .filter(|t| t.folder.is_some())
+            .map(|t| {
+                t.selected_entry()
+                    .map(|e| e.file_name.clone())
+                    .or_else(|| t.pending_select_file.clone())
+            })
+            .collect();
         next.active_folder_index = self.active_tab_idx;
 
         if next != self.profile {
@@ -3187,6 +3212,19 @@ impl eframe::App for RawSuitePickApp {
 
     fn on_exit(&mut self) {
         self.flush_all_sessions();
+        self.profile.last_opened_folders =
+            self.tabs.iter().filter_map(|t| t.folder.clone()).collect();
+        self.profile.last_opened_files = self
+            .tabs
+            .iter()
+            .filter(|t| t.folder.is_some())
+            .map(|t| {
+                t.selected_entry()
+                    .map(|e| e.file_name.clone())
+                    .or_else(|| t.pending_select_file.clone())
+            })
+            .collect();
+        self.profile.active_folder_index = self.active_tab_idx;
         let _ = save_user_profile(&self.profile);
     }
 }
