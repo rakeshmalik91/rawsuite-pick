@@ -182,8 +182,8 @@ impl RawSuitePickApp {
                                     "Move all Flagged to Recycle Bin",
                                 ),
                                 ("Ctrl + Alt + Backspace", "Move all Unmarked to Recycle Bin"),
-                                ("E / G / C / S", "Loupe / Grid / 2-Up / Slider Compare mode"),
-                                ("Shift + C", "Pin current photo as Compare A"),
+                                ("E / G / C / S", "Loupe / Grid / 2-Up / Multi-Compare (up to 5)"),
+                                ("Shift + C / Shift + S", "Pin current photo to 2-Up / Multi-Compare"),
                                 (
                                     "Z / Double-click / F",
                                     "Toggle 1:1 (100%) zoom / Fit screen",

@@ -242,12 +242,12 @@ impl RawSuitePickApp {
                     self.pin_compare_image(sel.path, sel.exif.focus_point);
                 }
             if ui
-                .selectable_value(&mut self.view_mode, ViewMode::SplitCompare, "◧")
-                .on_hover_text("Slider Split Compare view [S]")
+                .selectable_value(&mut self.view_mode, ViewMode::MultiCompare, "◧5")
+                .on_hover_text("Multi-Slider Compare view (up to 5) [S]")
                 .clicked()
-                && self.pinned_compare_path.is_none()
+                && self.multi_compare_pins.is_empty()
                 && let Some(sel) = self.tab().selected_entry().cloned() {
-                    self.pin_compare_image(sel.path, sel.exif.focus_point);
+                    self.add_multi_compare_pin(sel.path, sel.exif.focus_point);
                 }
 
             ui.separator();

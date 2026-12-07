@@ -214,15 +214,41 @@ impl RawSuitePickApp {
                 };
             }
         } else if input.key_pressed(egui::Key::S) && !input.modifiers.ctrl {
-            if self.pinned_compare_path.is_none()
-                && let Some(sel) = self.tab().selected_entry().cloned() {
-                    self.pin_compare_image(sel.path, sel.exif.focus_point);
+            if input.modifiers.shift {
+                if let Some(sel) = self.tab().selected_entry().cloned() {
+                    if self.add_multi_compare_pin(sel.path, sel.exif.focus_point) {
+                        self.set_toast(
+                            format!(
+                                "Pinned {} to Multi-Compare ({}/{})",
+                                sel.file_name,
+                                self.multi_compare_pins.len(),
+                                MAX_MULTI_COMPARE
+                            ),
+                            false,
+                        );
+                    } else if self.multi_compare_pins.len() >= MAX_MULTI_COMPARE {
+                        self.set_toast(
+                            format!("Multi-Compare is full (max {MAX_MULTI_COMPARE} images)"),
+                            true,
+                        );
+                    } else {
+                        self.set_toast(
+                            format!("{} is already in Multi-Compare", sel.file_name),
+                            false,
+                        );
+                    }
                 }
-            self.view_mode = if self.view_mode == ViewMode::SplitCompare {
-                ViewMode::Loupe
             } else {
-                ViewMode::SplitCompare
-            };
+                if self.multi_compare_pins.is_empty()
+                    && let Some(sel) = self.tab().selected_entry().cloned() {
+                        self.add_multi_compare_pin(sel.path, sel.exif.focus_point);
+                    }
+                self.view_mode = if self.view_mode == ViewMode::MultiCompare {
+                    ViewMode::Loupe
+                } else {
+                    ViewMode::MultiCompare
+                };
+            }
         } else if input.key_pressed(egui::Key::Z) {
             self.toggle_100_percent_zoom(viewport_size);
         } else if input.key_pressed(egui::Key::F) {

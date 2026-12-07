@@ -21,8 +21,8 @@ impl RawSuitePickApp {
             return avail_rect.size();
         }
 
-        if self.view_mode == ViewMode::SplitCompare {
-            self.render_split_compare_canvas(ui, avail_rect);
+        if self.view_mode == ViewMode::MultiCompare {
+            self.render_multi_compare_canvas(ui, avail_rect);
             return avail_rect.size();
         }
 
@@ -176,6 +176,10 @@ impl RawSuitePickApp {
         ui.painter()
             .rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(12, 15, 22));
 
+        let is_active_video_slot = frame_opt
+            .as_ref()
+            .is_some_and(|f| self.active_video_path.as_ref() == Some(&f.path));
+
         if let Some(frame) = frame_opt {
             if frame.source_kind == "Video" {
                 if let Some(texture) = &self.video_texture {
@@ -269,8 +273,7 @@ impl RawSuitePickApp {
             );
         }
 
-        let is_selected_canvas = self.view_mode != ViewMode::Compare || slot_id == 1;
-        if self.active_video_path.is_some() && is_selected_canvas {
+        if self.active_video_path.is_some() && is_active_video_slot {
             self.render_video_controls(ui, rect);
         }
 
@@ -286,40 +289,168 @@ impl RawSuitePickApp {
         }
     }
 
-    fn render_split_compare_canvas(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        self.last_viewport_size = rect.size();
-        let split_pos = self.split_compare_pos.clamp(0.05, 0.95);
-        let split_x = rect.left() + rect.width() * split_pos;
+    fn render_multi_compare_canvas(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let bar_h = 34.0;
+        let bar_rect = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, (rect.min.y + bar_h).min(rect.max.y)));
+        let canvas_rect = Rect::from_min_max(
+            Pos2::new(rect.min.x, (rect.min.y + bar_h + 2.0).min(rect.max.y)),
+            rect.max,
+        );
 
-        // Allocate the canvas interaction first, then interact with the divider handle on top
-        // so egui's topmost-widget hit-testing gives the slider priority over canvas pan/swipe.
-        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
-        let handle_center = Pos2::new(split_x, rect.center().y);
-        let handle_hit = Rect::from_center_size(
-            handle_center,
-            Vec2::new(28.0, rect.height().max(40.0)),
-        );
-        let slider_resp = ui.interact(
-            handle_hit,
-            ui.scope_id().with("split_compare_slider"),
-            Sense::drag(),
-        );
-        if slider_resp.hovered() || slider_resp.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        let mut remove_pin: Option<PathBuf> = None;
+        let mut add_current = false;
+        let mut clear_all = false;
+
+        let current_sel = self.tab().selected_entry().cloned();
+        let can_add_current = current_sel.as_ref().is_some_and(|e| {
+            self.multi_compare_pins.len() < MAX_MULTI_COMPARE
+                && !self.multi_compare_pins.iter().any(|(p, _)| p == &e.path)
+        });
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_rgb(16, 20, 30))
+                .inner_margin(egui::Margin::symmetric(10, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Multi-Compare ({}/{})",
+                                self.multi_compare_pins.len(),
+                                MAX_MULTI_COMPARE
+                            ))
+                            .strong()
+                            .size(12.5)
+                            .color(Color32::from_rgb(226, 232, 240)),
+                        );
+                        ui.separator();
+                        if ui
+                            .add_enabled(
+                                can_add_current,
+                                egui::Button::new("+ Pin Current [Shift+S]").small(),
+                            )
+                            .clicked()
+                        {
+                            add_current = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.multi_compare_pins.is_empty(),
+                                egui::Button::new("Clear Pins").small(),
+                            )
+                            .clicked()
+                        {
+                            clear_all = true;
+                        }
+                        ui.separator();
+                        for (idx, (pin_path, _)) in self.multi_compare_pins.iter().enumerate() {
+                            let name = pin_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| format!("Pin {}", idx + 1));
+                            if ui
+                                .button(format!("{}: {}  ✕", idx + 1, name))
+                                .on_hover_text("Unpin from Multi-Compare")
+                                .clicked()
+                            {
+                                remove_pin = Some(pin_path.clone());
+                            }
+                        }
+                    });
+                });
+        });
+
+        if add_current && let Some(sel) = current_sel {
+            self.add_multi_compare_pin(sel.path, sel.exif.focus_point);
         }
-        if slider_resp.dragged()
-            && let Some(pos) = slider_resp.interact_pointer_pos()
-            && rect.width() > 1.0
+        if let Some(p) = remove_pin {
+            self.remove_multi_compare_pin(&p);
+        }
+        if clear_all {
+            self.clear_multi_compare_pins();
+        }
+
+        // Collect up to 5 slots: pinned images first, plus live selection if room remains.
+        let mut slots: Vec<(Option<DecodedFrame>, String, Option<FocusPoint>)> =
+            Vec::with_capacity(MAX_MULTI_COMPARE);
+        for (idx, (pin_path, pin_focus)) in self.multi_compare_pins.iter().enumerate() {
+            let name = pin_path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| format!("Image {}", idx + 1));
+            let frame = self.multi_compare_frames.get(pin_path).cloned();
+            slots.push((frame, format!("PIN {} · {}", idx + 1, name), *pin_focus));
+        }
+        if slots.len() < MAX_MULTI_COMPARE
+            && let Some(sel) = self.tab().selected_entry().cloned()
+            && !self.multi_compare_pins.iter().any(|(p, _)| p == &sel.path)
         {
-            self.split_compare_pos = ((pos.x - rect.left()) / rect.width()).clamp(0.05, 0.95);
+            slots.push((
+                self.current_frame.clone(),
+                format!("LIVE · {}", sel.file_name),
+                sel.exif.focus_point,
+            ));
         }
 
-        let hovered_any = resp.hovered() || slider_resp.hovered();
+        if slots.is_empty() {
+            ui.painter().rect_filled(
+                canvas_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgb(12, 15, 22),
+            );
+            ui.painter().text(
+                canvas_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Select or pin up to 5 photos with Shift+S to compare",
+                FontId::proportional(14.0),
+                Color32::from_rgb(148, 163, 184),
+            );
+            return;
+        }
+
+        let needed_splits = slots.len().saturating_sub(1);
+        if self.multi_compare_splits.len() != needed_splits {
+            self.multi_compare_splits = default_multi_compare_splits(slots.len());
+        }
+        self.last_viewport_size = canvas_rect.size();
+
+        // Allocate canvas interaction first so slider handles on top take drag priority.
+        let resp = ui.allocate_rect(canvas_rect, Sense::click_and_drag());
+        let mut any_slider_hovered = false;
+        let mut any_slider_dragged = false;
+        for idx in 0..self.multi_compare_splits.len() {
+            let split_x = canvas_rect.left() + canvas_rect.width() * self.multi_compare_splits[idx];
+            let handle_hit = Rect::from_center_size(
+                Pos2::new(split_x, canvas_rect.center().y),
+                Vec2::new(26.0, canvas_rect.height().max(40.0)),
+            );
+            let slider_resp = ui.interact(
+                handle_hit,
+                ui.scope_id().with(("multi_compare_slider", idx)),
+                Sense::drag(),
+            );
+            if slider_resp.hovered() || slider_resp.dragged() {
+                any_slider_hovered = true;
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if slider_resp.dragged() {
+                any_slider_dragged = true;
+                if let Some(pos) = slider_resp.interact_pointer_pos()
+                    && canvas_rect.width() > 1.0
+                {
+                    let norm_x = (pos.x - canvas_rect.left()) / canvas_rect.width();
+                    clamp_multi_compare_split(&mut self.multi_compare_splits, idx, norm_x, 0.04);
+                }
+            }
+        }
+
+        let hovered_any = resp.hovered() || any_slider_hovered;
         let pinch = ui
             .input(|i| i.multi_touch())
-            .filter(|touch| hovered_any && rect.contains(touch.center_pos));
+            .filter(|touch| hovered_any && canvas_rect.contains(touch.center_pos));
         if let Some(touch) = pinch {
-            let anchor = (touch.center_pos - rect.center()) / rect.size().max(Vec2::splat(1.0));
+            let anchor = (touch.center_pos - canvas_rect.center())
+                / canvas_rect.size().max(Vec2::splat(1.0));
             if apply_zoom_at_anchor(
                 &mut self.zoom,
                 &mut self.pan_norm,
@@ -342,7 +473,8 @@ impl RawSuitePickApp {
                 let old_zoom = self.zoom;
                 let new_zoom = (old_zoom * factor).clamp(0.25, 16.0);
                 if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
-                    let rel = (pointer - rect.center()) / rect.size().max(Vec2::splat(1.0));
+                    let rel = (pointer - canvas_rect.center())
+                        / canvas_rect.size().max(Vec2::splat(1.0));
                     let ratio = new_zoom / old_zoom;
                     self.pan_norm = (self.pan_norm - rel) * ratio + rel;
                 }
@@ -364,7 +496,7 @@ impl RawSuitePickApp {
                 self.last_wheel_swipe_at = Instant::now();
             }
         }
-        if pinch.is_none() && !slider_resp.dragged() {
+        if pinch.is_none() && !any_slider_dragged {
             if resp.drag_started() {
                 self.swipe_accum_x = 0.0;
                 self.swipe_triggered = false;
@@ -381,47 +513,35 @@ impl RawSuitePickApp {
                         self.swipe_triggered = true;
                     }
                 } else if !self.fit_mode {
-                    let delta = resp.drag_delta() / rect.size().max(Vec2::splat(1.0));
+                    let delta = resp.drag_delta() / canvas_rect.size().max(Vec2::splat(1.0));
                     self.pan_norm += delta;
                 }
             }
             if resp.double_clicked() {
-                self.toggle_100_percent_zoom(rect.size());
+                self.toggle_100_percent_zoom(canvas_rect.size());
             }
         }
 
-        ui.painter()
-            .rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(12, 15, 22));
+        ui.painter().rect_filled(
+            canvas_rect,
+            CornerRadius::ZERO,
+            Color32::from_rgb(12, 15, 22),
+        );
 
-        let split_pos = self.split_compare_pos.clamp(0.05, 0.95);
-        let split_x = rect.left() + rect.width() * split_pos;
-        let left_rect = Rect::from_min_max(rect.min, Pos2::new(split_x, rect.max.y));
-        let right_rect = Rect::from_min_max(Pos2::new(split_x, rect.min.y), rect.max);
-
-        let pinned_banner = self.pinned_compare_path.as_ref().and_then(|p| {
-            p.file_name()
-                .map(|n| format!("PINNED A · {}", n.to_string_lossy()))
-        });
-        let pinned_fp = self.pinned_compare_focus;
-        let right_sel = self.tab().selected_entry();
-        let right_banner = right_sel.map(|e| format!("LIVE B · {}", e.file_name));
-        let right_fp = right_sel.and_then(|e| e.exif.focus_point);
-
-        let halves = [
-            (0usize, left_rect, (0.0_f32, split_pos), self.compare_frame.clone(), pinned_fp),
-            (1usize, right_rect, (split_pos, 1.0_f32), self.current_frame.clone(), right_fp),
-        ];
-        for (slot_id, clip_rect, clip_x, frame_opt, focus_point) in halves {
+        let slices = multi_compare_slices(canvas_rect, &self.multi_compare_splits);
+        for (slot_id, ((slice_rect, clip_x), (frame_opt, banner, focus_point))) in
+            slices.into_iter().zip(slots).enumerate()
+        {
             if let Some(frame) = frame_opt {
                 if frame.source_kind == "Video" {
                     if let Some(texture) = &self.video_texture {
                         let image_rect = video_draw_rect(
-                            rect,
+                            canvas_rect,
                             Vec2::new(frame.width as f32, frame.height as f32),
                             self.zoom,
                             self.pan_norm,
                         );
-                        ui.painter().with_clip_rect(clip_rect).image(
+                        ui.painter().with_clip_rect(slice_rect).image(
                             texture.id(),
                             image_rect,
                             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
@@ -436,10 +556,10 @@ impl RawSuitePickApp {
                         is_preview_fallback: frame.tier == DecodeTier::Thumbnail,
                     };
                     let cb = ViewportPaintCallback::into_paint_callback(
-                        rect,
+                        canvas_rect,
                         ViewportPaintCallback {
                             slot_id,
-                            viewport_size: rect.size(),
+                            viewport_size: canvas_rect.size(),
                             key,
                             rgba: Arc::clone(&frame.rgba),
                             zoom: self.zoom,
@@ -454,8 +574,8 @@ impl RawSuitePickApp {
                         && let Some(fp) = focus_point
                     {
                         paint_focus_point_box(
-                            &ui.painter().with_clip_rect(clip_rect),
-                            rect,
+                            &ui.painter().with_clip_rect(slice_rect),
+                            canvas_rect,
                             frame.width,
                             frame.height,
                             self.zoom,
@@ -465,51 +585,46 @@ impl RawSuitePickApp {
                     }
                 }
             }
-        }
 
-        // Divider line and center drag handle
-        let painter = ui.painter();
-        painter.line_segment(
-            [Pos2::new(split_x, rect.top()), Pos2::new(split_x, rect.bottom())],
-            Stroke::new(2.0, Color32::from_rgba_unmultiplied(248, 250, 252, 220)),
-        );
-        let handle_pos = Pos2::new(split_x, rect.center().y);
-        painter.circle_filled(
-            handle_pos,
-            15.0,
-            Color32::from_rgba_unmultiplied(15, 23, 42, 235),
-        );
-        painter.circle_stroke(
-            handle_pos,
-            15.0,
-            Stroke::new(1.5, Color32::from_rgba_unmultiplied(248, 250, 252, 230)),
-        );
-        painter.text(
-            handle_pos,
-            egui::Align2::CENTER_CENTER,
-            "⇄",
-            FontId::proportional(14.0),
-            Color32::WHITE,
-        );
-
-        if let Some(title) = pinned_banner {
+            let slice_painter = ui.painter().with_clip_rect(slice_rect);
             draw_pill(
-                painter,
-                rect.left_top() + Vec2::new(14.0, 14.0),
+                &slice_painter,
+                slice_rect.left_top() + Vec2::new(10.0, 10.0),
                 egui::Align2::LEFT_TOP,
-                &title,
+                &banner,
                 Color32::from_rgba_unmultiplied(11, 15, 24, 210),
                 Color32::from_rgb(226, 232, 240),
             );
         }
-        if let Some(title) = right_banner {
-            draw_pill(
-                painter,
-                rect.right_top() + Vec2::new(-14.0, 14.0),
-                egui::Align2::RIGHT_TOP,
-                &title,
-                Color32::from_rgba_unmultiplied(11, 15, 24, 210),
-                Color32::from_rgb(226, 232, 240),
+
+        // Draw divider lines and drag handles for each slider.
+        let painter = ui.painter();
+        for &pos in &self.multi_compare_splits {
+            let split_x = canvas_rect.left() + canvas_rect.width() * pos;
+            painter.line_segment(
+                [
+                    Pos2::new(split_x, canvas_rect.top()),
+                    Pos2::new(split_x, canvas_rect.bottom()),
+                ],
+                Stroke::new(2.0, Color32::from_rgba_unmultiplied(248, 250, 252, 220)),
+            );
+            let handle_pos = Pos2::new(split_x, canvas_rect.center().y);
+            painter.circle_filled(
+                handle_pos,
+                14.0,
+                Color32::from_rgba_unmultiplied(15, 23, 42, 235),
+            );
+            painter.circle_stroke(
+                handle_pos,
+                14.0,
+                Stroke::new(1.5, Color32::from_rgba_unmultiplied(248, 250, 252, 230)),
+            );
+            painter.text(
+                handle_pos,
+                egui::Align2::CENTER_CENTER,
+                "⇄",
+                FontId::proportional(13.0),
+                Color32::WHITE,
             );
         }
     }
@@ -968,6 +1083,31 @@ impl RawSuitePickApp {
                 self.pin_compare_image(path, focus);
                 self.set_toast(format!("Pinned {name} for Compare"), false);
             }
+            ThumbContextAction::AddMultiCompare(path, name) => {
+                let focus = self
+                    .tab()
+                    .all_entries
+                    .iter()
+                    .find(|e| e.path == path)
+                    .and_then(|e| e.exif.focus_point);
+                if self.add_multi_compare_pin(path, focus) {
+                    self.set_toast(
+                        format!(
+                            "Pinned {name} to Multi-Compare ({}/{})",
+                            self.multi_compare_pins.len(),
+                            MAX_MULTI_COMPARE
+                        ),
+                        false,
+                    );
+                } else if self.multi_compare_pins.len() >= MAX_MULTI_COMPARE {
+                    self.set_toast(
+                        format!("Multi-Compare is full (max {MAX_MULTI_COMPARE} images)"),
+                        true,
+                    );
+                } else {
+                    self.set_toast(format!("{name} is already in Multi-Compare"), false);
+                }
+            }
             ThumbContextAction::EditInRawSuiteDevelop(path) => {
                 self.launch_rawsuite_develop(&path);
             }
@@ -1066,6 +1206,49 @@ fn apply_zoom_at_anchor(
     true
 }
 
+/// Returns evenly spaced initial divider positions in `(0.0, 1.0)` for `count` images (`count - 1` sliders).
+fn default_multi_compare_splits(count: usize) -> Vec<f32> {
+    if count <= 1 {
+        return Vec::new();
+    }
+    (1..count).map(|i| i as f32 / count as f32).collect()
+}
+
+/// Updates slider `idx` while keeping at least `min_gap` separation from adjacent sliders and edges.
+fn clamp_multi_compare_split(splits: &mut [f32], idx: usize, norm_x: f32, min_gap: f32) {
+    if idx >= splits.len() {
+        return;
+    }
+    let lo = if idx == 0 {
+        min_gap
+    } else {
+        splits[idx - 1] + min_gap
+    };
+    let hi = if idx + 1 >= splits.len() {
+        1.0 - min_gap
+    } else {
+        splits[idx + 1] - min_gap
+    };
+    splits[idx] = norm_x.clamp(lo.min(hi), lo.max(hi));
+}
+
+/// Computes clipped sub-rectangles and normalized `(x0, x1)` ranges for `splits.len() + 1` images.
+fn multi_compare_slices(bounds: Rect, splits: &[f32]) -> Vec<(Rect, (f32, f32))> {
+    let n = splits.len() + 1;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let x0 = if i == 0 { 0.0 } else { splits[i - 1] };
+        let x1 = if i == splits.len() { 1.0 } else { splits[i] };
+        let px0 = bounds.left() + bounds.width() * x0;
+        let px1 = bounds.left() + bounds.width() * x1;
+        out.push((
+            Rect::from_min_max(Pos2::new(px0, bounds.top()), Pos2::new(px1, bounds.bottom())),
+            (x0, x1),
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1159,5 +1342,29 @@ mod tests {
 
         output.textures_delta.clear();
         assert_eq!(star_count, 0);
+    }
+
+    #[test]
+    fn multi_compare_sliders_cover_up_to_five_images_and_clamp_order() {
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
+        assert!(default_multi_compare_splits(1).is_empty());
+
+        let mut splits = default_multi_compare_splits(5);
+        assert_eq!(splits.len(), 4);
+        assert!((splits[0] - 0.2).abs() < 1e-5);
+        assert!((splits[3] - 0.8).abs() < 1e-5);
+
+        // Trying to drag slider 1 past slider 2 must clamp to leave >= 0.04 gap.
+        clamp_multi_compare_split(&mut splits, 1, 0.95, 0.04);
+        assert!((splits[1] - (splits[2] - 0.04)).abs() < 1e-5);
+
+        let slices = multi_compare_slices(bounds, &splits);
+        assert_eq!(slices.len(), 5);
+        assert!((slices[0].1.0 - 0.0).abs() < 1e-5);
+        assert!((slices[4].1.1 - 1.0).abs() < 1e-5);
+        for pair in slices.windows(2) {
+            assert!((pair[0].1.1 - pair[1].1.0).abs() < 1e-5);
+            assert!(pair[0].0.width() > 0.0);
+        }
     }
 }

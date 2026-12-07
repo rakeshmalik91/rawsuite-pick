@@ -37,8 +37,9 @@ pub enum ViewMode {
     Grid,
     /// Side-by-side synchronized A/B compare view.
     Compare,
-    /// Slider-based split A/B compare view.
-    SplitCompare,
+    /// Multi-image synchronized compare view (up to 5 images).
+    #[serde(alias = "SplitCompare")]
+    MultiCompare,
 }
 
 /// Filter applied to the visible image list.

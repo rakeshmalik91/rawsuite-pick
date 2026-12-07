@@ -55,15 +55,15 @@ impl RawSuitePickApp {
                                     }
                                 self.view_mode = ViewMode::Compare;
                             }
-                            if touch_button(ui, "Split", true).clicked() {
-                                if self.pinned_compare_path.is_none()
+                            if touch_button(ui, "Multi", true).clicked() {
+                                if self.multi_compare_pins.is_empty()
                                     && let Some(selected) = self.tab().selected_entry().cloned() {
-                                        self.pin_compare_image(
+                                        self.add_multi_compare_pin(
                                             selected.path,
                                             selected.exif.focus_point,
                                         );
                                     }
-                                self.view_mode = ViewMode::SplitCompare;
+                                self.view_mode = ViewMode::MultiCompare;
                             }
 
                             toggle_panel_button(

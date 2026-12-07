@@ -69,11 +69,13 @@ const PREVIEW_MAX_EDGE: u32 = 3200;
 const THUMB_MAX_EDGE: u32 = 320;
 const MAX_GPU_THUMB_UPLOADS_PER_FRAME: usize = 6;
 const UI_THUMB_TEX_CAP: usize = 450;
+pub(super) const MAX_MULTI_COMPARE: usize = 5;
 
 enum ThumbContextAction {
     SetFlag(usize, CullFlag),
     SetRating(usize, u8),
     PinCompare(PathBuf, String),
+    AddMultiCompare(PathBuf, String),
     EditInRawSuiteDevelop(PathBuf),
     EditInLightroom(PathBuf),
     CopyFile(PathBuf),
@@ -125,6 +127,13 @@ fn render_thumb_context_menu(
     ui.separator();
     if ui.button("Pin as Compare A").clicked() {
         *out = Some(ThumbContextAction::PinCompare(
+            entry.path.clone(),
+            entry.file_name.clone(),
+        ));
+        ui.close();
+    }
+    if ui.button("Pin to Multi-Compare  [Shift+S]").clicked() {
+        *out = Some(ThumbContextAction::AddMultiCompare(
             entry.path.clone(),
             entry.file_name.clone(),
         ));
@@ -746,7 +755,9 @@ pub struct RawSuitePickApp {
     compare_frame: Option<DecodedFrame>,
     pinned_compare_path: Option<PathBuf>,
     pinned_compare_focus: Option<FocusPoint>,
-    split_compare_pos: f32,
+    multi_compare_pins: Vec<(PathBuf, Option<FocusPoint>)>,
+    multi_compare_frames: HashMap<PathBuf, DecodedFrame>,
+    multi_compare_splits: Vec<f32>,
     active_decode_error: Option<(PathBuf, String)>,
     scroll_filmstrip_to_selected: bool,
 
@@ -825,7 +836,7 @@ impl RawSuitePickApp {
         let (export_tx, export_rx) = unbounded();
 
         let view_mode = match profile.view_mode {
-            ViewMode::Compare | ViewMode::SplitCompare => ViewMode::Loupe,
+            ViewMode::Compare | ViewMode::MultiCompare => ViewMode::Loupe,
             other => other,
         };
         let auto_advance = profile.auto_advance;
@@ -984,7 +995,9 @@ impl RawSuitePickApp {
             compare_frame: None,
             pinned_compare_path: None,
             pinned_compare_focus: None,
-            split_compare_pos: 0.5,
+            multi_compare_pins: Vec::new(),
+            multi_compare_frames: HashMap::new(),
+            multi_compare_splits: Vec::new(),
             active_decode_error: None,
             scroll_filmstrip_to_selected: false,
             pending_trash_modal: None,
@@ -1636,6 +1649,15 @@ impl RawSuitePickApp {
                                 }
                             }
                         }
+                    if self.multi_compare_pins.iter().any(|(p, _)| p == &frame.path) {
+                        let should_replace = self
+                            .multi_compare_frames
+                            .get(&frame.path)
+                            .is_none_or(|cur| frame.tier >= cur.tier);
+                        if should_replace {
+                            self.multi_compare_frames.insert(frame.path.clone(), frame.clone());
+                        }
+                    }
                     if let Some(pin) = &self.pinned_compare_path
                         && *pin == frame.path {
                             let should_replace = self.compare_frame.as_ref().is_none_or(|cur| {
@@ -2002,6 +2024,43 @@ impl RawSuitePickApp {
         }
     }
 
+    pub(super) fn add_multi_compare_pin(&mut self, path: PathBuf, focus: Option<FocusPoint>) -> bool {
+        if self.multi_compare_pins.iter().any(|(p, _)| p == &path) {
+            return false;
+        }
+        if self.multi_compare_pins.len() >= MAX_MULTI_COMPARE {
+            return false;
+        }
+        let tier = self.desired_main_tier();
+        let cached = self
+            .pipeline
+            .get_cached_main(&path, tier)
+            .or_else(|| self.pipeline.get_cached_main(&path, DecodeTier::Preview))
+            .or_else(|| self.pipeline.get_cached_thumbnail(&path));
+        if let Some(frame) = cached {
+            self.multi_compare_frames.insert(path.clone(), frame);
+        }
+        self.multi_compare_pins.push((path.clone(), focus));
+        if self
+            .multi_compare_frames
+            .get(&path)
+            .is_none_or(|f| f.tier < tier)
+        {
+            self.trigger_current_decode();
+        }
+        true
+    }
+
+    pub(super) fn remove_multi_compare_pin(&mut self, path: &Path) {
+        self.multi_compare_pins.retain(|(p, _)| p != path);
+        self.multi_compare_frames.remove(path);
+    }
+
+    pub(super) fn clear_multi_compare_pins(&mut self) {
+        self.multi_compare_pins.clear();
+        self.multi_compare_frames.clear();
+    }
+
     fn trigger_current_decode(&mut self) {
         let Some(entry) = self.tab().selected_entry().cloned() else {
             if let Some(video) = &self.video_playback {
@@ -2081,6 +2140,16 @@ impl RawSuitePickApp {
             {
                 lookahead.push(pin.clone());
             }
+        for (pin, _) in &self.multi_compare_pins {
+            if self
+                .multi_compare_frames
+                .get(pin)
+                .is_none_or(|f| f.tier < tier)
+                && !lookahead.contains(pin)
+            {
+                lookahead.push(pin.clone());
+            }
+        }
         let tab = self.tab();
         let len = tab.visible_indices.len();
         if len > 1 {
@@ -2528,6 +2597,14 @@ impl RawSuitePickApp {
                         && let Some(new_pin) = map.get(pin) {
                             self.pinned_compare_path = Some(new_pin.clone());
                         }
+                    for (pin, _) in &mut self.multi_compare_pins {
+                        if let Some(new_pin) = map.get(pin) {
+                            if let Some(frame) = self.multi_compare_frames.remove(pin) {
+                                self.multi_compare_frames.insert(new_pin.clone(), frame);
+                            }
+                            *pin = new_pin.clone();
+                        }
+                    }
                     if let Some(tab_pos) = self.tabs.iter().position(|t| t.id == tab_id) {
                         {
                             let tab = &mut self.tabs[tab_pos];
@@ -2742,6 +2819,7 @@ impl RawSuitePickApp {
                 self.pinned_compare_focus = None;
                 self.compare_frame = None;
             }
+            self.remove_multi_compare_pin(p);
             if let Some(rs) = frame_render_state
                 && let Some(gpu_state) = rs
                     .renderer
@@ -3056,7 +3134,7 @@ impl eframe::App for RawSuitePickApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::from_rgb(10, 13, 20)))
             .show(ui, |ui| match self.view_mode {
-                ViewMode::Loupe | ViewMode::Compare | ViewMode::SplitCompare => {
+                ViewMode::Loupe | ViewMode::Compare | ViewMode::MultiCompare => {
                     actual_vp = self.render_loupe_or_compare(ui);
                 }
                 ViewMode::Grid => {
