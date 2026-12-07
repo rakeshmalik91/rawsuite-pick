@@ -58,6 +58,10 @@ impl RawSuitePickApp {
                     right_fp,
                 );
             });
+            let pane_size = Vec2::new((avail_rect.width() * 0.5).max(1.0), avail_rect.height());
+            if let Some(frame) = self.current_frame.clone().or_else(|| self.compare_frame.clone()) {
+                self.render_zoom_minimap(ui, avail_rect, pane_size, &frame);
+            }
             return avail_rect.size();
         }
 
@@ -74,6 +78,7 @@ impl RawSuitePickApp {
             )
         });
         let current_fp = sel_entry.and_then(|e| e.exif.focus_point);
+        let frame_for_minimap = self.current_frame.clone();
         self.render_single_gpu_canvas(
             ui,
             0,
@@ -82,6 +87,9 @@ impl RawSuitePickApp {
             current_title,
             current_fp,
         );
+        if let Some(frame) = frame_for_minimap {
+            self.render_zoom_minimap(ui, avail_rect, avail_rect.size(), &frame);
+        }
         avail_rect.size()
     }
 
@@ -528,6 +536,7 @@ impl RawSuitePickApp {
             Color32::from_rgb(12, 15, 22),
         );
 
+        let minimap_frame = slots.iter().find_map(|(f, _, _)| f.clone());
         let slices = multi_compare_slices(canvas_rect, &self.multi_compare_splits);
         for (slot_id, ((slice_rect, clip_x), (frame_opt, banner, focus_point))) in
             slices.into_iter().zip(slots).enumerate()
@@ -627,6 +636,110 @@ impl RawSuitePickApp {
                 Color32::WHITE,
             );
         }
+
+        if let Some(frame) = minimap_frame {
+            self.render_zoom_minimap(ui, canvas_rect, canvas_rect.size(), &frame);
+        }
+    }
+
+    fn render_zoom_minimap(
+        &mut self,
+        ui: &mut egui::Ui,
+        bounds: Rect,
+        viewport_size: Vec2,
+        frame: &DecodedFrame,
+    ) {
+        if self.zoom <= 1.02 || frame.width == 0 || frame.height == 0 {
+            return;
+        }
+        let bottom_offset = if self.active_video_path.is_some() {
+            64.0
+        } else {
+            14.0
+        };
+        let Some((card_rect, img_rect)) =
+            compute_minimap_geometry(bounds, frame.width, frame.height, bottom_offset)
+        else {
+            return;
+        };
+
+        let resp = ui.interact(
+            card_rect,
+            ui.scope_id().with("zoom_minimap"),
+            Sense::click_and_drag(),
+        );
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if (resp.clicked() || resp.dragged())
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let nx = ((pos.x - img_rect.left()) / img_rect.width().max(1.0)).clamp(0.0, 1.0);
+            let ny = ((pos.y - img_rect.top()) / img_rect.height().max(1.0)).clamp(0.0, 1.0);
+            self.pan_norm =
+                pick_minimap_pan_for_norm(nx, ny, viewport_size, frame.width, frame.height, self.zoom);
+            self.fit_mode = false;
+        }
+
+        let painter = ui.painter();
+        painter.rect_filled(
+            card_rect,
+            CornerRadius::same(6),
+            Color32::from_rgba_unmultiplied(11, 15, 24, 225),
+        );
+        painter.rect_stroke(
+            card_rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(148, 163, 184, 140)),
+            egui::StrokeKind::Inside,
+        );
+
+        if let Some(tex) = self.thumb_textures.get(&frame.path) {
+            painter.image(
+                tex.id(),
+                img_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            painter.rect_filled(img_rect, CornerRadius::same(2), Color32::from_rgb(24, 30, 44));
+        }
+
+        let (vis_min, vis_max) = pick_minimap_uv_bounds(
+            viewport_size,
+            frame.width,
+            frame.height,
+            self.zoom,
+            self.pan_norm,
+        );
+        let vis_rect = Rect::from_min_max(
+            Pos2::new(
+                img_rect.left() + vis_min.x * img_rect.width(),
+                img_rect.top() + vis_min.y * img_rect.height(),
+            ),
+            Pos2::new(
+                img_rect.left() + vis_max.x * img_rect.width(),
+                img_rect.top() + vis_max.y * img_rect.height(),
+            ),
+        );
+        painter.rect_filled(
+            vis_rect,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(56, 189, 248, 36),
+        );
+        painter.rect_stroke(
+            vis_rect,
+            CornerRadius::same(1),
+            Stroke::new(1.5, Color32::from_rgb(56, 189, 248)),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            img_rect.left_top() + Vec2::new(4.0, 3.0),
+            egui::Align2::LEFT_TOP,
+            format!("{:.0}%", self.zoom * 100.0),
+            FontId::proportional(10.0),
+            Color32::from_rgba_unmultiplied(248, 250, 252, 230),
+        );
     }
 
     fn render_video_controls(&mut self, ui: &mut egui::Ui, rect: Rect) {
@@ -1254,6 +1367,69 @@ fn multi_compare_slices(bounds: Rect, splits: &[f32]) -> Vec<(Rect, (f32, f32))>
     out
 }
 
+/// Computes `(card_rect, img_rect)` for a bottom-right minimap inside `bounds`.
+fn compute_minimap_geometry(
+    bounds: Rect,
+    img_w: u32,
+    img_h: u32,
+    bottom_offset: f32,
+) -> Option<(Rect, Rect)> {
+    if img_w == 0 || img_h == 0 || bounds.width() < 220.0 || bounds.height() < 160.0 {
+        return None;
+    }
+    let max_w = 156.0_f32;
+    let max_h = 108.0_f32;
+    let pad = 5.0_f32;
+    let scale = (max_w / img_w as f32).min(max_h / img_h as f32);
+    let inner_w = (img_w as f32 * scale).max(24.0);
+    let inner_h = (img_h as f32 * scale).max(24.0);
+    let card_size = Vec2::new(inner_w + pad * 2.0, inner_h + pad * 2.0);
+    let card_max = Pos2::new(bounds.right() - 14.0, bounds.bottom() - bottom_offset);
+    let card_rect = Rect::from_min_size(card_max - card_size, card_size);
+    let img_rect = card_rect.shrink(pad);
+    Some((card_rect, img_rect))
+}
+
+fn pick_uv_scale(viewport_size: Vec2, img_w: u32, img_h: u32, zoom: f32) -> Vec2 {
+    let vp_w = viewport_size.x.max(1.0);
+    let vp_h = viewport_size.y.max(1.0);
+    let iw = img_w.max(1) as f32;
+    let ih = img_h.max(1) as f32;
+    let fit_scale = (vp_w / iw).min(vp_h / ih);
+    Vec2::new((iw * fit_scale * zoom) / vp_w, (ih * fit_scale * zoom) / vp_h)
+}
+
+fn pick_minimap_uv_bounds(
+    viewport_size: Vec2,
+    img_w: u32,
+    img_h: u32,
+    zoom: f32,
+    pan_norm: Vec2,
+) -> (Pos2, Pos2) {
+    let uv_scale = pick_uv_scale(viewport_size, img_w, img_h, zoom);
+    let uv_offset = Vec2::new(
+        0.5 - uv_scale.x * 0.5 + pan_norm.x,
+        0.5 - uv_scale.y * 0.5 + pan_norm.y,
+    );
+    let x0 = ((0.0 - uv_offset.x) / uv_scale.x.max(1e-4)).clamp(0.0, 1.0);
+    let x1 = ((1.0 - uv_offset.x) / uv_scale.x.max(1e-4)).clamp(0.0, 1.0);
+    let y0 = ((0.0 - uv_offset.y) / uv_scale.y.max(1e-4)).clamp(0.0, 1.0);
+    let y1 = ((1.0 - uv_offset.y) / uv_scale.y.max(1e-4)).clamp(0.0, 1.0);
+    (Pos2::new(x0.min(x1), y0.min(y1)), Pos2::new(x0.max(x1), y0.max(y1)))
+}
+
+fn pick_minimap_pan_for_norm(
+    nx: f32,
+    ny: f32,
+    viewport_size: Vec2,
+    img_w: u32,
+    img_h: u32,
+    zoom: f32,
+) -> Vec2 {
+    let uv_scale = pick_uv_scale(viewport_size, img_w, img_h, zoom);
+    Vec2::new((0.5 - nx) * uv_scale.x, (0.5 - ny) * uv_scale.y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1371,5 +1547,16 @@ mod tests {
             assert!((pair[0].1.1 - pair[1].1.0).abs() < 1e-5);
             assert!(pair[0].0.width() > 0.0);
         }
+    }
+
+    #[test]
+    fn pick_minimap_pan_centers_selected_normalized_point() {
+        let vp = Vec2::new(1200.0, 800.0);
+        let pan = pick_minimap_pan_for_norm(0.75, 0.25, vp, 6000, 4000, 4.0);
+        let (vis_min, vis_max) = pick_minimap_uv_bounds(vp, 6000, 4000, 4.0, pan);
+        let center_x = (vis_min.x + vis_max.x) * 0.5;
+        let center_y = (vis_min.y + vis_max.y) * 0.5;
+        assert!((center_x - 0.75).abs() < 1e-4);
+        assert!((center_y - 0.25).abs() < 1e-4);
     }
 }
