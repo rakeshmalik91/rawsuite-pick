@@ -47,9 +47,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "$repo = $env:PKG_REPO;" ^
     "$ver = $env:PKG_VER;" ^
     "if ([string]::IsNullOrWhiteSpace($ver)) {" ^
-    "  $txt = Get-Content (Join-Path $repo 'rawsuite-pick-app\Cargo.toml') -Raw;" ^
-    "  $m = [regex]::Match($txt, '(?m)^version\s*=\s*' + [char]34 + '([^' + [char]34 + ']+)' + [char]34);" ^
-    "  if ($m.Success) { $ver = $m.Groups[1].Value } else { $ver = '0.1.0' }" ^
+    "  $ver = Get-Date -Format 'yyyy.MM.dd';" ^
     "}" ^
     "$ver = $ver.TrimStart('v');" ^
     "$dist = Join-Path $repo 'target\release\dist';" ^

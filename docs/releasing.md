@@ -27,11 +27,11 @@ cargo check --workspace --all-targets
 Run [package-release.bat](../package-release.bat) from the repository root:
 
 ```powershell
-# Reads version from rawsuite-pick-app/Cargo.toml, builds --release, and creates zip + checksums.txt
+# Defaults to today's date (YYYY.MM.DD), builds --release, and creates zip + checksums.txt
 .\package-release.bat
 
 # Or specify a version explicitly / skip rebuild if target\release is already up to date
-.\package-release.bat 0.1.0
+.\package-release.bat 2026.12.07
 .\package-release.bat --skip-build
 ```
 
@@ -54,18 +54,18 @@ Push `main` (including Git LFS objects) and publish the release:
 
 ```powershell
 git push origin main
-gh release create v0.1.0 `
+gh release create 2026.12.07 `
   --repo rakeshmalik91/rawsuite-pick `
-  --title "RawSuite: Pick v0.1.0" `
+  --title "rawsuite-pick2026.12.07" `
   --generate-notes `
-  target\release\dist\rawsuite-pick-v0.1.0-win64.zip `
+  target\release\dist\rawsuite-pick-v2026.12.07-win64.zip `
   target\release\dist\checksums.txt
 ```
 
 > [!NOTE]
-> If you rewrote local history with `git lfs migrate`, use `git push --force-with-lease origin main` once to update the remote branch.
+> Release tags/versions use `YYYY.MM.DD` and release titles use `<app-name>YYYY.MM.DD`. If you rewrote local history with `git lfs migrate`, use `git push --force-with-lease origin main` once to update the remote branch.
 
 ### Option B: GitHub Web UI
 
-1. Push your branch and tag (`git tag v0.1.0; git push origin main v0.1.0`).
-2. Open **Releases → Draft a new release** on GitHub, select the `v0.1.0` tag, attach `rawsuite-pick-v0.1.0-win64.zip` and `checksums.txt`, and publish.
+1. Push your branch and tag (`git tag 2026.12.07; git push origin main 2026.12.07`).
+2. Open **Releases → Draft a new release** on GitHub, select the `2026.12.07` tag, set title `rawsuite-pick2026.12.07`, attach `rawsuite-pick-v2026.12.07-win64.zip` and `checksums.txt`, and publish.
