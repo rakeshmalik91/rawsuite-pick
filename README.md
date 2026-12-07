@@ -26,6 +26,7 @@ Engineered for instant, zero-glitch navigation and culling across **25,000+ 61 M
 - **GPU Rendering & Inspection Shaders:** [docs/gpu-rendering.md](docs/gpu-rendering.md)
 - **Culling Workflow, Trash Safety & Persistence:** [docs/culling-and-trash.md](docs/culling-and-trash.md)
 - **UI Design, Multi-Tabs, Icons & Splash Screen:** [docs/ui-and-splash.md](docs/ui-and-splash.md)
+- **Packaging & GitHub Releases:** [docs/releasing.md](docs/releasing.md)
 
 ## Workspace Crates
 
