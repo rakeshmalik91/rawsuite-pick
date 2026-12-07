@@ -1558,5 +1558,13 @@ mod tests {
         let center_y = (vis_min.y + vis_max.y) * 0.5;
         assert!((center_x - 0.75).abs() < 1e-4);
         assert!((center_y - 0.25).abs() < 1e-4);
+
+        let tiny = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        assert!(compute_minimap_geometry(tiny, 6000, 4000, 14.0).is_none());
+        let big = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        assert!(compute_minimap_geometry(big, 0, 4000, 14.0).is_none());
+        let (card, inner) = compute_minimap_geometry(big, 6000, 4000, 64.0).unwrap();
+        assert!(big.contains_rect(card));
+        assert!(card.contains_rect(inner));
     }
 }

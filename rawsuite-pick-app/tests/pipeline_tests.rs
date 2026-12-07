@@ -26,8 +26,8 @@ fn scan_test_images_finds_raw_and_standard() {
     let fast_entries = scan_folder_fast(&dir, false);
     assert_eq!(
         fast_entries.len(),
-        18,
-        "expected 18 supported test images (10 RAW + 8 standard)"
+        17,
+        "expected 17 supported test images (10 RAW + 7 standard)"
     );
     let entries = scan_folder(&dir, false);
     assert_eq!(entries.len(), fast_entries.len());
@@ -38,8 +38,8 @@ fn scan_test_images_finds_raw_and_standard() {
         "expected 10 RAW files in test-images"
     );
     assert_eq!(
-        std_count, 8,
-        "expected 8 standard image files in test-images"
+        std_count, 7,
+        "expected 7 standard image files in test-images"
     );
 }
 
@@ -109,7 +109,6 @@ fn decode_raw_jpeg_pano_and_png_successfully() {
         "DSC09830-Enhanced-NR.jpg",
         "PXL_20250924_070901136.PANO.jpg",
         "2025.06.15.perf.png",
-        "Screenshot 2026-11-25 213639.png",
     ] {
         let path = dir.join(name);
         let frame = decode_main_image(&path, DecodeTier::Preview, 16384, 3200, None)

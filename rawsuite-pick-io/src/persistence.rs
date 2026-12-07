@@ -744,6 +744,19 @@ mod tests {
             roundtrip.section_open_states.get("batch_tools"),
             Some(&true)
         );
+        assert!(roundtrip.last_opened_files.is_empty());
+
+        let with_files = UserProfile {
+            last_opened_folders: vec![PathBuf::from("C:/photos")],
+            last_opened_files: vec![Some("DSC00706.ARW".to_string())],
+            ..UserProfile::default()
+        };
+        let encoded_files = serde_json::to_string(&with_files).unwrap();
+        let decoded_files: UserProfile = serde_json::from_str(&encoded_files).unwrap();
+        assert_eq!(
+            decoded_files.last_opened_files,
+            vec![Some("DSC00706.ARW".to_string())]
+        );
     }
 
     #[test]
