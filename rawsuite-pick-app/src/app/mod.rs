@@ -730,6 +730,7 @@ pub struct RawSuitePickApp {
     // Viewport zoom / pan / swipe / GPU shader controls
     zoom: f32,
     pan_norm: Vec2,
+    minimap_collapsed: bool,
     fit_mode: bool,
     last_viewport_size: Vec2,
     swipe_accum_x: f32,
@@ -973,6 +974,7 @@ impl RawSuitePickApp {
             export_settings,
             zoom: 1.0,
             pan_norm: Vec2::ZERO,
+            minimap_collapsed: false,
             fit_mode: true,
             last_viewport_size: Vec2::new(1000.0, 700.0),
             swipe_accum_x: 0.0,

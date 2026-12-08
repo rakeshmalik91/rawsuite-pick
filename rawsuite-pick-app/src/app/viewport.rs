@@ -657,6 +657,49 @@ impl RawSuitePickApp {
         } else {
             14.0
         };
+        if self.minimap_collapsed {
+            let pill_size = Vec2::new(82.0, 24.0);
+            let pill_rect = Rect::from_min_size(
+                Pos2::new(
+                    bounds.right() - 14.0 - pill_size.x,
+                    bounds.bottom() - bottom_offset - pill_size.y,
+                ),
+                pill_size,
+            );
+            let resp = ui
+                .interact(
+                    pill_rect,
+                    ui.scope_id().with("zoom_minimap_expand"),
+                    Sense::click(),
+                )
+                .on_hover_text("Expand minimap");
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                self.minimap_collapsed = false;
+            }
+            let painter = ui.painter();
+            painter.rect_filled(
+                pill_rect,
+                CornerRadius::same(6),
+                Color32::from_rgba_unmultiplied(11, 15, 24, 225),
+            );
+            painter.rect_stroke(
+                pill_rect,
+                CornerRadius::same(6),
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(148, 163, 184, 140)),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                pill_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                format!("{:.0}% ▴", self.zoom * 100.0),
+                FontId::proportional(10.5),
+                Color32::from_rgba_unmultiplied(248, 250, 252, 230),
+            );
+            return;
+        }
         let Some((card_rect, img_rect)) =
             compute_minimap_geometry(bounds, frame.width, frame.height, bottom_offset)
         else {
@@ -668,10 +711,26 @@ impl RawSuitePickApp {
             ui.scope_id().with("zoom_minimap"),
             Sense::click_and_drag(),
         );
-        if resp.hovered() || resp.dragged() {
+        let toggle_rect = Rect::from_min_size(
+            Pos2::new(card_rect.right() - 22.0, card_rect.top() + 4.0),
+            Vec2::splat(18.0),
+        );
+        let toggle_resp = ui
+            .interact(
+                toggle_rect,
+                ui.scope_id().with("zoom_minimap_collapse"),
+                Sense::click(),
+            )
+            .on_hover_text("Collapse minimap");
+        if toggle_resp.hovered() || resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if (resp.clicked() || resp.dragged())
+        if toggle_resp.clicked() {
+            self.minimap_collapsed = true;
+            return;
+        }
+        if !toggle_resp.hovered()
+            && (resp.clicked() || resp.dragged())
             && let Some(pos) = resp.interact_pointer_pos()
         {
             let nx = ((pos.x - img_rect.left()) / img_rect.width().max(1.0)).clamp(0.0, 1.0);
@@ -739,6 +798,22 @@ impl RawSuitePickApp {
             format!("{:.0}%", self.zoom * 100.0),
             FontId::proportional(10.0),
             Color32::from_rgba_unmultiplied(248, 250, 252, 230),
+        );
+        painter.rect_filled(
+            toggle_rect,
+            CornerRadius::same(4),
+            if toggle_resp.hovered() {
+                Color32::from_rgba_unmultiplied(30, 41, 59, 235)
+            } else {
+                Color32::from_rgba_unmultiplied(15, 23, 42, 195)
+            },
+        );
+        painter.text(
+            toggle_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "▾",
+            FontId::proportional(10.5),
+            Color32::from_rgba_unmultiplied(248, 250, 252, 235),
         );
     }
 
