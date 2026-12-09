@@ -21,6 +21,8 @@ Engineered for instant, zero-glitch navigation and culling across **25,000+ 61 M
 
 ## Documentation
 
+- **Quick Start User Guide:** [docs/quick-start.md](docs/quick-start.md)
+- **User Guide:** [docs/user-guide.md](docs/user-guide.md)
 - **Architecture, Concurrency & Memory Budgets:** [docs/architecture.md](docs/architecture.md)
 - **Image & RAW Decoding Pipeline:** [docs/image-pipeline.md](docs/image-pipeline.md)
 - **GPU Rendering & Inspection Shaders:** [docs/gpu-rendering.md](docs/gpu-rendering.md)

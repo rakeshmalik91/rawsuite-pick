@@ -63,7 +63,7 @@ gh release create 2026.12.07 `
 ```
 
 > [!NOTE]
-> Release tags/versions use `YYYY.MM.DD` and release titles use `<app-name>YYYY.MM.DD`. If you rewrote local history with `git lfs migrate`, use `git push --force-with-lease origin main` once to update the remote branch.
+> Release tags/versions use `YYYY.MM.DD` and release titles use `<app-name>-YYYY.MM.DD`. If you rewrote local history with `git lfs migrate`, use `git push --force-with-lease origin main` once to update the remote branch.
 
 ### Option B: GitHub Web UI
 
