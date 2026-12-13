@@ -89,30 +89,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "if ($env:PKG_NO_MSI -ne '1') {" ^
     "  $light = $null;" ^
     "  $wixCandidates = @();" ^
-    "  if (-not [string]::IsNullOrWhiteSpace($env:WIX)) { $wixCandidates += (Join-Path $env:WIX 'bin\light.exe'); $wixCandidates += (Join-Path $env:WIX 'light.exe') };" ^
+    "  if ($env:WIX) { $wixCandidates += (Join-Path $env:WIX 'bin\light.exe'); $wixCandidates += (Join-Path $env:WIX 'light.exe') };" ^
     "  $wixCandidates += 'C:\Program Files (x86)\WiX Toolset v3.14\bin\light.exe';" ^
     "  $wixCandidates += (Join-Path $env:LOCALAPPDATA 'WiX\v3.14\bin\light.exe');" ^
-    "  foreach ($candidate in $wixCandidates) { if ((Test-Path $candidate) -and -not $light) { $light = $candidate } };" ^
-    "  if (-not $light) { $lightCmd = Get-Command light.exe -ErrorAction SilentlyContinue; if ($lightCmd) { $light = $lightCmd.Source } };" ^
+    "  $light = @($wixCandidates + (Get-Command light.exe -EA SilentlyContinue).Source | Where-Object { $_ -and (Test-Path $_) })[0];" ^
+    "  if (-not $light) { try { $wixCache = Join-Path $env:LOCALAPPDATA 'RawSuite\tools\wix314'; $wixExe = Join-Path $wixCache 'light.exe'; if (-not (Test-Path $wixExe)) { New-Item -ItemType Directory -Force -Path $wixCache | Out-Null; $wixZip = Join-Path $env:TEMP 'wix314-binaries.zip'; Invoke-WebRequest -Uri 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip' -OutFile $wixZip; Expand-Archive -LiteralPath $wixZip -DestinationPath $wixCache -Force; Remove-Item $wixZip -Force }; if (Test-Path $wixExe) { $light = $wixExe } } catch { Write-Host ('[WARN] WiX download failed: ' + $_.Exception.Message) } }" ^
     "  if (-not $light) {" ^
-    "    Write-Host '[WARN] WiX Toolset v3 not found (light.exe); skipping MSI. Install WiX or pass --no-msi to silence this.';" ^
+    "    Write-Host '[WARN] WiX unavailable; skipping MSI (pass --no-msi to silence).';" ^
     "  } else {" ^
     "    $candle = Join-Path (Split-Path $light -Parent) 'candle.exe';" ^
-    "    $verParts = @($ver -split '\.' | ForEach-Object { $digits = $_ -replace '\D',''; if ([string]::IsNullOrEmpty($digits)) { 0 } else { [int]$digits } });" ^
-    "    if ($ver -match '^\d{4}\.\d{1,2}\.\d{1,2}$' -and $verParts.Count -ge 1 -and $verParts[0] -ge 2000) { $verParts[0] = $verParts[0] - 2000 };" ^
-    "    while ($verParts.Count -lt 3) { $verParts += 0 };" ^
-    "    if ($verParts[0] -gt 255) { $verParts[0] = 255 };" ^
-    "    $ver4 = ($verParts[0..2] -join '.');" ^
-    "    $msiDir = Join-Path $dist 'msi';" ^
-    "    New-Item -ItemType Directory -Force -Path $msiDir | Out-Null;" ^
-    "    $wixobj = Join-Path $msiDir 'rawsuite-pick.wixobj';" ^
-    "    $wxsPath = Join-Path $repo 'installer\rawsuite-pick.wxs';" ^
-    "    $binDir = Join-Path $repo 'target\release';" ^
-    "    $licenseRtf = Join-Path $repo 'installer\license.rtf';" ^
-    "    & $candle -nologo -arch x64 ('-dProductVersion=' + $ver4) ('-dReleaseVersion=' + $ver) ('-dBinDir=' + $binDir) ('-dRepoDir=' + $repo) ('-dLicenseRtf=' + $licenseRtf) -o $wixobj $wxsPath; if ($LASTEXITCODE -ne 0) { throw 'WiX candle failed' };" ^
+    "    $p = @($ver -split '\.' | ForEach-Object { $d = $_ -replace '\D',''; if ($d) { [int]$d } else { 0 } }); if ($p[0] -ge 2000) { $p[0] -= 2000 }; while ($p.Count -lt 3) { $p += 0 }; if ($p[0] -gt 255) { $p[0] = 255 };" ^
+    "    $ver4 = ($p[0..2] -join '.');" ^
+    "    $msiDir = New-Item -ItemType Directory -Force -Path (Join-Path $dist 'msi'); $wixobj = Join-Path $msiDir 'rawsuite-pick.wixobj';" ^
+    "    $candleArgs = @('-nologo','-arch','x64',('-dProductVersion=' + $ver4),('-dReleaseVersion=' + $ver),('-dBinDir=' + (Join-Path $repo 'target\release')),('-dRepoDir=' + $repo),('-dLicenseRtf=' + (Join-Path $repo 'installer\license.rtf')));" ^
+    "    & $candle @candleArgs -o $wixobj (Join-Path $repo 'installer\rawsuite-pick.wxs'); if ($LASTEXITCODE -ne 0) { throw 'WiX candle failed' };" ^
     "    & $light -nologo -ext WixUIExtension -sice:ICE64 -o $msiPath $wixobj; if ($LASTEXITCODE -ne 0) { throw 'WiX light failed' };" ^
-    "    $msiHash = (Get-FileHash $msiPath -Algorithm SHA256).Hash.ToLower();" ^
-    "    Add-Content -Path $checksumPath -Value ($msiHash + '  ' + $msiName);" ^
+    "    Add-Content -Path $checksumPath -Value ((Get-FileHash $msiPath -Algorithm SHA256).Hash.ToLower() + '  ' + $msiName);" ^
     "    $releaseFiles += $msiPath;" ^
     "    Write-Host ('Packaged MSI: ' + $msiPath);" ^
     "  }" ^
