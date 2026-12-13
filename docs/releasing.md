@@ -52,6 +52,12 @@ When WiX Toolset v3 (`light.exe`) is found — via `%WIX%\bin`, `%LOCALAPPDATA%\
 
 The MSI is a per-user install (no elevation) into `%LOCALAPPDATA%\RawSuitePick` with a Start Menu shortcut. Its feature tree lets the user choose **File type associations** and **Explorer context menu** features; both can be re-toggled later in the app's Preferences (Workspace tab). Date versions map to MSI ProductVersions as `(year-2000).month.day` (MSI major versions must be < 256); the full version string is recorded in the `InstallVersion` registry value the in-app updater reads. Update checks use the unauthenticated GitHub API when the repo is public and fall back to the authenticated GitHub CLI (`gh auth login`) for private repos.
 
+### Signing the MSI
+
+`package-release.bat` signs the MSI via [`installer/sign-msi.ps1`](../installer/sign-msi.ps1) (`signtool` is auto-downloaded from the `Microsoft.Windows.SDK.BuildTools` NuGet package into `%LOCALAPPDATA%\RawSuite\tools\sdkbuildtools` when not installed), so Windows shows a publisher instead of "Unknown publisher". By default it uses a self-signed `CN=RawSuite` certificate created in the CurrentUser store (10-year validity) — that names the publisher in signature details but does not build SmartScreen reputation. For trusted SmartScreen behavior, set `RAWSUITE_SIGN_PFX`/`RAWSUITE_SIGN_PASSWORD` (CA-issued code-signing certificate) or `RAWSUITE_SIGN_THUMBPRINT` before running the script. Signing is mandatory by default: if signing fails, the release fails instead of uploading an unsigned MSI (set `RAWSUITE_ALLOW_UNSIGNED_MSI=1` to downgrade signing failures to warnings, e.g. on offline machines).
+
+> **SmartScreen note:** a self-signed certificate does **not** remove the "Windows protected your PC" SmartScreen prompt — it still shows "Unknown publisher" because the certificate chain is untrusted (verified against the 2026.12.13 release). Removing that prompt requires a CA-issued code-signing certificate (EV certificates skip SmartScreen immediately; OV certificates build reputation over time) — set `RAWSUITE_SIGN_PFX`/`RAWSUITE_SIGN_PASSWORD` or `RAWSUITE_SIGN_THUMBPRINT` as above. As an interim step for a specific build, its hash can be submitted for reputation review via the Microsoft Security Intelligence submission portal: https://www.microsoft.com/en-us/wdsi/filesubmission
+
 ## 4. Push & Publish to GitHub Releases
 
 ### Option A: GitHub CLI (`gh`)
