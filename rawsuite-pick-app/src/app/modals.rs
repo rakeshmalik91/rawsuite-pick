@@ -691,61 +691,62 @@ impl RawSuitePickApp {
                                             }
                                         }
                                     }
-                                    let mut file_ctx_menu_enabled = *self
-                                        .explorer_file_context_menu_enabled
-                                        .get_or_insert_with(win_shell::is_image_context_menu_registered);
-                                    if ui
-                                        .checkbox(
-                                            &mut file_ctx_menu_enabled,
-                                            "Add \"View in RawSuite: Pick\" to image and video file context menu",
+                                    ui.label(RichText::new("File Types").strong().size(13.0));
+                                    ui.label(
+                                        RichText::new(
+                                            "Checked types open in RawSuite: Pick by default and show \"View in RawSuite: Pick\" in the Explorer context menu. Changes apply immediately.",
                                         )
-                                        .on_hover_text(
-                                            "Registers a Windows Explorer right-click entry on supported image and video files (current user, no admin required).",
-                                        )
-                                        .changed()
-                                    {
-                                        match win_shell::set_image_context_menu_registered(file_ctx_menu_enabled) {
-                                            Ok(()) => {
-                                                self.explorer_file_context_menu_enabled = Some(file_ctx_menu_enabled);
-                                                let msg = if file_ctx_menu_enabled {
-                                                    "Added \"View in RawSuite: Pick\" to file context menu."
-                                                } else {
-                                                    "Removed \"View in RawSuite: Pick\" from file context menu."
-                                                };
-                                                self.set_toast(msg, false);
+                                        .size(11.5)
+                                        .color(Color32::from_rgb(148, 163, 184)),
+                                    );
+                                    let selected_before = self.effective_associated_exts();
+                                    let mut selected = selected_before.clone();
+                                    egui::ScrollArea::vertical()
+                                        .max_height(180.0)
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            for &(group_name, exts) in win_shell::FILE_TYPE_GROUPS
+                                            {
+                                                let mut group_checked = exts
+                                                    .iter()
+                                                    .all(|ext| selected.iter().any(|e| e == ext));
+                                                if ui.checkbox(&mut group_checked, group_name).changed()
+                                                {
+                                                    if group_checked {
+                                                        for ext in exts {
+                                                            if !selected.iter().any(|e| e == ext) {
+                                                                selected.push((*ext).to_string());
+                                                            }
+                                                        }
+                                                    } else {
+                                                        selected.retain(|e| !exts.contains(&e.as_str()));
+                                                    }
+                                                }
+                                                ui.horizontal_wrapped(|ui| {
+                                                    for ext in exts {
+                                                        let mut checked =
+                                                            selected.iter().any(|e| e == ext);
+                                                        if ui.checkbox(&mut checked, *ext).changed() {
+                                                            if checked
+                                                                && !selected.iter().any(|e| e == ext)
+                                                            {
+                                                                selected.push((*ext).to_string());
+                                                            }
+                                                            if !checked {
+                                                                selected.retain(|e| e != ext);
+                                                            }
+                                                        }
+                                                    }
+                                                });
                                             }
-                                            Err(err) => {
-                                                self.set_toast(err, true);
-                                            }
-                                        }
-                                    }
-                                    let mut file_assoc_enabled = *self
-                                        .file_associations_enabled
-                                        .get_or_insert_with(win_shell::is_file_associated);
-                                    if ui
-                                        .checkbox(
-                                            &mut file_assoc_enabled,
-                                            "Associate supported image and video files with RawSuite: Pick",
-                                        )
-                                        .on_hover_text(
-                                            "Registers RawSuite: Pick as the default app for supported RAW, image, and video files (current user, no admin required).",
-                                        )
-                                        .changed()
-                                    {
-                                        match win_shell::set_file_associations_registered(file_assoc_enabled) {
-                                            Ok(()) => {
-                                                self.file_associations_enabled = Some(file_assoc_enabled);
-                                                let msg = if file_assoc_enabled {
-                                                    "Associated supported files with RawSuite: Pick."
-                                                } else {
-                                                    "Removed RawSuite: Pick file associations."
-                                                };
-                                                self.set_toast(msg, false);
-                                            }
-                                            Err(err) => {
-                                                self.set_toast(err, true);
-                                            }
-                                        }
+                                        });
+                                    if selected != selected_before {
+                                        let ordered: Vec<String> = win_shell::all_supported_exts()
+                                            .into_iter()
+                                            .filter(|ext| selected.iter().any(|e| e == ext))
+                                            .map(|ext| ext.to_string())
+                                            .collect();
+                                        self.apply_associated_exts(ordered);
                                     }
                                     ui.add_space(10.0);
                                     ui.label(RichText::new("Software Updates").strong().size(13.0));

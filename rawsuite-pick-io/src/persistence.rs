@@ -154,6 +154,11 @@ pub struct UserProfile {
     /// Unix timestamp (seconds) of the last update check, for throttling automatic checks.
     #[serde(default)]
     pub last_update_check_unix: u64,
+    /// File extensions (with leading dot) the user selected for opening in
+    /// RawSuite: Pick and for the "View in RawSuite: Pick" context menu.
+    /// `None` (never customized) means all supported extensions.
+    #[serde(default)]
+    pub associated_extensions: Option<Vec<String>>,
 }
 
 impl Default for UserProfile {
@@ -198,6 +203,7 @@ impl Default for UserProfile {
             export_settings: crate::export::ExportSettings::default(),
             auto_check_updates: true,
             last_update_check_unix: 0,
+            associated_extensions: None,
         }
     }
 }

@@ -13,6 +13,7 @@
     <Condition Message="This installer requires Windows 10 or later.">Installed OR (MsiNTSystemVersion &gt;= 10.0)</Condition>
 
     <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="DesktopFolder" Name="Desktop" />
       <Directory Id="LocalAppDataFolder">
         <Directory Id="APPLICATIONFOLDER" Name="RawSuitePick">
         </Directory>
@@ -26,10 +27,31 @@
     <Feature Id="MainProgram" Title="RawSuite: Pick" Level="1">
       <ComponentGroupRef Id="MainComponents" />
       <Feature Id="FileAssociations" Title="File type associations" Level="1">
-        <ComponentGroupRef Id="FileAssocComponents" />
+        <ComponentRef Id="FileAssocProgId" />
+        <Feature Id="AssocStandard" Title="Standard images (.jpg, .jpeg, .png, .webp, .tif, .tiff, .bmp, .gif, .ico, .heic, .heif)" Level="1">
+          <ComponentRef Id="AssocStandardImages" />
+        </Feature>
+        <Feature Id="AssocRaw" Title="RAW images (.arw, .cr2, .cr3, .crw, .nef, .nrw, .raf, .orf, .ori, .rw2, .dng, .pef, .srw, .erf, .rwl, .3fr, .fff, .iiq, .kdc, .mef, .mos, .mrw, .x3f)" Level="1">
+          <ComponentRef Id="AssocRawImages" />
+        </Feature>
+        <Feature Id="AssocVideo" Title="Video (.mp4, .mov, .m4v, .avi, .mkv, .webm, .mts, .m2ts, .mpg, .mpeg, .3gp, .wmv, .flv, .vob, .ogv)" Level="1">
+          <ComponentRef Id="AssocVideoImages" />
+        </Feature>
       </Feature>
       <Feature Id="ContextMenu" Title="Explorer context menu" Level="1">
-        <ComponentGroupRef Id="ContextMenuComponents" />
+        <ComponentRef Id="FolderContextMenu" />
+        <Feature Id="CtxStandard" Title="Standard images (.jpg, .jpeg, .png, .webp, .tif, .tiff, .bmp, .gif, .ico, .heic, .heif)" Level="1">
+          <ComponentRef Id="CtxStandardImages" />
+        </Feature>
+        <Feature Id="CtxRaw" Title="RAW images (.arw, .cr2, .cr3, .crw, .nef, .nrw, .raf, .orf, .ori, .rw2, .dng, .pef, .srw, .erf, .rwl, .3fr, .fff, .iiq, .kdc, .mef, .mos, .mrw, .x3f)" Level="1">
+          <ComponentRef Id="CtxRawImages" />
+        </Feature>
+        <Feature Id="CtxVideo" Title="Video (.mp4, .mov, .m4v, .avi, .mkv, .webm, .mts, .m2ts, .mpg, .mpeg, .3gp, .wmv, .flv, .vob, .ogv)" Level="1">
+          <ComponentRef Id="CtxVideoImages" />
+        </Feature>
+      </Feature>
+      <Feature Id="DesktopShortcut" Title="Desktop shortcut" Level="1">
+        <ComponentRef Id="DesktopShortcutIcon" />
       </Feature>
     </Feature>
 
@@ -47,6 +69,10 @@
         <File Id="ReadmeFile" Name="README.md" Source="$(var.RepoDir)\README.md" Checksum="yes" />
         <File Id="LicenseFile" Name="LICENSE" Source="$(var.RepoDir)\LICENSE" Checksum="yes" />
       </Component>
+      <Component Id="DesktopShortcutIcon" Guid="{88060398-8510-48AB-8159-DA625B1607BB}" Win64="yes">
+        <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="RawSuitePick" Target="[APPLICATIONFOLDER]rawsuite-pick.exe" WorkingDirectory="APPLICATIONFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick" Name="DesktopShortcutInstalled" Type="string" Value="1" KeyPath="yes" />
+      </Component>
     </DirectoryRef>
 
     <ComponentGroup Id="MainComponents">
@@ -62,7 +88,9 @@
         <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities" Name="ApplicationName" Type="string" Value="RawSuite: Pick" />
         <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities" Name="ApplicationDescription" Type="string" Value="Ultra-fast GPU-accelerated RAW &amp; image culling" />
         <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="RawSuitePick" Type="string" Value="Software\RawSuitePick\Capabilities" />
-        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".jpg" Type="string" Value="RawSuitePick" />
+      </Component>
+      <Component Id="AssocStandardImages" Directory="APPLICATIONFOLDER" Guid="*" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".jpg" Type="string" Value="RawSuitePick" KeyPath="yes" />
         <RegistryValue Root="HKCU" Key="Software\Classes\.jpg" Type="string" Value="RawSuitePick" />
         <RegistryValue Root="HKCU" Key="Software\Classes\.jpg\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
         <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".jpeg" Type="string" Value="RawSuitePick" />
@@ -95,7 +123,9 @@
         <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".heif" Type="string" Value="RawSuitePick" />
         <RegistryValue Root="HKCU" Key="Software\Classes\.heif" Type="string" Value="RawSuitePick" />
         <RegistryValue Root="HKCU" Key="Software\Classes\.heif\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".arw" Type="string" Value="RawSuitePick" />
+      </Component>
+      <Component Id="AssocRawImages" Directory="APPLICATIONFOLDER" Guid="*" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".arw" Type="string" Value="RawSuitePick" KeyPath="yes" />
         <RegistryValue Root="HKCU" Key="Software\Classes\.arw" Type="string" Value="RawSuitePick" />
         <RegistryValue Root="HKCU" Key="Software\Classes\.arw\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
         <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".cr2" Type="string" Value="RawSuitePick" />
@@ -164,7 +194,9 @@
         <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".x3f" Type="string" Value="RawSuitePick" />
         <RegistryValue Root="HKCU" Key="Software\Classes\.x3f" Type="string" Value="RawSuitePick" />
         <RegistryValue Root="HKCU" Key="Software\Classes\.x3f\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".mp4" Type="string" Value="RawSuitePick" />
+      </Component>
+      <Component Id="AssocVideoImages" Directory="APPLICATIONFOLDER" Guid="*" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".mp4" Type="string" Value="RawSuitePick" KeyPath="yes" />
         <RegistryValue Root="HKCU" Key="Software\Classes\.mp4" Type="string" Value="RawSuitePick" />
         <RegistryValue Root="HKCU" Key="Software\Classes\.mp4\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
         <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".mov" Type="string" Value="RawSuitePick" />
@@ -213,7 +245,7 @@
     </ComponentGroup>
 
     <ComponentGroup Id="ContextMenuComponents">
-      <Component Id="FileContextMenu" Directory="APPLICATIONFOLDER" Guid="*" Win64="yes">
+      <Component Id="CtxStandardImages" Directory="APPLICATIONFOLDER" Guid="*" Win64="yes">
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.jpg\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" KeyPath="yes" />
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.jpg\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.jpg\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
@@ -247,7 +279,9 @@
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.heif\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.heif\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.heif\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.arw\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+      </Component>
+      <Component Id="CtxRawImages" Directory="APPLICATIONFOLDER" Guid="*" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.arw\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" KeyPath="yes" />
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.arw\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.arw\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.cr2\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
@@ -316,7 +350,9 @@
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.x3f\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.x3f\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.x3f\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mp4\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+      </Component>
+      <Component Id="CtxVideoImages" Directory="APPLICATIONFOLDER" Guid="*" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mp4\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" KeyPath="yes" />
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mp4\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mp4\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
         <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mov\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />

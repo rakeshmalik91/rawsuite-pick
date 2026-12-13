@@ -224,17 +224,35 @@ pub(super) fn set_folder_context_menu_registered(_enable: bool) -> Result<(), St
     Err("Windows Explorer context menu is only supported on Windows.".to_string())
 }
 
-/// Extensions (with leading dot) associated with RawSuite: Pick when file
-/// associations are enabled. Mirrors the scanner's standard, RAW, and video
-/// extension lists in `rawsuite-pick-io`.
-#[cfg(windows)]
-pub(super) const FILE_ASSOC_EXTS: &[&str] = &[
+/// File types offered for association with RawSuite: Pick, grouped by
+/// category for the Settings file-type list and the MSI feature tree.
+/// Mirrors the scanner's standard, RAW, and video extension lists in
+/// `rawsuite-pick-io`. A selected extension both opens in RawSuite: Pick by
+/// default and gets the "View in RawSuite: Pick" Explorer context menu.
+pub(super) const STANDARD_IMAGE_EXTS: &[&str] = &[
     ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".gif", ".ico", ".heic", ".heif",
+];
+pub(super) const RAW_IMAGE_EXTS: &[&str] = &[
     ".arw", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".raf", ".orf", ".ori", ".rw2", ".dng",
     ".pef", ".srw", ".erf", ".rwl", ".3fr", ".fff", ".iiq", ".kdc", ".mef", ".mos", ".mrw",
-    ".x3f", ".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".mts", ".m2ts", ".mpg", ".mpeg",
-    ".3gp", ".wmv", ".flv", ".vob", ".ogv",
+    ".x3f",
 ];
+pub(super) const VIDEO_EXTS: &[&str] = &[
+    ".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".mts", ".m2ts", ".mpg", ".mpeg", ".3gp",
+    ".wmv", ".flv", ".vob", ".ogv",
+];
+pub(super) const FILE_TYPE_GROUPS: &[(&str, &[&str])] = &[
+    ("Standard images", STANDARD_IMAGE_EXTS),
+    ("RAW images", RAW_IMAGE_EXTS),
+    ("Video", VIDEO_EXTS),
+];
+
+pub(super) fn all_supported_exts() -> Vec<&'static str> {
+    FILE_TYPE_GROUPS
+        .iter()
+        .flat_map(|(_, exts)| exts.iter().copied())
+        .collect()
+}
 
 #[cfg(windows)]
 const PICK_PROG_ID: &str = "RawSuitePick";
@@ -396,32 +414,32 @@ fn current_exe_string() -> Result<String, String> {
     Ok(windows_clean_path(&exe).unwrap_or_else(|| exe.to_string_lossy().replace('/', "\\")))
 }
 
+/// Applies the user's file-type selection for the current user (no admin
+/// needed): selected extensions open in RawSuite: Pick by default and get
+/// the "View in RawSuite: Pick" context-menu entry; unselected ones have
+/// both removed (extension defaults are only removed when still pointing
+/// at RawSuite: Pick).
 #[cfg(windows)]
-pub(super) fn is_file_associated() -> bool {
-    reg_read_sz(r"Software\Classes\.arw", None).as_deref() == Some(PICK_PROG_ID)
-}
+pub(super) fn apply_file_type_selection(selected: &[String]) -> Result<(), String> {
+    let selected_set: std::collections::HashSet<&str> =
+        selected.iter().map(|ext| ext.as_str()).collect();
+    let exe_str = current_exe_string()?;
+    let icon = format!("{exe_str},0");
+    let cmd = format!("\"{exe_str}\" \"%1\"");
+    let prog_key = format!(r"Software\Classes\{PICK_PROG_ID}");
+    let capabilities = format!(r"Software\{PICK_PROG_ID}\Capabilities");
 
-#[cfg(not(windows))]
-pub(super) fn is_file_associated() -> bool {
-    false
-}
-
-/// Registers (or removes) RawSuite: Pick as the default handler for the
-/// supported image/video extensions for the current user (no admin needed).
-/// Enabling sets each extension's default program; disabling only removes
-/// extensions still pointing at RawSuite: Pick.
-#[cfg(windows)]
-pub(super) fn set_file_associations_registered(enable: bool) -> Result<(), String> {
-    if enable {
-        let exe_str = current_exe_string()?;
-        let icon = format!("{exe_str},0");
-        let cmd = format!("\"{exe_str}\" \"%1\"");
-        let prog_key = format!(r"Software\Classes\{PICK_PROG_ID}");
+    if selected.is_empty() {
+        for ext in all_supported_exts() {
+            set_ext_integration(ext, false, &icon, &cmd)?;
+        }
+        reg_delete_tree(&prog_key);
+        reg_delete_tree(&format!(r"Software\{PICK_PROG_ID}"));
+        reg_delete_value(r"Software\RegisteredApplications", PICK_PROG_ID);
+    } else {
         reg_write_sz(&prog_key, None, "RawSuite: Pick")?;
         reg_write_sz(&format!(r"{prog_key}\DefaultIcon"), None, &icon)?;
         reg_write_sz(&format!(r"{prog_key}\shell\open\command"), None, &cmd)?;
-
-        let capabilities = format!(r"Software\{PICK_PROG_ID}\Capabilities");
         reg_write_sz(&capabilities, Some("ApplicationName"), "RawSuite: Pick")?;
         reg_write_sz(
             &capabilities,
@@ -433,88 +451,53 @@ pub(super) fn set_file_associations_registered(enable: bool) -> Result<(), Strin
             Some(PICK_PROG_ID),
             &capabilities,
         )?;
-
-        for ext in FILE_ASSOC_EXTS {
-            reg_write_sz(
-                &format!(r"{capabilities}\FileAssociations"),
-                Some(ext),
-                PICK_PROG_ID,
-            )?;
-            reg_write_sz(&format!(r"Software\Classes\{ext}"), None, PICK_PROG_ID)?;
-            reg_write_sz(
-                &format!(r"Software\Classes\{ext}\OpenWithProgids"),
-                Some(PICK_PROG_ID),
-                "",
-            )?;
+        for ext in all_supported_exts() {
+            set_ext_integration(ext, selected_set.contains(ext), &icon, &cmd)?;
         }
-    } else {
-        for ext in FILE_ASSOC_EXTS {
-            if reg_read_sz(&format!(r"Software\Classes\{ext}"), None).as_deref()
-                == Some(PICK_PROG_ID)
-            {
-                reg_delete_value(&format!(r"Software\Classes\{ext}"), "");
-            }
-            reg_delete_value(
-                &format!(r"Software\Classes\{ext}\OpenWithProgids"),
-                PICK_PROG_ID,
-            );
-        }
-        reg_delete_tree(&format!(r"Software\Classes\{PICK_PROG_ID}"));
-        reg_delete_tree(&format!(r"Software\{PICK_PROG_ID}"));
-        reg_delete_value(r"Software\RegisteredApplications", PICK_PROG_ID);
     }
     notify_shell_assoc_changed();
     Ok(())
 }
 
 #[cfg(not(windows))]
-pub(super) fn set_file_associations_registered(_enable: bool) -> Result<(), String> {
+pub(super) fn apply_file_type_selection(_selected: &[String]) -> Result<(), String> {
     Err("File associations are only supported on Windows.".to_string())
 }
 
 #[cfg(windows)]
-pub(super) fn is_image_context_menu_registered() -> bool {
-    reg_read_sz(
-        r"Software\Classes\SystemFileAssociations\.arw\shell\RawSuitePickView\command",
-        None,
-    )
-    .is_some()
-}
-
-#[cfg(not(windows))]
-pub(super) fn is_image_context_menu_registered() -> bool {
-    false
-}
-
-/// Registers (or removes) the "View in RawSuite: Pick" Explorer context-menu
-/// entry on supported image and video files for the current user.
-#[cfg(windows)]
-pub(super) fn set_image_context_menu_registered(enable: bool) -> Result<(), String> {
+fn set_ext_integration(
+    ext: &str,
+    enable: bool,
+    icon: &str,
+    cmd: &str,
+) -> Result<(), String> {
+    let capabilities = format!(r"Software\{PICK_PROG_ID}\Capabilities\FileAssociations");
+    let ctx_base =
+        format!(r"Software\Classes\SystemFileAssociations\{ext}\shell\RawSuitePickView");
     if enable {
-        let exe_str = current_exe_string()?;
-        let icon = format!("{exe_str},0");
-        let cmd = format!("\"{exe_str}\" \"%1\"");
-        for ext in FILE_ASSOC_EXTS {
-            let base = format!(
-                r"Software\Classes\SystemFileAssociations\{ext}\shell\RawSuitePickView"
-            );
-            reg_write_sz(&base, None, "View in RawSuite: Pick")?;
-            reg_write_sz(&base, Some("Icon"), &icon)?;
-            reg_write_sz(&format!(r"{base}\command"), None, &cmd)?;
-        }
+        reg_write_sz(&capabilities, Some(ext), PICK_PROG_ID)?;
+        reg_write_sz(&format!(r"Software\Classes\{ext}"), None, PICK_PROG_ID)?;
+        reg_write_sz(
+            &format!(r"Software\Classes\{ext}\OpenWithProgids"),
+            Some(PICK_PROG_ID),
+            "",
+        )?;
+        reg_write_sz(&ctx_base, None, "View in RawSuite: Pick")?;
+        reg_write_sz(&ctx_base, Some("Icon"), icon)?;
+        reg_write_sz(&format!(r"{ctx_base}\command"), None, cmd)?;
     } else {
-        for ext in FILE_ASSOC_EXTS {
-            reg_delete_tree(&format!(
-                r"Software\Classes\SystemFileAssociations\{ext}\shell\RawSuitePickView"
-            ));
+        if reg_read_sz(&format!(r"Software\Classes\{ext}"), None).as_deref() == Some(PICK_PROG_ID)
+        {
+            reg_delete_value(&format!(r"Software\Classes\{ext}"), "");
         }
+        reg_delete_value(
+            &format!(r"Software\Classes\{ext}\OpenWithProgids"),
+            PICK_PROG_ID,
+        );
+        reg_delete_value(&capabilities, ext);
+        reg_delete_tree(&ctx_base);
     }
     Ok(())
-}
-
-#[cfg(not(windows))]
-pub(super) fn set_image_context_menu_registered(_enable: bool) -> Result<(), String> {
-    Err("Windows Explorer context menu is only supported on Windows.".to_string())
 }
 
 #[cfg(windows)]

@@ -714,8 +714,7 @@ pub struct RawSuitePickApp {
     show_about_modal: bool,
     show_preferences_modal: bool,
     explorer_context_menu_enabled: Option<bool>,
-    explorer_file_context_menu_enabled: Option<bool>,
-    file_associations_enabled: Option<bool>,
+    associated_extensions: Option<Vec<String>>,
     auto_check_updates: bool,
     last_update_check_unix: u64,
     update_check_started: bool,
@@ -910,6 +909,7 @@ impl RawSuitePickApp {
         let swipe_navigation_enabled = profile.swipe_navigation_enabled;
         let auto_check_updates = profile.auto_check_updates;
         let last_update_check_unix = profile.last_update_check_unix;
+        let associated_extensions = profile.associated_extensions.clone();
         let section_open_states = profile.section_open_states.clone();
         let store_culling_data_in_working_folder = profile.store_culling_data_in_working_folder;
         let sort_mode = profile.sort_mode;
@@ -971,8 +971,7 @@ impl RawSuitePickApp {
             show_about_modal: false,
             show_preferences_modal: false,
             explorer_context_menu_enabled: None,
-            explorer_file_context_menu_enabled: None,
-            file_associations_enabled: None,
+            associated_extensions,
             auto_check_updates,
             last_update_check_unix,
             update_check_started: false,
@@ -2020,6 +2019,7 @@ impl RawSuitePickApp {
         next.store_culling_data_in_working_folder = self.store_culling_data_in_working_folder;
         next.auto_check_updates = self.auto_check_updates;
         next.last_update_check_unix = self.last_update_check_unix;
+        next.associated_extensions = self.associated_extensions.clone();
         next.sort_mode = self.sort_mode;
         next.grouping_mode = self.grouping_mode;
         next.grouping_burst_gap_ms = self.grouping_burst_gap_ms;
@@ -2057,6 +2057,28 @@ impl RawSuitePickApp {
             let _ = save_user_profile(&self.profile);
             self.profile_dirty = false;
             self.last_profile_save = Instant::now();
+        }
+    }
+
+    fn effective_associated_exts(&self) -> Vec<String> {
+        match &self.associated_extensions {
+            Some(list) => win_shell::all_supported_exts()
+                .into_iter()
+                .filter(|ext| list.iter().any(|selected| selected == ext))
+                .map(|ext| ext.to_string())
+                .collect(),
+            None => win_shell::all_supported_exts()
+                .into_iter()
+                .map(|ext| ext.to_string())
+                .collect(),
+        }
+    }
+
+    fn apply_associated_exts(&mut self, selected: Vec<String>) {
+        self.associated_extensions = Some(selected.clone());
+        match win_shell::apply_file_type_selection(&selected) {
+            Ok(()) => self.set_toast("Updated file type associations.", false),
+            Err(err) => self.set_toast(err, true),
         }
     }
 
