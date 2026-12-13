@@ -33,3 +33,5 @@ resources/*
 .DS_Store
 Thumbs.db
 *.log
+
+rawsuite_pick.zip
