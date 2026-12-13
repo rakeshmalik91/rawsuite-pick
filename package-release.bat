@@ -18,6 +18,7 @@ if errorlevel 1 (
 
 set "SKIP_BUILD=0"
 set "NO_PUBLISH=0"
+set "REMOVE_OLDER=0"
 set "REL_VER="
 :parse_args
 if "%~1"=="" goto args_done
@@ -25,6 +26,8 @@ if /I "%~1"=="--skip-build" (
     set "SKIP_BUILD=1"
 ) else if /I "%~1"=="--no-publish" (
     set "NO_PUBLISH=1"
+) else if /I "%~1"=="--remove-older-releases" (
+    set "REMOVE_OLDER=1"
 ) else if not defined REL_VER (
     set "REL_VER=%~1"
 )
@@ -46,6 +49,7 @@ if "%SKIP_BUILD%"=="0" (
 set "PKG_REPO=%REPO_DIR%"
 set "PKG_VER=%REL_VER%"
 set "PKG_NO_PUBLISH=%NO_PUBLISH%"
+set "PKG_REMOVE_OLDER=%REMOVE_OLDER%"
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "$ErrorActionPreference = 'Stop';" ^
     "$repo = $env:PKG_REPO;" ^
@@ -92,6 +96,36 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "    gh release create $ver --repo rakeshmalik91/rawsuite-pick --title $title --generate-notes $zipPath $checksumPath; if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' };" ^
     "  }" ^
     "  Write-Host ('Published release: ' + $title + ' (' + $ver + ')');" ^
+    "}" ^
+    "if ($env:PKG_REMOVE_OLDER -eq '1') {" ^
+    "  $localOld = @(Get-ChildItem -Path $dist -Filter 'rawsuite-pick-v*-win64.zip' -ErrorAction SilentlyContinue | Where-Object { $_ -and $_.Name -ne $zipName });" ^
+    "  $remoteOld = @();" ^
+    "  $remoteSkipped = ($env:PKG_NO_PUBLISH -eq '1');" ^
+    "  if (-not $remoteSkipped) {" ^
+    "    $listJson = gh release list --repo rakeshmalik91/rawsuite-pick --limit 100 --json tagName,name 2>$null;" ^
+    "    if ($LASTEXITCODE -ne 0) {" ^
+    "      Write-Host '[WARN] Could not list GitHub releases; skipping GitHub cleanup.';" ^
+    "    } elseif ($listJson) {" ^
+    "      $remoteOld = @(($listJson | ConvertFrom-Json) | Where-Object { $_ -and $_.tagName -ne $ver });" ^
+    "    }" ^
+    "  }" ^
+    "  if ($localOld.Count -eq 0 -and $remoteOld.Count -eq 0) {" ^
+    "    Write-Host 'No older releases to remove.';" ^
+    "  } else {" ^
+    "    Write-Host '';" ^
+    "    Write-Host 'Older releases to remove:';" ^
+    "    foreach ($f in $localOld) { Write-Host ('  [local]  ' + $f.Name + ' (' + [math]::Round($f.Length / 1MB, 1) + ' MB)') };" ^
+    "    foreach ($r in $remoteOld) { $rname = if ([string]::IsNullOrWhiteSpace($r.name)) { $r.tagName } else { $r.name }; Write-Host ('  [github] ' + $rname + ' (tag: ' + $r.tagName + ')') };" ^
+    "    if ($remoteSkipped) { Write-Host '  (GitHub cleanup skipped: --no-publish was used.)' };" ^
+    "    $confirm = '';" ^
+    "    try { $confirm = Read-Host 'Delete the older release(s) listed above? GitHub releases are deleted with their tags. [y/N]' } catch { $confirm = '' };" ^
+    "    if ($confirm -match '^\s*(y|yes)\s*$') {" ^
+    "      foreach ($f in $localOld) { try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; Write-Host ('Deleted local: ' + $f.Name) } catch { Write-Host ('[WARN] Could not delete local ' + $f.Name + ': ' + $_.Exception.Message) } };" ^
+    "      foreach ($r in $remoteOld) { gh release delete $r.tagName --repo rakeshmalik91/rawsuite-pick --yes --cleanup-tag; if ($LASTEXITCODE -eq 0) { Write-Host ('Deleted GitHub release: ' + $r.tagName); git -C $repo tag -d $r.tagName 2>$null | Out-Null } else { Write-Host ('[WARN] Could not delete GitHub release: ' + $r.tagName) } };" ^
+    "    } else {" ^
+    "      Write-Host 'Skipped removing older releases.';" ^
+    "    }" ^
+    "  }" ^
     "}"
 
 if errorlevel 1 (

@@ -33,7 +33,13 @@ Run [package-release.bat](../package-release.bat) from the repository root:
 # Or specify a version explicitly / skip rebuild if target\release is already up to date
 .\package-release.bat 2026.12.07
 .\package-release.bat --skip-build
+
+# Optionally delete all older releases after publishing (off by default):
+# lists the older local zips and GitHub releases by name, then asks for confirmation ([y/N])
+.\package-release.bat --remove-older-releases
 ```
+
+With `--remove-older-releases` (off by default), after the new release is packaged (and published, unless `--no-publish` is also used) the script lists every older release — local `rawsuite-pick-v*-win64.zip` files in `target\release\dist\` and, when publishing, all other GitHub releases — and asks for confirmation by release name before deleting anything. Confirming deletes the local zips and deletes each older GitHub release together with its tag (`gh release delete --cleanup-tag`, plus the local tag) for `rakeshmalik91/rawsuite-pick`; the current version is always kept. With `--no-publish` only the local zips are cleaned up. Anything other than `y`/`yes` (including just pressing Enter) skips the cleanup.
 
 Outputs are written to `target\release\dist\`:
 - `rawsuite-pick-v<version>-win64.zip` (`rawsuite-pick.exe`, `README.md`, `LICENSE`)
