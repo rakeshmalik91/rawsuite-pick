@@ -76,6 +76,12 @@ fn move_sidecars(src: &Path, dest: &Path) {
 }
 
 fn move_single_file(src: &Path, dest: &Path) -> Result<(), String> {
+    if dest.exists() && src != dest {
+        let _ = rawsuite_pick_io::trash_ops::move_paths_to_trash(
+            &[dest.to_path_buf()],
+            "overwrite",
+        );
+    }
     if std::fs::rename(src, dest).is_ok() {
         return Ok(());
     }
@@ -85,6 +91,12 @@ fn move_single_file(src: &Path, dest: &Path) -> Result<(), String> {
 }
 
 pub(super) fn copy_file_with_sidecars(src: &Path, dest: &Path) -> Result<(), String> {
+    if dest.exists() && src != dest {
+        let _ = rawsuite_pick_io::trash_ops::move_paths_to_trash(
+            &[dest.to_path_buf()],
+            "overwrite",
+        );
+    }
     std::fs::copy(src, dest).map_err(|e| format!("Failed to copy {}: {e}", src.display()))?;
     copy_sidecars(src, dest);
     Ok(())

@@ -29,7 +29,8 @@ use rawsuite_pick_io::export::{
 };
 use rawsuite_pick_io::persistence::{
     AppPaths, FullscreenPanelGeometry, FullscreenPanelsState, ThumbDoubleClickTarget, UserProfile,
-    apply_session_to_entries, autodetect_lightroom_path, autodetect_rawsuite_develop_path,
+    apply_session_to_entries, autodetect_gimp_path, autodetect_lightroom_path,
+    autodetect_rawsuite_develop_path,
     autodetect_rawsuite_starstacker_path, export_xmp_sidecars, load_folder_ai_cache_with_mode,
     load_folder_session_with_mode, save_folder_ai_cache_with_mode, save_folder_session_with_mode,
     save_user_profile,
@@ -79,6 +80,7 @@ enum ThumbContextAction {
     AddMultiCompare(PathBuf, String),
     EditInRawSuiteDevelop(PathBuf),
     EditInLightroom(PathBuf),
+    EditInGimp(PathBuf),
     CopyFile(PathBuf),
     PasteFile,
     DuplicateFile(PathBuf),
@@ -96,6 +98,9 @@ fn render_thumb_context_menu(
     entry: &ImageEntry,
     has_paste_file: bool,
     has_active_folder: bool,
+    has_develop: bool,
+    has_lightroom: bool,
+    has_gimp: bool,
     out: &mut Option<ThumbContextAction>,
 ) {
     ui.label(RichText::new(&entry.file_name).strong().size(12.0));
@@ -140,14 +145,18 @@ fn render_thumb_context_menu(
         ));
         ui.close();
     }
-    if ui.button("🎨 Open in RawSuite: Develop").clicked() {
+    if has_develop && ui.button("🎨 Open in RawSuite: Develop").clicked() {
         *out = Some(ThumbContextAction::EditInRawSuiteDevelop(
             entry.path.clone(),
         ));
         ui.close();
     }
-    if ui.button("🎨 Open in Lightroom").clicked() {
+    if has_lightroom && ui.button("🎨 Open in Lightroom").clicked() {
         *out = Some(ThumbContextAction::EditInLightroom(entry.path.clone()));
+        ui.close();
+    }
+    if has_gimp && ui.button("🖌 Open in GIMP").clicked() {
+        *out = Some(ThumbContextAction::EditInGimp(entry.path.clone()));
         ui.close();
     }
     ui.separator();
@@ -725,12 +734,16 @@ pub struct RawSuitePickApp {
     egui_ctx: egui::Context,
     show_export_modal: bool,
     is_exporting: bool,
+    show_close_during_export_modal: bool,
+    exit_after_export: bool,
+    allow_close_with_active_export: bool,
     export_tx: crossbeam_channel::Sender<ExportJobResult>,
     export_rx: Receiver<ExportJobResult>,
     prefs_tab: PrefsTab,
     rawsuite_develop_path_buf: String,
     rawsuite_starstacker_path_buf: String,
     lightroom_path_buf: String,
+    gimp_path_buf: String,
     thumb_double_click_app: ThumbDoubleClickTarget,
     section_open_states: BTreeMap<String, bool>,
     store_culling_data_in_working_folder: bool,
@@ -904,6 +917,17 @@ impl RawSuitePickApp {
             .unwrap_or_default();
         profile.lightroom_path = detected_lightroom;
 
+        let detected_gimp = profile
+            .gimp_path
+            .clone()
+            .filter(|p| p.is_file())
+            .or_else(autodetect_gimp_path);
+        let gimp_path_buf = detected_gimp
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        profile.gimp_path = detected_gimp;
+
         let thumb_double_click_app = profile.thumb_double_click_app;
         let load_full_res_on_zoom = profile.load_full_res_on_zoom;
         let swipe_navigation_enabled = profile.swipe_navigation_enabled;
@@ -982,12 +1006,16 @@ impl RawSuitePickApp {
             egui_ctx: cc.egui_ctx.clone(),
             show_export_modal: false,
             is_exporting: false,
+            show_close_during_export_modal: false,
+            exit_after_export: false,
+            allow_close_with_active_export: false,
             export_tx,
             export_rx,
             prefs_tab: PrefsTab::ExternalEditors,
             rawsuite_develop_path_buf,
             rawsuite_starstacker_path_buf,
             lightroom_path_buf,
+            gimp_path_buf,
             thumb_double_click_app,
             section_open_states,
             store_culling_data_in_working_folder,
@@ -1968,10 +1996,52 @@ impl RawSuitePickApp {
         }
     }
 
+    fn launch_gimp(&mut self, image_path: &Path) {
+        let candidate = self
+            .profile
+            .gimp_path
+            .clone()
+            .filter(|p| p.is_file())
+            .or_else(autodetect_gimp_path);
+
+        let Some(exe) = candidate else {
+            self.show_preferences_modal = true;
+            self.set_toast(
+                "GIMP not found — select or Auto-Detect GIMP executable in Preferences.",
+                true,
+            );
+            return;
+        };
+
+        self.profile.gimp_path = Some(exe.clone());
+        self.gimp_path_buf = exe.to_string_lossy().to_string();
+        self.profile_dirty = true;
+
+        match std::process::Command::new(&exe).arg(image_path).spawn() {
+            Ok(child) => {
+                let name = image_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "image".to_string());
+                self.external_app_launch = Some(EditorLaunchState {
+                    editor_name: "GIMP".to_string(),
+                    target_name: name.clone(),
+                    started_at: Instant::now(),
+                    child: Some(child),
+                });
+                self.set_toast(format!("Opening {name} in GIMP..."), false);
+            }
+            Err(e) => {
+                self.set_toast(format!("Failed to launch GIMP: {e}"), true);
+            }
+        }
+    }
+
     fn open_in_configured_double_click_app(&mut self, image_path: &Path) {
         match self.thumb_double_click_app {
             ThumbDoubleClickTarget::RawSuiteDevelop => self.launch_rawsuite_develop(image_path),
             ThumbDoubleClickTarget::Lightroom => self.launch_lightroom(image_path),
+            ThumbDoubleClickTarget::Gimp => self.launch_gimp(image_path),
             ThumbDoubleClickTarget::LoupeView => self.view_mode = ViewMode::Loupe,
         }
     }
@@ -3140,6 +3210,12 @@ impl RawSuitePickApp {
                     Ok(frame) => {
                         let w = frame.width;
                         let h = frame.height;
+                        if out_path_buf.exists() {
+                            let _ = rawsuite_pick_io::trash_ops::move_paths_to_trash(
+                                &[out_path_buf.clone()],
+                                "export_overwrite",
+                            );
+                        }
                         match export_image(&frame.rgba, w, h, format, &out_path_buf) {
                             Ok(()) => {
                                 let _ = copy_exif_from_source(&source_path, &out_path_buf);
@@ -3351,10 +3427,54 @@ impl eframe::App for RawSuitePickApp {
 
         self.handle_keyboard(&ctx, actual_vp);
         self.render_modals(&ctx, frame);
-        let closing = ctx.input(|i| i.viewport().close_requested());
+        let mut closing = ctx.input(|i| i.viewport().close_requested());
+        if self.exit_after_export && !self.is_exporting {
+            self.exit_after_export = false;
+            self.allow_close_with_active_export = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            closing = true;
+        }
+        if closing && self.is_exporting && !self.allow_close_with_active_export {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.show_close_during_export_modal = true;
+            closing = false;
+        }
         self.sync_user_profile(&ctx, closing);
         if closing {
             self.flush_all_sessions();
+        }
+
+        if self.show_close_during_export_modal {
+            let mut open = true;
+            egui::Window::new("Export in Progress")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(&ctx, |ui| {
+                    ui.label("An export is currently in progress. What would you like to do?");
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            self.show_close_during_export_modal = false;
+                            self.exit_after_export = false;
+                        }
+                        if ui.button("Abort & Exit").clicked() {
+                            self.show_close_during_export_modal = false;
+                            self.exit_after_export = false;
+                            self.allow_close_with_active_export = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if ui.button("Complete & Exit").clicked() {
+                            self.show_close_during_export_modal = false;
+                            self.exit_after_export = true;
+                            self.set_toast("Will exit once export completes.", false);
+                        }
+                    });
+                });
+            if !open {
+                self.show_close_during_export_modal = false;
+            }
         }
 
         if let Some(toast) = &self.toast {

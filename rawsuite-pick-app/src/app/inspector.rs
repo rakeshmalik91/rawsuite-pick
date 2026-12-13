@@ -271,58 +271,104 @@ impl RawSuitePickApp {
                 cull_trash_open,
             );
 
-            ui.separator();
-            let external_editor_open = self.section_open("external_editor", true);
-            let external_editor_salt = ("persisted_section", "external_editor");
-            let external_editor_response =
-                egui::CollapsingHeader::new(RichText::new("External Editor").strong().size(12.5))
-                .id_salt(external_editor_salt)
-                .default_open(external_editor_open)
-                .show(ui, |ui| {
-                    let selected_path_for_edit = self.tab().selected_entry().map(|e| e.path.clone());
-                    let active_folder_for_stacker = self.tab().folder.clone();
-                    if ui
-                        .add_enabled(
-                            selected_path_for_edit.is_some(),
-                            egui::Button::new("🎨 Edit in RawSuite: Develop")
-                                .min_size(Vec2::new(ui.available_width(), 30.0)),
-                        )
-                        .on_hover_text("Open selected photo in RawSuite: Develop [Ctrl+E]")
-                        .clicked()
-                        && let Some(p) = &selected_path_for_edit {
-                            self.launch_rawsuite_develop(p);
+            let has_develop = self
+                .profile
+                .rawsuite_develop_path
+                .as_ref()
+                .is_some_and(|p| p.is_file());
+            let has_starstacker = self
+                .profile
+                .rawsuite_starstacker_path
+                .as_ref()
+                .is_some_and(|p| p.is_file());
+            let has_lightroom = self
+                .profile
+                .lightroom_path
+                .as_ref()
+                .is_some_and(|p| p.is_file());
+            let has_gimp = self
+                .profile
+                .gimp_path
+                .as_ref()
+                .is_some_and(|p| p.is_file());
+
+            if has_develop || has_starstacker || has_lightroom || has_gimp {
+                ui.separator();
+                let external_editor_open = self.section_open("external_editor", true);
+                let external_editor_salt = ("persisted_section", "external_editor");
+                let external_editor_response =
+                    egui::CollapsingHeader::new(RichText::new("External Editor").strong().size(12.5))
+                    .id_salt(external_editor_salt)
+                    .default_open(external_editor_open)
+                    .show(ui, |ui| {
+                        let selected_path_for_edit = self.tab().selected_entry().map(|e| e.path.clone());
+                        let active_folder_for_stacker = self.tab().folder.clone();
+                        if has_develop {
+                            if ui
+                                .add_enabled(
+                                    selected_path_for_edit.is_some(),
+                                    egui::Button::new("🎨 Edit in RawSuite: Develop")
+                                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                                )
+                                .on_hover_text("Open selected photo in RawSuite: Develop [Ctrl+E]")
+                                .clicked()
+                                && let Some(p) = &selected_path_for_edit
+                            {
+                                self.launch_rawsuite_develop(p);
+                            }
+                            ui.add_space(4.0);
                         }
-                    ui.add_space(4.0);
-                    if ui
-                        .add_enabled(
-                            active_folder_for_stacker.is_some(),
-                            egui::Button::new("🌌 Open Folder in RawSuite: StarStacker")
-                                .min_size(Vec2::new(ui.available_width(), 30.0)),
-                        )
-                        .on_hover_text("Open the active folder in RawSuite - StarStacker")
-                        .clicked()
-                        && let Some(folder) = &active_folder_for_stacker {
-                            self.launch_rawsuite_starstacker(folder);
+                        if has_starstacker {
+                            if ui
+                                .add_enabled(
+                                    active_folder_for_stacker.is_some(),
+                                    egui::Button::new("🌌 Open Folder in RawSuite: StarStacker")
+                                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                                )
+                                .on_hover_text("Open the active folder in RawSuite - StarStacker")
+                                .clicked()
+                                && let Some(folder) = &active_folder_for_stacker
+                            {
+                                self.launch_rawsuite_starstacker(folder);
+                            }
+                            ui.add_space(4.0);
                         }
-                    ui.add_space(4.0);
-                    if ui
-                        .add_enabled(
-                            selected_path_for_edit.is_some(),
-                            egui::Button::new("📷 Edit in Lightroom")
-                                .min_size(Vec2::new(ui.available_width(), 30.0)),
-                        )
-                        .on_hover_text("Open selected photo in Adobe Lightroom")
-                        .clicked()
-                        && let Some(p) = &selected_path_for_edit {
-                            self.launch_lightroom(p);
+                        if has_lightroom {
+                            if ui
+                                .add_enabled(
+                                    selected_path_for_edit.is_some(),
+                                    egui::Button::new("📷 Edit in Lightroom")
+                                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                                )
+                                .on_hover_text("Open selected photo in Adobe Lightroom")
+                                .clicked()
+                                && let Some(p) = &selected_path_for_edit
+                            {
+                                self.launch_lightroom(p);
+                            }
+                            ui.add_space(4.0);
                         }
-                });
-            self.sync_section_state(
-                ui.ctx(),
-                external_editor_response.header_response.id,
-                "external_editor",
-                external_editor_open,
-            );
+                        if has_gimp
+                            && ui
+                                .add_enabled(
+                                    selected_path_for_edit.is_some(),
+                                    egui::Button::new("🖌 Edit in GIMP")
+                                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                                )
+                                .on_hover_text("Open selected photo in GIMP")
+                                .clicked()
+                            && let Some(p) = &selected_path_for_edit
+                        {
+                            self.launch_gimp(p);
+                        }
+                    });
+                self.sync_section_state(
+                    ui.ctx(),
+                    external_editor_response.header_response.id,
+                    "external_editor",
+                    external_editor_open,
+                );
+            }
 
             ui.separator();
             let export_open = self.section_open("export", false);

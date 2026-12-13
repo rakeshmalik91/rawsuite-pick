@@ -917,6 +917,21 @@ impl RawSuitePickApp {
                                 clicked_modifiers = egui::Modifiers::NONE;
                                 double_clicked = true;
                             }
+                            let has_develop = self
+                                .profile
+                                .rawsuite_develop_path
+                                .as_ref()
+                                .is_some_and(|p| p.is_file());
+                            let has_lightroom = self
+                                .profile
+                                .lightroom_path
+                                .as_ref()
+                                .is_some_and(|p| p.is_file());
+                            let has_gimp = self
+                                .profile
+                                .gimp_path
+                                .as_ref()
+                                .is_some_and(|p| p.is_file());
                             resp.context_menu(|ui| {
                                 render_thumb_context_menu(
                                     ui,
@@ -924,6 +939,9 @@ impl RawSuitePickApp {
                                     entry,
                                     has_paste_file,
                                     has_active_folder,
+                                    has_develop,
+                                    has_lightroom,
+                                    has_gimp,
                                     &mut context_action,
                                 );
                             });
@@ -1306,6 +1324,9 @@ impl RawSuitePickApp {
             }
             ThumbContextAction::EditInLightroom(path) => {
                 self.launch_lightroom(&path);
+            }
+            ThumbContextAction::EditInGimp(path) => {
+                self.launch_gimp(&path);
             }
             ThumbContextAction::CopyFile(path) => {
                 self.copy_file_path_to_clipboard(&path);

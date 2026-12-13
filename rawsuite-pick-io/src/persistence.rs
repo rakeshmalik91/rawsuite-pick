@@ -49,6 +49,7 @@ pub enum ThumbDoubleClickTarget {
     #[default]
     RawSuiteDevelop,
     Lightroom,
+    Gimp,
     LoupeView,
 }
 
@@ -119,6 +120,8 @@ pub struct UserProfile {
     #[serde(default)]
     pub lightroom_path: Option<PathBuf>,
     #[serde(default)]
+    pub gimp_path: Option<PathBuf>,
+    #[serde(default)]
     pub subject_tracking_zoom: bool,
     #[serde(default)]
     pub thumb_double_click_app: ThumbDoubleClickTarget,
@@ -186,6 +189,7 @@ impl Default for UserProfile {
             rawsuite_develop_path: None,
             rawsuite_starstacker_path: None,
             lightroom_path: None,
+            gimp_path: None,
             subject_tracking_zoom: false,
             thumb_double_click_app: ThumbDoubleClickTarget::RawSuiteDevelop,
             load_full_res_on_zoom: false,
@@ -308,6 +312,54 @@ pub fn autodetect_lightroom_path() -> Option<PathBuf> {
             Path::new(
                 "/Applications/Adobe Lightroom CC/Adobe Lightroom.app/Contents/MacOS/Adobe Lightroom",
             ),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+/// Searches standard GIMP install locations and PATH.
+pub fn autodetect_gimp_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Some(base) = std::env::var_os(env_key) {
+                let root = PathBuf::from(base);
+                for candidate in [
+                    root.join("GIMP 3/bin/gimp-3.exe"),
+                    root.join("GIMP 3/bin/gimp.exe"),
+                    root.join("GIMP 2/bin/gimp-2.10.exe"),
+                    root.join("GIMP 2/bin/gimp-2.12.exe"),
+                    root.join("Programs/GIMP 3/bin/gimp-3.exe"),
+                    root.join("Programs/GIMP 2/bin/gimp-2.10.exe"),
+                ] {
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for candidate in [
+            Path::new("/Applications/GIMP.app/Contents/MacOS/gimp"),
+            Path::new("/Applications/GIMP-2.10.app/Contents/MacOS/gimp"),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate.to_path_buf());
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for candidate in [
+            Path::new("/usr/bin/gimp"),
+            Path::new("/usr/local/bin/gimp"),
+            Path::new("/snap/bin/gimp"),
         ] {
             if candidate.is_file() {
                 return Some(candidate.to_path_buf());
