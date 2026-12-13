@@ -47,6 +47,6 @@ For deeper technical references, see:
 
 ## 4. Trash Safety, Sidecars & Handoff
 
-- **OS Recycle Bin Only:** Batch safe-trash and `Delete` / `Backspace` move files (and sidecars) only to the OS Recycle Bin after confirmation, with an activity log in the Inspector.
-- **XMP Interop & Export:** **Export XMP** writes standard `.xmp` sidecars compatible with **RawSuite: Develop** and Lightroom; **Copy Picks** and **Export** copy/render selected photos with EXIF preservation and color matching.
-- **External Handoff:** Launch **RawSuite: Develop**, **Lightroom**, or **RawSuite - StarStacker** directly from the app.
+- **OS Recycle Bin Only:** Batch safe-trash, `Delete` / `Backspace`, and any file replace/overwrite operation move older files only to the OS Recycle Bin after confirmation, with an activity log in the Inspector.
+- **XMP Interop & Export:** **Export XMP** writes standard `.xmp` sidecars compatible with **RawSuite: Develop** and Lightroom; **Copy Picks** and **Export** copy/render selected photos with EXIF preservation and color matching. Closing the app during an active export prompts to **Cancel**, **Abort & Exit**, or **Complete & Exit**.
+- **External Handoff:** Launch **RawSuite: Develop**, **Lightroom**, **GIMP**, or **RawSuite - StarStacker** directly from the right panel or thumbnail context menu (buttons are hidden when the corresponding app is not integrated/found).
