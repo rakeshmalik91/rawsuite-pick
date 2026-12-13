@@ -434,7 +434,7 @@ pub(super) fn apply_file_type_selection(selected: &[String]) -> Result<(), Strin
             set_ext_integration(ext, false, &icon, &cmd)?;
         }
         reg_delete_tree(&prog_key);
-        reg_delete_tree(&format!(r"Software\{PICK_PROG_ID}"));
+        reg_delete_tree(&capabilities);
         reg_delete_value(r"Software\RegisteredApplications", PICK_PROG_ID);
     } else {
         reg_write_sz(&prog_key, None, "RawSuite: Pick")?;

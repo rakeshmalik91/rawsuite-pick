@@ -7,10 +7,13 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="RawSuite: Pick" Language="1033" Version="$(var.ProductVersion)" Manufacturer="RawSuite" UpgradeCode="{081B12EE-53CD-495E-9063-B08339E520C5}">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64" Description="RawSuite: Pick" Comments="RawSuite: Pick installer" />
-    <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="A newer version of RawSuite: Pick is already installed." />
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of RawSuite: Pick is already installed." />
     <MediaTemplate EmbedCab="yes" />
-    <!-- MsiNTSystemVersion, not VersionNT64: WiX v3 caps VersionNT64 at 603 (Win 8.1) in the package summary, so a >= 1000 check wrongly blocks Windows 10/11. ICE03 is suppressed in package-release.bat because its parser rejects formatted-version comparisons. -->
-    <Condition Message="This installer requires Windows 10 or later.">Installed OR (MsiNTSystemVersion &gt;= 10.0)</Condition>
+    <!-- CurrentMajorVersionNumber exists on Windows 10+ (VersionNT64 caps at 603 under msiexec.exe). -->
+    <Property Id="WIN10_OR_LATER">
+      <RegistrySearch Id="WinMajorVer" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentMajorVersionNumber" Type="raw" />
+    </Property>
+    <Condition Message="This installer requires Windows 10 or later.">Installed OR WIN10_OR_LATER</Condition>
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="DesktopFolder" Name="Desktop" />
@@ -62,7 +65,9 @@
         </File>
         <RegistryValue Root="HKCU" Key="Software\RawSuitePick" Name="InstallVersion" Type="string" Value="$(var.ReleaseVersion)" KeyPath="yes" />
         <RemoveFile Id="RemoveApplicationFolder" Directory="APPLICATIONFOLDER" Name="*" On="uninstall" />
+        <RemoveFolder Id="RemoveApplicationFolderDir" Directory="APPLICATIONFOLDER" On="uninstall" />
         <RemoveFile Id="RemoveProgramMenuDir" Directory="ProgramMenuDir" Name="*" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramMenuDirFolder" Directory="ProgramMenuDir" On="uninstall" />
       </Component>
       <Component Id="DocsFiles" Guid="{F35D335C-861E-4271-A654-8C4C7971BDFD}" Win64="yes">
         <RegistryValue Root="HKCU" Key="Software\RawSuitePick" Name="DocsInstalled" Type="string" Value="1" KeyPath="yes" />

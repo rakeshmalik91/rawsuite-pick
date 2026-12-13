@@ -2075,24 +2075,26 @@ impl RawSuitePickApp {
     }
 
     fn apply_associated_exts(&mut self, selected: Vec<String>) {
-        self.associated_extensions = Some(selected.clone());
         match win_shell::apply_file_type_selection(&selected) {
-            Ok(()) => self.set_toast("Updated file type associations.", false),
+            Ok(()) => {
+                self.associated_extensions = Some(selected);
+                self.set_toast("Updated file type associations.", false);
+            }
             Err(err) => self.set_toast(err, true),
         }
     }
 
-    fn start_update_check(&mut self) {
+    fn start_update_check(&mut self, repaint: Option<egui::Context>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         self.update_rx = Some(rx);
         self.update_busy = true;
         self.update_available = None;
         self.update_status = "Checking for updates...".to_string();
         self.last_update_check_unix = updater::now_unix();
-        updater::spawn_check(tx);
+        updater::spawn_check(tx, repaint);
     }
 
-    fn start_update_download(&mut self) {
+    fn start_update_download(&mut self, repaint: Option<egui::Context>) {
         let Some(release) = self.update_available.clone() else {
             return;
         };
@@ -2111,7 +2113,7 @@ impl RawSuitePickApp {
         self.update_rx = Some(rx);
         self.update_busy = true;
         self.update_status = format!("Downloading {file_name}...");
-        updater::spawn_download_with_progress(tx, url, file_name);
+        updater::spawn_download_with_progress(tx, url, file_name, repaint);
     }
 
     fn poll_update_events(&mut self, ctx: &egui::Context) {
@@ -2121,7 +2123,7 @@ impl RawSuitePickApp {
             if self.auto_check_updates
                 && now.saturating_sub(self.last_update_check_unix) >= 86_400
             {
-                self.start_update_check();
+                self.start_update_check(Some(ctx.clone()));
             }
         }
         let events: Vec<updater::UpdateEvent> = match &self.update_rx {

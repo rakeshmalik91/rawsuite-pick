@@ -763,14 +763,14 @@ impl RawSuitePickApp {
                                             .add_enabled(!self.update_busy, egui::Button::new("Check for updates now"))
                                             .clicked()
                                         {
-                                            self.start_update_check();
+                                            self.start_update_check(Some(ui.ctx().clone()));
                                         }
                                         if self.update_available.is_some()
                                             && ui
                                                 .add_enabled(!self.update_busy, egui::Button::new("Download & install update"))
                                                 .clicked()
                                         {
-                                            self.start_update_download();
+                                            self.start_update_download(Some(ui.ctx().clone()));
                                         }
                                     });
                                     if !self.update_status.is_empty() {

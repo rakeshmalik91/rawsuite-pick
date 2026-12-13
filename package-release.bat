@@ -103,7 +103,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "    $msiDir = New-Item -ItemType Directory -Force -Path (Join-Path $dist 'msi'); $wixobj = Join-Path $msiDir 'rawsuite-pick.wixobj';" ^
     "    $candleArgs = @('-nologo','-arch','x64',('-dProductVersion=' + $ver4),('-dReleaseVersion=' + $ver),('-dBinDir=' + (Join-Path $repo 'target\release')),('-dRepoDir=' + $repo),('-dLicenseRtf=' + (Join-Path $repo 'installer\license.rtf')));" ^
     "    & $candle @candleArgs -o $wixobj (Join-Path $repo 'installer\rawsuite-pick.wxs'); if ($LASTEXITCODE -ne 0) { throw 'WiX candle failed' };" ^
-    "    & $light -nologo -ext WixUIExtension -sice:ICE64 -sice:ICE03 -o $msiPath $wixobj; if ($LASTEXITCODE -ne 0) { throw 'WiX light failed' };" ^
+    "    & $light -nologo -ext WixUIExtension -o $msiPath $wixobj; if ($LASTEXITCODE -ne 0) { throw 'WiX light failed' };" ^
     "    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'installer\sign-msi.ps1') -MsiPath $msiPath; if ($LASTEXITCODE -ne 0) { throw 'MSI signing failed' };" ^
     "    Add-Content -Path $checksumPath -Value ((Get-FileHash $msiPath -Algorithm SHA256).Hash.ToLower() + '  ' + $msiName);" ^
     "    $releaseFiles += $msiPath;" ^
@@ -129,7 +129,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "  Write-Host ('Published release: ' + $title + ' (' + $ver + ')');" ^
     "}" ^
     "if ($env:PKG_REMOVE_OLDER -eq '1') {" ^
-    "  $localOld = @(Get-ChildItem -Path $dist -Filter 'rawsuite-pick-v*-win64.zip' -ErrorAction SilentlyContinue | Where-Object { $_ -and $_.Name -ne $zipName });" ^
+    "  $localOld = @(Get-ChildItem -Path $dist -Include 'rawsuite-pick-v*-win64.zip','rawsuite-pick-v*-win64.msi' -File -ErrorAction SilentlyContinue | Where-Object { $_ -and $_.Name -ne $zipName -and $_.Name -ne $msiName });" ^
     "  $remoteOld = @();" ^
     "  $remoteSkipped = ($env:PKG_NO_PUBLISH -eq '1');" ^
     "  if (-not $remoteSkipped) {" ^
