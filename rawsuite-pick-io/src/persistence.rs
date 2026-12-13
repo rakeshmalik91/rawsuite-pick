@@ -148,6 +148,12 @@ pub struct UserProfile {
     pub grouping_include_ungrouped: bool,
     #[serde(default)]
     pub export_settings: crate::export::ExportSettings,
+    /// Automatically check GitHub Releases for a newer version at startup (throttled to once a day).
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    /// Unix timestamp (seconds) of the last update check, for throttling automatic checks.
+    #[serde(default)]
+    pub last_update_check_unix: u64,
 }
 
 impl Default for UserProfile {
@@ -190,6 +196,8 @@ impl Default for UserProfile {
             grouping_custom_thresh: default_grouping_custom_thresh(),
             grouping_include_ungrouped: true,
             export_settings: crate::export::ExportSettings::default(),
+            auto_check_updates: true,
+            last_update_check_unix: 0,
         }
     }
 }

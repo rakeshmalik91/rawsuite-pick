@@ -43,7 +43,14 @@ With `--remove-older-releases` (off by default), after the new release is packag
 
 Outputs are written to `target\release\dist\`:
 - `rawsuite-pick-v<version>-win64.zip` (`rawsuite-pick.exe`, `README.md`, `LICENSE`)
-- `checksums.txt` (SHA-256 checksum)
+- `rawsuite-pick-v<version>-win64.msi` (per-user MSI installer, see below)
+- `checksums.txt` (SHA-256 checksums)
+
+### Windows MSI installer
+
+When WiX Toolset v3 (`light.exe`) is found — via `%WIX%\bin`, `%LOCALAPPDATA%\WiX\v3.14\bin`, `C:\Program Files (x86)\WiX Toolset v3.14\bin`, or `PATH` — the script also builds `rawsuite-pick-v<version>-win64.msi` from [`installer/rawsuite-pick.wxs`](../installer/rawsuite-pick.wxs) and attaches it to the GitHub release. Pass `--no-msi` to skip the MSI build. Without WiX the script warns and continues with the zip only.
+
+The MSI is a per-user install (no elevation) into `%LOCALAPPDATA%\RawSuitePick` with a Start Menu shortcut. Its feature tree lets the user choose **File type associations** and **Explorer context menu** features; both can be re-toggled later in the app's Preferences (Workspace tab). Date versions map to MSI ProductVersions as `(year-2000).month.day` (MSI major versions must be < 256); the full version string is recorded in the `InstallVersion` registry value the in-app updater reads. Update checks use the unauthenticated GitHub API when the repo is public and fall back to the authenticated GitHub CLI (`gh auth login`) for private repos.
 
 ## 4. Push & Publish to GitHub Releases
 

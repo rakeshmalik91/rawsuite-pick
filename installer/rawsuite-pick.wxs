@@ -1,0 +1,377 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  RawSuite: Pick installer (WiX v3). Built by package-release.bat via candle/light.exe.
+  Per-user install (no elevation). Registry integration is feature-scoped so it can be
+  toggled in the installer UI (and again later from the app settings).
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="RawSuite: Pick" Language="1033" Version="$(var.ProductVersion)" Manufacturer="RawSuite" UpgradeCode="{081B12EE-53CD-495E-9063-B08339E520C5}">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64" Description="RawSuite: Pick" Comments="RawSuite: Pick installer" />
+    <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="A newer version of RawSuite: Pick is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Condition Message="This installer requires Windows 10 or later.">Installed OR (VersionNT64 &gt;= 1000)</Condition>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="APPLICATIONFOLDER" Name="RawSuitePick">
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ProgramMenuDir" Name="RawSuitePick" />
+      </Directory>
+    </Directory>
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+
+    <Feature Id="MainProgram" Title="RawSuite: Pick" Level="1">
+      <ComponentGroupRef Id="MainComponents" />
+      <Feature Id="FileAssociations" Title="File type associations" Level="1">
+        <ComponentGroupRef Id="FileAssocComponents" />
+      </Feature>
+      <Feature Id="ContextMenu" Title="Explorer context menu" Level="1">
+        <ComponentGroupRef Id="ContextMenuComponents" />
+      </Feature>
+    </Feature>
+
+    <DirectoryRef Id="APPLICATIONFOLDER">
+      <Component Id="MainExecutable" Guid="{052A31CE-5612-49D5-8BD4-20432B6D6D67}" Win64="yes">
+        <File Id="PickExe" Name="rawsuite-pick.exe" Source="$(var.BinDir)\rawsuite-pick.exe" Checksum="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuDir" Name="RawSuitePick" WorkingDirectory="APPLICATIONFOLDER" />
+        </File>
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick" Name="InstallVersion" Type="string" Value="$(var.ReleaseVersion)" KeyPath="yes" />
+        <RemoveFile Id="RemoveApplicationFolder" Directory="APPLICATIONFOLDER" Name="*" On="uninstall" />
+        <RemoveFile Id="RemoveProgramMenuDir" Directory="ProgramMenuDir" Name="*" On="uninstall" />
+      </Component>
+      <Component Id="DocsFiles" Guid="{F35D335C-861E-4271-A654-8C4C7971BDFD}" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick" Name="DocsInstalled" Type="string" Value="1" KeyPath="yes" />
+        <File Id="ReadmeFile" Name="README.md" Source="$(var.RepoDir)\README.md" Checksum="yes" />
+        <File Id="LicenseFile" Name="LICENSE" Source="$(var.RepoDir)\LICENSE" Checksum="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <ComponentGroup Id="MainComponents">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="DocsFiles" />
+    </ComponentGroup>
+
+    <ComponentGroup Id="FileAssocComponents">
+      <Component Id="FileAssocProgId" Directory="APPLICATIONFOLDER" Guid="*" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\Classes\RawSuitePick" Type="string" Value="RawSuite: Pick" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\RawSuitePick\DefaultIcon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\RawSuitePick\shell\open\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities" Name="ApplicationName" Type="string" Value="RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities" Name="ApplicationDescription" Type="string" Value="Ultra-fast GPU-accelerated RAW &amp; image culling" />
+        <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="RawSuitePick" Type="string" Value="Software\RawSuitePick\Capabilities" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".jpg" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.jpg" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.jpg\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".jpeg" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.jpeg" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.jpeg\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".png" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.png" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.png\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".webp" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.webp" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.webp\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".tif" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.tif" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.tif\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".tiff" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.tiff" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.tiff\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".bmp" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.bmp" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.bmp\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".gif" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.gif" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.gif\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".ico" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.ico" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.ico\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".heic" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.heic" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.heic\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".heif" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.heif" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.heif\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".arw" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.arw" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.arw\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".cr2" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.cr2" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.cr2\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".cr3" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.cr3" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.cr3\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".crw" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.crw" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.crw\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".nef" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.nef" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.nef\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".nrw" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.nrw" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.nrw\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".raf" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.raf" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.raf\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".orf" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.orf" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.orf\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".ori" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.ori" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.ori\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".rw2" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.rw2" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.rw2\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".dng" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.dng" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.dng\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".pef" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.pef" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.pef\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".srw" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.srw" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.srw\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".erf" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.erf" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.erf\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".rwl" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.rwl" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.rwl\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".3fr" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.3fr" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.3fr\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".fff" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.fff" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.fff\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".iiq" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.iiq" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.iiq\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".kdc" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.kdc" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.kdc\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".mef" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mef" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mef\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".mos" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mos" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mos\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".mrw" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mrw" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mrw\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".x3f" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.x3f" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.x3f\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".mp4" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mp4" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mp4\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".mov" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mov" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mov\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".m4v" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.m4v" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.m4v\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".avi" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.avi" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.avi\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".mkv" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mkv" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mkv\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".webm" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.webm" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.webm\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".mts" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mts" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mts\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".m2ts" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.m2ts" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.m2ts\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".mpg" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mpg" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mpg\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".mpeg" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mpeg" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.mpeg\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".3gp" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.3gp" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.3gp\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".wmv" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.wmv" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.wmv\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".flv" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.flv" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.flv\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".vob" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.vob" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.vob\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\RawSuitePick\Capabilities\FileAssociations" Name=".ogv" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.ogv" Type="string" Value="RawSuitePick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.ogv\OpenWithProgids" Name="RawSuitePick" Type="string" Value="" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ContextMenuComponents">
+      <Component Id="FileContextMenu" Directory="APPLICATIONFOLDER" Guid="*" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.jpg\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.jpg\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.jpg\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.jpeg\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.jpeg\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.jpeg\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.png\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.png\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.png\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.webp\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.webp\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.webp\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.tif\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.tif\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.tif\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.tiff\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.tiff\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.tiff\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.bmp\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.bmp\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.bmp\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.gif\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.gif\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.gif\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.ico\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.ico\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.ico\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.heic\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.heic\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.heic\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.heif\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.heif\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.heif\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.arw\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.arw\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.arw\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.cr2\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.cr2\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.cr2\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.cr3\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.cr3\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.cr3\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.crw\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.crw\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.crw\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.nef\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.nef\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.nef\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.nrw\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.nrw\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.nrw\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.raf\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.raf\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.raf\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.orf\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.orf\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.orf\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.ori\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.ori\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.ori\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.rw2\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.rw2\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.rw2\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.dng\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.dng\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.dng\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.pef\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.pef\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.pef\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.srw\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.srw\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.srw\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.erf\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.erf\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.erf\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.rwl\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.rwl\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.rwl\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.3fr\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.3fr\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.3fr\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.fff\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.fff\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.fff\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.iiq\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.iiq\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.iiq\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.kdc\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.kdc\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.kdc\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mef\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mef\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mef\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mos\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mos\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mos\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mrw\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mrw\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mrw\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.x3f\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.x3f\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.x3f\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mp4\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mp4\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mp4\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mov\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mov\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mov\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.m4v\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.m4v\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.m4v\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.avi\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.avi\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.avi\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mkv\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mkv\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mkv\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.webm\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.webm\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.webm\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mts\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mts\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mts\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.m2ts\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.m2ts\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.m2ts\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mpg\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mpg\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mpg\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mpeg\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mpeg\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.mpeg\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.3gp\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.3gp\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.3gp\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.wmv\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.wmv\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.wmv\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.flv\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.flv\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.flv\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.vob\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.vob\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.vob\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.ogv\shell\RawSuitePickView" Type="string" Value="View in RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.ogv\shell\RawSuitePickView" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\SystemFileAssociations\.ogv\shell\RawSuitePickView\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+      </Component>
+      <Component Id="FolderContextMenu" Directory="APPLICATIONFOLDER" Guid="*" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\RawSuitePick" Type="string" Value="Open with RawSuite: Pick" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\RawSuitePick" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\RawSuitePick\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\Background\shell\RawSuitePick" Type="string" Value="Open with RawSuite: Pick" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\Background\shell\RawSuitePick" Name="Icon" Type="string" Value="[APPLICATIONFOLDER]rawsuite-pick.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\Background\shell\RawSuitePick\command" Type="string" Value="&quot;[APPLICATIONFOLDER]rawsuite-pick.exe&quot; &quot;%V&quot;" />
+      </Component>
+    </ComponentGroup>
+
+    <UIRef Id="WixUI_FeatureTree" />
+    <Property Id="WIXUI_INSTALLDIR" Value="APPLICATIONFOLDER" />
+  </Product>
+</Wix>

@@ -182,8 +182,14 @@ impl RawSuitePickApp {
                                     "Move all Flagged to Recycle Bin",
                                 ),
                                 ("Ctrl + Alt + Backspace", "Move all Unmarked to Recycle Bin"),
-                                ("E / G / C / S", "Loupe / Grid / 2-Up / Multi-Compare (up to 5)"),
-                                ("Shift + C / Shift + S", "Pin current photo to 2-Up / Multi-Compare"),
+                                (
+                                    "E / G / C / S",
+                                    "Loupe / Grid / 2-Up / Multi-Compare (up to 5)",
+                                ),
+                                (
+                                    "Shift + C / Shift + S",
+                                    "Pin current photo to 2-Up / Multi-Compare",
+                                ),
                                 (
                                     "Z / Double-click / F",
                                     "Toggle 1:1 (100%) zoom / Fit screen",
@@ -246,7 +252,7 @@ impl RawSuitePickApp {
                         ui.label(RichText::new("Rakesh Malik © 2026").strong().size(13.0));
                         ui.label(
                             RichText::new(
-                                "Co-authored by Gemini 4 Hydrogen & GitHub Copilot Fusion",
+                                "Co-authored by Gemini 4 Hydrogen, Meta Muse Ember 1.1 & GitHub Copilot Fusion",
                             )
                             .size(12.0)
                             .color(Color32::from_rgb(148, 163, 184)),
@@ -685,6 +691,94 @@ impl RawSuitePickApp {
                                             }
                                         }
                                     }
+                                    let mut file_ctx_menu_enabled = *self
+                                        .explorer_file_context_menu_enabled
+                                        .get_or_insert_with(win_shell::is_image_context_menu_registered);
+                                    if ui
+                                        .checkbox(
+                                            &mut file_ctx_menu_enabled,
+                                            "Add \"View in RawSuite: Pick\" to image and video file context menu",
+                                        )
+                                        .on_hover_text(
+                                            "Registers a Windows Explorer right-click entry on supported image and video files (current user, no admin required).",
+                                        )
+                                        .changed()
+                                    {
+                                        match win_shell::set_image_context_menu_registered(file_ctx_menu_enabled) {
+                                            Ok(()) => {
+                                                self.explorer_file_context_menu_enabled = Some(file_ctx_menu_enabled);
+                                                let msg = if file_ctx_menu_enabled {
+                                                    "Added \"View in RawSuite: Pick\" to file context menu."
+                                                } else {
+                                                    "Removed \"View in RawSuite: Pick\" from file context menu."
+                                                };
+                                                self.set_toast(msg, false);
+                                            }
+                                            Err(err) => {
+                                                self.set_toast(err, true);
+                                            }
+                                        }
+                                    }
+                                    let mut file_assoc_enabled = *self
+                                        .file_associations_enabled
+                                        .get_or_insert_with(win_shell::is_file_associated);
+                                    if ui
+                                        .checkbox(
+                                            &mut file_assoc_enabled,
+                                            "Associate supported image and video files with RawSuite: Pick",
+                                        )
+                                        .on_hover_text(
+                                            "Registers RawSuite: Pick as the default app for supported RAW, image, and video files (current user, no admin required).",
+                                        )
+                                        .changed()
+                                    {
+                                        match win_shell::set_file_associations_registered(file_assoc_enabled) {
+                                            Ok(()) => {
+                                                self.file_associations_enabled = Some(file_assoc_enabled);
+                                                let msg = if file_assoc_enabled {
+                                                    "Associated supported files with RawSuite: Pick."
+                                                } else {
+                                                    "Removed RawSuite: Pick file associations."
+                                                };
+                                                self.set_toast(msg, false);
+                                            }
+                                            Err(err) => {
+                                                self.set_toast(err, true);
+                                            }
+                                        }
+                                    }
+                                    ui.add_space(10.0);
+                                    ui.label(RichText::new("Software Updates").strong().size(13.0));
+                                    ui.add_space(4.0);
+                                    ui.checkbox(
+                                        &mut self.auto_check_updates,
+                                        "Automatically check for updates at startup",
+                                    )
+                                    .on_hover_text(
+                                        "Checks GitHub Releases at most once a day and notifies you when a newer version is available. Downloads only happen when you click below.",
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add_enabled(!self.update_busy, egui::Button::new("Check for updates now"))
+                                            .clicked()
+                                        {
+                                            self.start_update_check();
+                                        }
+                                        if self.update_available.is_some()
+                                            && ui
+                                                .add_enabled(!self.update_busy, egui::Button::new("Download & install update"))
+                                                .clicked()
+                                        {
+                                            self.start_update_download();
+                                        }
+                                    });
+                                    if !self.update_status.is_empty() {
+                                        ui.label(
+                                            RichText::new(&self.update_status)
+                                                .size(11.5)
+                                                .color(Color32::from_rgb(148, 163, 184)),
+                                        );
+                                    }
                                     ui.add_space(10.0);
                                     ui.label(RichText::new("Visible Panels").strong().size(13.0));
                                     ui.add_space(4.0);
@@ -900,9 +994,10 @@ impl RawSuitePickApp {
             }
             self.show_export_modal = open;
             if let Some((fmt, out_path)) = trigger_export
-                && self.export_current_to_path(ctx, fmt, &out_path) {
-                    self.show_export_modal = false;
-                }
+                && self.export_current_to_path(ctx, fmt, &out_path)
+            {
+                self.show_export_modal = false;
+            }
         }
     }
 }

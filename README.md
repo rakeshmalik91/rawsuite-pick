@@ -32,12 +32,12 @@ Engineered for instant, zero-glitch navigation and culling across **25,000+ 61 M
 
 ## Workspace Crates
 
-| Crate | Purpose |
-| :--- | :--- |
-| `rawsuite-pick-core` | Pure-Rust domain model, culling state (`CullFlag`, star ratings, `SCJ1` cache index), AI grouping/sharpness breakdown models, bounded memory budgets, and directional prefetch scheduling. |
-| `rawsuite-pick-io` | Seek-based embedded RAW preview extraction, on-demand full RAW demosaicing via `rawler`, EXIF/focus-point parsing, visual embeddings & ROI sharpness grouping, `.xmp` & AI cache persistence, EXIF-preserving export, and FFmpeg/FFprobe video thumbnails/frames. |
-| `rawsuite-pick-gpu` | Portable `wgpu` inspection pipeline with linear-light EV exposure trim, highlight/shadow clipping alerts (`J`), Sobel focus peaking (`K`), and RGB+Luma histogram computation. |
-| `rawsuite-pick-app` | `eframe`/`egui` single-instance, multi-tab desktop application with Grid (`G`), Loupe, 2-Up Compare (`C`), touch-friendly fullscreen, tactile culling controls, external app handoff, and system tray support. |
+| Crate                | Purpose                                                                                                                                                                                                                                                           |
+| :---------------------| :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `rawsuite-pick-core` | Pure-Rust domain model, culling state (`CullFlag`, star ratings, `SCJ1` cache index), AI grouping/sharpness breakdown models, bounded memory budgets, and directional prefetch scheduling.                                                                        |
+| `rawsuite-pick-io`   | Seek-based embedded RAW preview extraction, on-demand full RAW demosaicing via `rawler`, EXIF/focus-point parsing, visual embeddings & ROI sharpness grouping, `.xmp` & AI cache persistence, EXIF-preserving export, and FFmpeg/FFprobe video thumbnails/frames. |
+| `rawsuite-pick-gpu`  | Portable `wgpu` inspection pipeline with linear-light EV exposure trim, highlight/shadow clipping alerts (`J`), Sobel focus peaking (`K`), and RGB+Luma histogram computation.                                                                                    |
+| `rawsuite-pick-app`  | `eframe`/`egui` single-instance, multi-tab desktop application with Grid (`G`), Loupe, 2-Up Compare (`C`), touch-friendly fullscreen, tactile culling controls, external app handoff, and system tray support.                                                    |
 
 ## Build & Test
 
@@ -67,7 +67,7 @@ cargo run --release -p rawsuite-pick-app -- --no-splash "D:\Photos\Shoot-A"
 ## Authors
 
 - **Rakesh Malik**
-- Co-authored by **Gemini 4 Hydrogen** & **GitHub Copilot Fusion**
+- Co-authored by **Gemini 4 Hydrogen**, **Meta Muse Ember 1.1** & **GitHub Copilot Fusion**
 
 ## License
 

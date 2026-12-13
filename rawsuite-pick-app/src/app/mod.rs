@@ -59,6 +59,7 @@ mod tray;
 mod video;
 mod viewport;
 mod widgets;
+mod updater;
 mod win_shell;
 
 use widgets::*;
@@ -713,6 +714,15 @@ pub struct RawSuitePickApp {
     show_about_modal: bool,
     show_preferences_modal: bool,
     explorer_context_menu_enabled: Option<bool>,
+    explorer_file_context_menu_enabled: Option<bool>,
+    file_associations_enabled: Option<bool>,
+    auto_check_updates: bool,
+    last_update_check_unix: u64,
+    update_check_started: bool,
+    update_busy: bool,
+    update_rx: Option<Receiver<updater::UpdateEvent>>,
+    update_status: String,
+    update_available: Option<updater::ReleaseInfo>,
     egui_ctx: egui::Context,
     show_export_modal: bool,
     is_exporting: bool,
@@ -898,6 +908,8 @@ impl RawSuitePickApp {
         let thumb_double_click_app = profile.thumb_double_click_app;
         let load_full_res_on_zoom = profile.load_full_res_on_zoom;
         let swipe_navigation_enabled = profile.swipe_navigation_enabled;
+        let auto_check_updates = profile.auto_check_updates;
+        let last_update_check_unix = profile.last_update_check_unix;
         let section_open_states = profile.section_open_states.clone();
         let store_culling_data_in_working_folder = profile.store_culling_data_in_working_folder;
         let sort_mode = profile.sort_mode;
@@ -959,6 +971,15 @@ impl RawSuitePickApp {
             show_about_modal: false,
             show_preferences_modal: false,
             explorer_context_menu_enabled: None,
+            explorer_file_context_menu_enabled: None,
+            file_associations_enabled: None,
+            auto_check_updates,
+            last_update_check_unix,
+            update_check_started: false,
+            update_busy: false,
+            update_rx: None,
+            update_status: String::new(),
+            update_available: None,
             egui_ctx: cc.egui_ctx.clone(),
             show_export_modal: false,
             is_exporting: false,
@@ -1997,6 +2018,8 @@ impl RawSuitePickApp {
         next.section_open_states = self.section_open_states.clone();
         next.fullscreen_panels = self.fullscreen_panels.clone();
         next.store_culling_data_in_working_folder = self.store_culling_data_in_working_folder;
+        next.auto_check_updates = self.auto_check_updates;
+        next.last_update_check_unix = self.last_update_check_unix;
         next.sort_mode = self.sort_mode;
         next.grouping_mode = self.grouping_mode;
         next.grouping_burst_gap_ms = self.grouping_burst_gap_ms;
@@ -2034,6 +2057,134 @@ impl RawSuitePickApp {
             let _ = save_user_profile(&self.profile);
             self.profile_dirty = false;
             self.last_profile_save = Instant::now();
+        }
+    }
+
+    fn start_update_check(&mut self) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        self.update_rx = Some(rx);
+        self.update_busy = true;
+        self.update_available = None;
+        self.update_status = "Checking for updates...".to_string();
+        self.last_update_check_unix = updater::now_unix();
+        updater::spawn_check(tx);
+    }
+
+    fn start_update_download(&mut self) {
+        let Some(release) = self.update_available.clone() else {
+            return;
+        };
+        let url = release.msi_url.clone().or_else(|| release.zip_url.clone());
+        let Some(url) = url else {
+            let _ = open::that(&release.page_url);
+            return;
+        };
+        let file_name = url
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or("rawsuite-pick-update.msi")
+            .to_string();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        self.update_rx = Some(rx);
+        self.update_busy = true;
+        self.update_status = format!("Downloading {file_name}...");
+        updater::spawn_download_with_progress(tx, url, file_name);
+    }
+
+    fn poll_update_events(&mut self, ctx: &egui::Context) {
+        if !self.update_check_started {
+            self.update_check_started = true;
+            let now = updater::now_unix();
+            if self.auto_check_updates
+                && now.saturating_sub(self.last_update_check_unix) >= 86_400
+            {
+                self.start_update_check();
+            }
+        }
+        let events: Vec<updater::UpdateEvent> = match &self.update_rx {
+            Some(rx) => {
+                let mut drained = Vec::new();
+                while let Ok(event) = rx.try_recv() {
+                    drained.push(event);
+                }
+                drained
+            }
+            None => Vec::new(),
+        };
+        let received = !events.is_empty();
+        for event in events {
+            match event {
+                updater::UpdateEvent::Checking => {
+                    self.update_status = "Checking for updates...".to_string();
+                }
+                updater::UpdateEvent::Available(release) => {
+                    self.update_busy = false;
+                    self.update_status = format!(
+                        "Update available: {} ({})",
+                        release.name, release.version
+                    );
+                    let message = self.update_status.clone();
+                    self.update_available = Some(release);
+                    self.set_toast(message, false);
+                }
+                updater::UpdateEvent::UpToDate => {
+                    self.update_busy = false;
+                    self.update_status = format!(
+                        "You're up to date (version {}).",
+                        updater::current_version()
+                    );
+                }
+                updater::UpdateEvent::DownloadProgress(downloaded, total) => {
+                    self.update_status = if total > 0 {
+                        format!(
+                            "Downloading update... {:.1} / {:.1} MB",
+                            downloaded as f64 / 1_000_000.0,
+                            total as f64 / 1_000_000.0
+                        )
+                    } else {
+                        format!(
+                            "Downloading update... {:.1} MB",
+                            downloaded as f64 / 1_000_000.0
+                        )
+                    };
+                }
+                updater::UpdateEvent::Downloaded(path) => {
+                    self.update_busy = false;
+                    let is_msi = path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"));
+                    if is_msi {
+                        match updater::launch_msi(&path) {
+                            Ok(()) => {
+                                self.update_status =
+                                    "Installer launched. Close RawSuite: Pick to complete the update."
+                                        .to_string();
+                                self.set_toast(self.update_status.clone(), false);
+                            }
+                            Err(error) => {
+                                self.update_status = error.clone();
+                                self.set_toast(error, true);
+                            }
+                        }
+                    } else {
+                        self.update_status =
+                            "Downloaded the portable zip; opening the release page...".to_string();
+                        if let Some(release) = &self.update_available {
+                            let _ = open::that(&release.page_url);
+                        }
+                    }
+                }
+                updater::UpdateEvent::Failed(error) => {
+                    self.update_busy = false;
+                    self.update_status = error.clone();
+                    self.set_toast(error, true);
+                }
+            }
+        }
+        if received {
+            ctx.request_repaint();
         }
     }
 
@@ -3018,6 +3169,7 @@ impl eframe::App for RawSuitePickApp {
             tray.update(&ctx);
         }
         self.poll_background(&ctx);
+        self.poll_update_events(&ctx);
 
         if self.show_splash {
             self.handle_keyboard(&ctx, ctx.content_rect().size());
