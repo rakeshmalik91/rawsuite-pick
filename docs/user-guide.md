@@ -16,7 +16,7 @@ For deeper technical references, see:
 - **Single-Instance & Tabs:** Launching `rawsuite-pick <folder>` forwards folders to the running instance and opens them in tabs (`Ctrl+O` / `Ctrl+T` to open, `Ctrl+W` / middle-click / `×` to close, `Ctrl+Tab` / `Ctrl+Shift+Tab` to switch).
 - **Filtering & Sorting:** Filter by flag/star status (`All`, `Picked`, `Rejected`, `Unmarked`, `1★+`, etc.), sort by filename/date/rating, or search by filename.
 - **Keyboard Stepping:** `←` / `→` / `Space` to step, `PageUp` / `PageDown` to jump 10 photos, `Home` / `End` to jump to the start or end.
-- **Fullscreen (`F11`):** Hides fixed chrome and opens movable, resizable floating **Folders**, **Inspector**, **Filmstrip**, and **Workspaces** windows (`Esc` to exit).
+- **Fullscreen (`F11`):** Hides fixed chrome and opens a collapsible, movable **Controls** bar plus movable, resizable floating **Folders**, **Inspector**, **Filmstrip**, and **Workspaces** windows with configurable opacity in **Settings → Workspace** (`Esc` to exit).
 - **System Tray:** Minimizing hides the window to the system tray; click the tray icon to restore.
 
 ---
@@ -29,7 +29,7 @@ For deeper technical references, see:
 - **Right Inspector (`I`):**
   - Live RGB + Luminance histogram, Laplacian sharpness score bar, and clipping percentages.
   - Linear-light **EV exposure trim** slider, **Focus Peaking (`K`)**, and **Clipping Alerts (`J`)**.
-  - Full EXIF metadata, decode/GPU timing readout, and live RAM/VRAM telemetry.
+  - Grouped collapsible EXIF metadata (`Summary`, `Camera & Lens`, `Exposure & Metering`, `Image & Color`, `Date, GPS & Other`), decode/GPU timing readout, and live RAM/VRAM telemetry.
 - **Video Browsing:** Supported video formats appear in the filmstrip/grid with first-frame thumbnails and play silently in Loupe (via `ffmpeg` / `ffprobe` on `PATH` or `RAWSUITE_FFMPEG` / `RAWSUITE_FFPROBE`).
 
 ---
