@@ -1014,7 +1014,7 @@ impl RawSuitePickApp {
             allow_close_with_active_export: false,
             export_tx,
             export_rx,
-            prefs_tab: PrefsTab::ExternalEditors,
+            prefs_tab: PrefsTab::Workspace,
             rawsuite_develop_path_buf,
             rawsuite_starstacker_path_buf,
             lightroom_path_buf,

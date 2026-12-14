@@ -309,8 +309,8 @@ impl RawSuitePickApp {
                             );
                             ui.add_space(4.0);
                             for (tab, label) in [
-                                (PrefsTab::ExternalEditors, "External Editors"),
                                 (PrefsTab::Workspace, "Workspace"),
+                                (PrefsTab::ExternalEditors, "External Editors"),
                                 (PrefsTab::FileAssociations, "File Associations"),
                                 (PrefsTab::Updates, "Updates"),
                             ] {
