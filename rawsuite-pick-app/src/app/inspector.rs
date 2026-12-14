@@ -109,62 +109,175 @@ impl RawSuitePickApp {
                 .default_open(file_exif_open)
                 .show(ui, |ui| {
                     if let Some(entry) = &selected_entry {
-                        egui::Grid::new("exif_meta_grid")
-                            .num_columns(2)
-                            .spacing([8.0, 4.0])
+                        egui::CollapsingHeader::new(RichText::new("Summary").strong().size(11.5))
+                            .id_salt("pick_exif_grp_summary")
+                            .default_open(true)
                             .show(ui, |ui| {
-                                kv_row(ui, "File", &entry.file_name);
-                                kv_row(
-                                    ui,
-                                    "Type",
-                                    if entry.is_video {
-                                        "Video"
-                                    } else if entry.is_raw {
-                                        "RAW Camera"
-                                    } else {
-                                        "Standard Image"
-                                    },
-                                );
-                                kv_row(
-                                    ui,
-                                    "Size",
-                                    &format!("{:.2} MB", entry.file_size as f64 / (1024.0 * 1024.0)),
-                                );
-                                if let Some(frame) = &self.current_frame
-                                    && frame.path == entry.path {
+                                egui::Grid::new("exif_meta_grid")
+                                    .num_columns(2)
+                                    .spacing([8.0, 4.0])
+                                    .striped(true)
+                                    .show(ui, |ui| {
+                                        kv_row(ui, "File", &entry.file_name);
                                         kv_row(
                                             ui,
-                                            "Dims",
-                                            &format!("{} × {} px", frame.source_width, frame.source_height),
+                                            "Type",
+                                            if entry.is_video {
+                                                "Video"
+                                            } else if entry.is_raw {
+                                                "RAW Camera"
+                                            } else {
+                                                "Standard Image"
+                                            },
                                         );
                                         kv_row(
                                             ui,
-                                            "Pipeline",
-                                            &format!("{} ({:.0} ms)", frame.source_kind, frame.decode_ms),
+                                            "Size",
+                                            &format!(
+                                                "{:.2} MB",
+                                                entry.file_size as f64 / (1024.0 * 1024.0)
+                                            ),
                                         );
-                                    }
-                                if let Some(cam) = &entry.exif.camera_model {
-                                    kv_row(ui, "Camera", cam);
-                                }
-                                if let Some(lens) = &entry.exif.lens_model {
-                                    kv_row(ui, "Lens", lens);
-                                }
-                                if let Some(fl) = entry.exif.focal_length_mm {
-                                    kv_row(ui, "Focal", &format!("{fl:.0} mm"));
-                                }
-                                if let Some(fnum) = entry.exif.aperture_f {
-                                    kv_row(ui, "Aperture", &format!("f/{fnum:.1}"));
-                                }
-                                if let Some(shutter) = &entry.exif.shutter_speed {
-                                    kv_row(ui, "Shutter", shutter);
-                                }
-                                if let Some(iso) = entry.exif.iso {
-                                    kv_row(ui, "ISO", &format!("{iso}"));
-                                }
-                                if let Some(dt) = &entry.exif.capture_time {
-                                    kv_row(ui, "Captured", dt);
-                                }
+                                        if let Some(frame) = &self.current_frame
+                                            && frame.path == entry.path
+                                        {
+                                            kv_row(
+                                                ui,
+                                                "Dims",
+                                                &format!(
+                                                    "{} × {} px",
+                                                    frame.source_width, frame.source_height
+                                                ),
+                                            );
+                                            kv_row(
+                                                ui,
+                                                "Pipeline",
+                                                &format!(
+                                                    "{} ({:.0} ms)",
+                                                    frame.source_kind, frame.decode_ms
+                                                ),
+                                            );
+                                        }
+                                        let cam = format!(
+                                            "{} {}",
+                                            entry.exif.camera_make.as_deref().unwrap_or(""),
+                                            entry.exif.camera_model.as_deref().unwrap_or("")
+                                        )
+                                        .trim()
+                                        .to_string();
+                                        if !cam.is_empty() {
+                                            kv_row(ui, "Camera", &cam);
+                                        }
+                                        if let Some(lens) = &entry.exif.lens_model {
+                                            kv_row(ui, "Lens", lens);
+                                        }
+                                        if let Some(fl) = entry.exif.focal_length_mm {
+                                            kv_row(ui, "Focal", &format!("{fl:.1} mm"));
+                                        }
+                                        if let Some(fnum) = entry.exif.aperture_f {
+                                            kv_row(ui, "Aperture", &format!("f/{fnum:.1}"));
+                                        }
+                                        if let Some(shutter) = &entry.exif.shutter_speed {
+                                            kv_row(ui, "Shutter", shutter);
+                                        }
+                                        if let Some(iso) = entry.exif.iso {
+                                            kv_row(ui, "ISO", &format!("{iso}"));
+                                        }
+                                        if let Some(dt) = &entry.exif.capture_time {
+                                            kv_row(ui, "Captured", dt);
+                                        }
+                                        if let Some(fp) = &entry.exif.focus_point {
+                                            kv_row(
+                                                ui,
+                                                "Focus Point",
+                                                &format!("({:.3}, {:.3})", fp.norm_x, fp.norm_y),
+                                            );
+                                        }
+                                    });
                             });
+
+                        let mut camera_tags = Vec::new();
+                        let mut exposure_tags = Vec::new();
+                        let mut image_tags = Vec::new();
+                        let mut other_tags = Vec::new();
+                        for (k, v) in &entry.exif.exif_fields {
+                            let kl = k.to_ascii_lowercase();
+                            if kl.contains("make")
+                                || kl.contains("model")
+                                || kl.contains("lens")
+                                || kl.contains("focal")
+                                || kl.contains("software")
+                                || kl.contains("serial")
+                                || kl.contains("firmware")
+                                || kl.contains("body")
+                            {
+                                camera_tags.push((k.as_str(), v.as_str()));
+                            } else if kl.contains("exposure")
+                                || kl.contains("fnumber")
+                                || kl.contains("aperture")
+                                || kl.contains("shutter")
+                                || kl.contains("iso")
+                                || kl.contains("sensitivity")
+                                || kl.contains("metering")
+                                || kl.contains("whitebalance")
+                                || kl.contains("flash")
+                                || kl.contains("gain")
+                                || kl.contains("contrast")
+                                || kl.contains("saturation")
+                                || kl.contains("sharpness")
+                                || kl.contains("lightsource")
+                                || kl.contains("scene")
+                                || kl.contains("brightness")
+                            {
+                                exposure_tags.push((k.as_str(), v.as_str()));
+                            } else if kl.contains("width")
+                                || kl.contains("length")
+                                || kl.contains("bits")
+                                || kl.contains("compression")
+                                || kl.contains("color")
+                                || kl.contains("photometric")
+                                || kl.contains("orientation")
+                                || kl.contains("resolution")
+                                || kl.contains("samples")
+                                || kl.contains("planar")
+                                || kl.contains("cfa")
+                                || kl.contains("tile")
+                                || kl.contains("strip")
+                            {
+                                image_tags.push((k.as_str(), v.as_str()));
+                            } else {
+                                other_tags.push((k.as_str(), v.as_str()));
+                            }
+                        }
+
+                        for (group_id, title, rows) in [
+                            ("pick_exif_grp_camera", "Camera & Lens", camera_tags),
+                            ("pick_exif_grp_exposure", "Exposure & Metering", exposure_tags),
+                            ("pick_exif_grp_image", "Image & Color", image_tags),
+                            ("pick_exif_grp_other", "Date, GPS & Other", other_tags),
+                        ] {
+                            if rows.is_empty() {
+                                continue;
+                            }
+                            egui::CollapsingHeader::new(
+                                RichText::new(format!("{title} ({})", rows.len()))
+                                    .strong()
+                                    .size(11.5),
+                            )
+                            .id_salt(group_id)
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                egui::Grid::new(format!("{group_id}_grid"))
+                                    .num_columns(2)
+                                    .spacing([8.0, 3.0])
+                                    .striped(true)
+                                    .show(ui, |ui| {
+                                        for (k, v) in rows {
+                                            kv_row(ui, k, v);
+                                        }
+                                    });
+                            });
+                        }
                     } else {
                         ui.label(
                             RichText::new("No file selected")

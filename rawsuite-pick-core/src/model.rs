@@ -187,6 +187,8 @@ pub struct ExifSummary {
     pub raw_dimensions: Option<(u32, u32)>,
     #[serde(default)]
     pub focus_point: Option<FocusPoint>,
+    #[serde(default)]
+    pub exif_fields: Vec<(String, String)>,
 }
 
 /// Precomputed RGB + Luminance histogram and sharpness/clipping diagnostics.

@@ -189,6 +189,24 @@ pub fn populate_summary_from_kamadak(exif: &exif::Exif, summary: &mut ExifSummar
         summary.capture_subsec_ms = parse_subsec_ms(&clean_exif_string(&f.display_value().to_string()));
     }
     summary.focus_point = crate::focus_point::extract_focus_point(exif, summary.orientation_tag);
+
+    for f in exif.fields() {
+        if f.ifd_num != In::PRIMARY {
+            continue;
+        }
+        let tag_name = f.tag.to_string();
+        if tag_name == "MakerNote" {
+            continue;
+        }
+        let val = clean_exif_string(&f.display_value().with_unit(exif).to_string());
+        if val.is_empty() || val.len() > 160 {
+            continue;
+        }
+        if !summary.exif_fields.iter().any(|(k, _)| k == &tag_name) {
+            summary.exif_fields.push((tag_name, val));
+        }
+    }
+    summary.exif_fields.sort_by(|a, b| a.0.cmp(&b.0));
 }
 
 fn parse_subsec_ms(s: &str) -> Option<u16> {
