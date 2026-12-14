@@ -44,6 +44,12 @@ fn default_grouping_custom_thresh() -> f32 {
     0.90
 }
 
+pub const DEFAULT_FULLSCREEN_PANEL_OPACITY: f32 = 0.85;
+
+fn default_fullscreen_panel_opacity() -> f32 {
+    DEFAULT_FULLSCREEN_PANEL_OPACITY
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThumbDoubleClickTarget {
     #[default]
@@ -133,6 +139,8 @@ pub struct UserProfile {
     pub section_open_states: BTreeMap<String, bool>,
     #[serde(default)]
     pub fullscreen_panels: FullscreenPanelsState,
+    #[serde(default = "default_fullscreen_panel_opacity")]
+    pub fullscreen_panel_opacity: f32,
     #[serde(default = "default_true")]
     pub store_culling_data_in_working_folder: bool,
     #[serde(default)]
@@ -196,6 +204,7 @@ impl Default for UserProfile {
             swipe_navigation_enabled: false,
             section_open_states: BTreeMap::new(),
             fullscreen_panels: FullscreenPanelsState::default(),
+            fullscreen_panel_opacity: default_fullscreen_panel_opacity(),
             store_culling_data_in_working_folder: true,
             grouping_mode: GroupingMode::BurstAndVisualSimilarity,
             grouping_burst_gap_ms: default_grouping_burst_gap_ms(),
@@ -874,6 +883,9 @@ mod tests {
         let legacy: UserProfile = serde_json::from_str("{}").expect("empty profile");
         assert_eq!(legacy.fullscreen_panels, FullscreenPanelsState::default());
         assert!(!legacy.fullscreen_panels.inspector.open);
+        assert!(
+            (legacy.fullscreen_panel_opacity - DEFAULT_FULLSCREEN_PANEL_OPACITY).abs() < 1e-6
+        );
 
         let mut profile = UserProfile::default();
         profile.fullscreen_panels.folders = FullscreenPanelGeometry {
@@ -882,9 +894,11 @@ mod tests {
             size: Some([310.0, 480.0]),
         };
         profile.fullscreen_panels.inspector.open = true;
+        profile.fullscreen_panel_opacity = 0.65;
         let json = serde_json::to_string(&profile).expect("serialize");
         let restored: UserProfile = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(restored.fullscreen_panels, profile.fullscreen_panels);
+        assert!((restored.fullscreen_panel_opacity - 0.65).abs() < 1e-6);
     }
 
     #[test]

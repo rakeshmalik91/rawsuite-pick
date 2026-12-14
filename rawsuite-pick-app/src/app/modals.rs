@@ -852,6 +852,39 @@ impl RawSuitePickApp {
                                     {
                                         self.trigger_current_decode();
                                     }
+                                    ui.add_space(6.0);
+                                    let mut opacity_pct =
+                                        (self.profile.fullscreen_panel_opacity.clamp(0.2, 1.0)
+                                            * 100.0)
+                                            .round();
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(
+                                                    &mut opacity_pct,
+                                                    20.0..=100.0,
+                                                )
+                                                .step_by(5.0)
+                                                .suffix("%")
+                                                .text("Fullscreen floating panel opacity"),
+                                            )
+                                            .changed()
+                                        {
+                                            self.profile.fullscreen_panel_opacity =
+                                                (opacity_pct / 100.0).clamp(0.2, 1.0);
+                                            self.profile_dirty = true;
+                                        }
+                                        if (self.profile.fullscreen_panel_opacity
+                                            - rawsuite_pick_io::persistence::DEFAULT_FULLSCREEN_PANEL_OPACITY)
+                                            .abs()
+                                            > 0.005
+                                            && ui.small_button("Reset").clicked()
+                                        {
+                                            self.profile.fullscreen_panel_opacity =
+                                                rawsuite_pick_io::persistence::DEFAULT_FULLSCREEN_PANEL_OPACITY;
+                                            self.profile_dirty = true;
+                                        }
+                                    });
                                     ui.add_space(10.0);
                                     ui.label(RichText::new("Windows Explorer Integration").strong().size(13.0));
                                     ui.add_space(4.0);

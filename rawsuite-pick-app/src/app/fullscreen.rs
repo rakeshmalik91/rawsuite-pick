@@ -7,14 +7,18 @@ impl RawSuitePickApp {
     }
 
     fn render_fullscreen_controls(&mut self, ctx: &egui::Context) {
+        let overlay_alpha = fullscreen_overlay_alpha(self.profile.fullscreen_panel_opacity);
         egui::Area::new(egui::Id::unique("pick_fullscreen_top_controls"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 10.0))
             .show(ctx, |ui| {
                 ui.set_max_width((ctx.content_rect().width() - 20.0).max(280.0));
                 egui::Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(12, 16, 25, 238))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(56, 70, 92)))
+                    .fill(Color32::from_rgba_unmultiplied(12, 16, 25, overlay_alpha))
+                    .stroke(Stroke::new(
+                        1.0,
+                        Color32::from_rgba_unmultiplied(56, 70, 92, overlay_alpha),
+                    ))
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
@@ -111,8 +115,11 @@ impl RawSuitePickApp {
             .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -12.0))
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(12, 16, 25, 238))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(56, 70, 92)))
+                    .fill(Color32::from_rgba_unmultiplied(12, 16, 25, overlay_alpha))
+                    .stroke(Stroke::new(
+                        1.0,
+                        Color32::from_rgba_unmultiplied(56, 70, 92, overlay_alpha),
+                    ))
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
@@ -219,6 +226,7 @@ impl RawSuitePickApp {
         let right = (screen.right() - 330.0).max(left);
         let bottom = (screen.bottom() - 250.0).max(screen.top() + 80.0);
         let tabs_left = (screen.center().x - 210.0).max(left);
+        let opacity = self.profile.fullscreen_panel_opacity;
 
         let mut folders_geo = self.fullscreen_panels.folders;
         show_persisted_fullscreen_window(
@@ -231,6 +239,7 @@ impl RawSuitePickApp {
                 default_size: Vec2::new(290.0, 460.0),
             },
             &mut folders_geo,
+            opacity,
             |ui| self.render_folder_tree_panel(ui, ctx),
         );
         self.fullscreen_panels.folders = folders_geo;
@@ -246,6 +255,7 @@ impl RawSuitePickApp {
                 default_size: Vec2::new(310.0, 500.0),
             },
             &mut inspector_geo,
+            opacity,
             |ui| self.render_right_inspector(ui),
         );
         self.fullscreen_panels.inspector = inspector_geo;
@@ -261,6 +271,7 @@ impl RawSuitePickApp {
                 default_size: Vec2::new((screen.width() * 0.6).clamp(320.0, 900.0), 220.0),
             },
             &mut filmstrip_geo,
+            opacity,
             |ui| self.render_filmstrip(ui),
         );
         self.fullscreen_panels.filmstrip = filmstrip_geo;
@@ -276,6 +287,7 @@ impl RawSuitePickApp {
                 default_size: Vec2::new(420.0, 120.0),
             },
             &mut tabs_geo,
+            opacity,
             |ui| self.render_tab_bar(ui, ctx),
         );
         self.fullscreen_panels.tabs = tabs_geo;
@@ -297,10 +309,27 @@ fn clamp_window_pos(pos: [f32; 2], screen: Rect) -> Pos2 {
     )
 }
 
+fn fullscreen_overlay_alpha(opacity: f32) -> u8 {
+    (opacity.clamp(0.2, 1.0) * 255.0).round() as u8
+}
+
+fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
+
+fn fullscreen_window_frame(ctx: &egui::Context, opacity: f32) -> egui::Frame {
+    let mut frame = egui::Frame::window(&ctx.global_style());
+    let alpha = fullscreen_overlay_alpha(opacity);
+    frame.fill = with_alpha(frame.fill, alpha);
+    frame.stroke.color = with_alpha(frame.stroke.color, alpha);
+    frame
+}
+
 fn show_persisted_fullscreen_window(
     ctx: &egui::Context,
     spec: FullscreenWindowSpec<'_>,
     state: &mut FullscreenPanelGeometry,
+    opacity: f32,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
     let mut open = state.open;
@@ -312,15 +341,24 @@ fn show_persisted_fullscreen_window(
         .size
         .map(|[w, h]| Vec2::new(w.max(120.0), h.max(80.0)))
         .unwrap_or(spec.default_size);
+    let alpha = fullscreen_overlay_alpha(opacity);
 
     if let Some(ir) = egui::Window::new(spec.title)
         .id(egui::Id::unique(spec.id))
+        .frame(fullscreen_window_frame(ctx, opacity))
         .default_pos(init_pos)
         .default_size(init_size)
         .resizable(true)
         .movable(true)
         .open(&mut open)
-        .show(ctx, add_contents)
+        .show(ctx, |ui| {
+            let visuals = ui.visuals_mut();
+            visuals.window_fill = with_alpha(visuals.window_fill, alpha);
+            visuals.panel_fill = with_alpha(visuals.panel_fill, alpha);
+            visuals.faint_bg_color = with_alpha(visuals.faint_bg_color, alpha);
+            visuals.extreme_bg_color = with_alpha(visuals.extreme_bg_color, alpha);
+            add_contents(ui);
+        })
     {
         let rect = ir.response.rect;
         state.pos = Some([rect.min.x, rect.min.y]);
@@ -375,5 +413,13 @@ mod tests {
         );
         let tiny = Rect::from_min_max(Pos2::new(10.0, 20.0), Pos2::new(50.0, 40.0));
         assert_eq!(clamp_window_pos([999.0, 999.0], tiny), Pos2::new(10.0, 20.0));
+    }
+
+    #[test]
+    fn fullscreen_overlay_alpha_clamps_to_supported_range() {
+        assert_eq!(fullscreen_overlay_alpha(0.0), 51);
+        assert_eq!(fullscreen_overlay_alpha(0.85), 217);
+        assert_eq!(fullscreen_overlay_alpha(1.0), 255);
+        assert_eq!(fullscreen_overlay_alpha(1.5), 255);
     }
 }
