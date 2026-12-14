@@ -10,7 +10,8 @@ impl RawSuitePickApp {
         let mut req_trash: Option<TrashBatchKind> = None;
         let mut copy_dest: Option<PathBuf> = None;
 
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
+            .auto_shrink([false, true])
             .wheel_scroll_multiplier(Vec2::new(1.0, 10.0))
             .show(ui, |ui| {
             ui.heading(RichText::new("Inspector").size(15.0));
@@ -113,9 +114,11 @@ impl RawSuitePickApp {
                             .id_salt("pick_exif_grp_summary")
                             .default_open(true)
                             .show(ui, |ui| {
+                                let summary_col_w = (ui.available_width() * 0.62).max(110.0);
                                 egui::Grid::new("exif_meta_grid")
                                     .num_columns(2)
                                     .spacing([8.0, 4.0])
+                                    .max_col_width(summary_col_w)
                                     .striped(true)
                                     .show(ui, |ui| {
                                         kv_row(ui, "File", &entry.file_name);
@@ -267,9 +270,11 @@ impl RawSuitePickApp {
                             .id_salt(group_id)
                             .default_open(false)
                             .show(ui, |ui| {
+                                let max_col_w = (ui.available_width() * 0.62).max(110.0);
                                 egui::Grid::new(format!("{group_id}_grid"))
                                     .num_columns(2)
                                     .spacing([8.0, 3.0])
+                                    .max_col_width(max_col_w)
                                     .striped(true)
                                     .show(ui, |ui| {
                                         for (k, v) in rows {

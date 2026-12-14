@@ -103,15 +103,21 @@ pub(super) fn draw_histogram(ui: &mut egui::Ui, stats: &ImageStats) {
 }
 
 pub(super) fn kv_row(ui: &mut egui::Ui, k: &str, v: &str) {
-    ui.label(
-        RichText::new(k)
-            .size(11.5)
-            .color(Color32::from_rgb(148, 163, 184)),
+    ui.add(
+        egui::Label::new(
+            RichText::new(k)
+                .size(11.5)
+                .color(Color32::from_rgb(148, 163, 184)),
+        )
+        .wrap(),
     );
-    ui.label(
-        RichText::new(v)
-            .size(11.5)
-            .color(Color32::from_rgb(226, 232, 240)),
+    ui.add(
+        egui::Label::new(
+            RichText::new(v)
+                .size(11.5)
+                .color(Color32::from_rgb(226, 232, 240)),
+        )
+        .wrap(),
     );
     ui.end_row();
 }
