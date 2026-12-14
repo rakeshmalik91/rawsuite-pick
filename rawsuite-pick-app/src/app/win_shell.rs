@@ -428,18 +428,31 @@ pub(super) fn apply_file_type_selection(selected: &[String]) -> Result<(), Strin
     let cmd = format!("\"{exe_str}\" \"%1\"");
     let prog_key = format!(r"Software\Classes\{PICK_PROG_ID}");
     let capabilities = format!(r"Software\{PICK_PROG_ID}\Capabilities");
+    let app_key = r"Software\Classes\Applications\rawsuite-pick.exe";
 
     if selected.is_empty() {
         for ext in all_supported_exts() {
             set_ext_integration(ext, false, &icon, &cmd)?;
         }
         reg_delete_tree(&prog_key);
+        reg_delete_tree(app_key);
         reg_delete_tree(&format!(r"Software\{PICK_PROG_ID}"));
         reg_delete_value(r"Software\RegisteredApplications", PICK_PROG_ID);
     } else {
         reg_write_sz(&prog_key, None, "RawSuite: Pick")?;
+        reg_write_sz(&prog_key, Some("FriendlyTypeName"), "RawSuite: Pick Image")?;
         reg_write_sz(&format!(r"{prog_key}\DefaultIcon"), None, &icon)?;
+        reg_write_sz(
+            &format!(r"{prog_key}\shell\open"),
+            Some("FriendlyAppName"),
+            "RawSuite: Pick",
+        )?;
         reg_write_sz(&format!(r"{prog_key}\shell\open\command"), None, &cmd)?;
+
+        reg_write_sz(app_key, Some("FriendlyAppName"), "RawSuite: Pick")?;
+        reg_write_sz(&format!(r"{app_key}\DefaultIcon"), None, &icon)?;
+        reg_write_sz(&format!(r"{app_key}\shell\open\command"), None, &cmd)?;
+
         reg_write_sz(&capabilities, Some("ApplicationName"), "RawSuite: Pick")?;
         reg_write_sz(
             &capabilities,
@@ -459,6 +472,18 @@ pub(super) fn apply_file_type_selection(selected: &[String]) -> Result<(), Strin
     Ok(())
 }
 
+pub(super) fn open_windows_default_apps() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        open::that("ms-settings:defaultapps")
+            .map_err(|error| format!("Could not open Windows Default Apps: {error}"))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Windows Default Apps is only supported on Windows.".to_string())
+    }
+}
+
 #[cfg(not(windows))]
 pub(super) fn apply_file_type_selection(_selected: &[String]) -> Result<(), String> {
     Err("File associations are only supported on Windows.".to_string())
@@ -472,10 +497,12 @@ fn set_ext_integration(
     cmd: &str,
 ) -> Result<(), String> {
     let capabilities = format!(r"Software\{PICK_PROG_ID}\Capabilities\FileAssociations");
+    let supported_types = r"Software\Classes\Applications\rawsuite-pick.exe\SupportedTypes";
     let ctx_base =
         format!(r"Software\Classes\SystemFileAssociations\{ext}\shell\RawSuitePickView");
     if enable {
         reg_write_sz(&capabilities, Some(ext), PICK_PROG_ID)?;
+        reg_write_sz(supported_types, Some(ext), "")?;
         reg_write_sz(&format!(r"Software\Classes\{ext}"), None, PICK_PROG_ID)?;
         reg_write_sz(
             &format!(r"Software\Classes\{ext}\OpenWithProgids"),
@@ -494,6 +521,7 @@ fn set_ext_integration(
             &format!(r"Software\Classes\{ext}\OpenWithProgids"),
             PICK_PROG_ID,
         );
+        reg_delete_value(supported_types, ext);
         reg_delete_value(&capabilities, ext);
         reg_delete_tree(&ctx_base);
     }

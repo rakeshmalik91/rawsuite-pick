@@ -831,7 +831,7 @@ impl RawSuitePickApp {
                                     ui.label(RichText::new("File Types").strong().size(13.0));
                                     ui.label(
                                         RichText::new(
-                                            "Checked types register RawSuite: Pick in Windows (Open With, Default Apps, and \"View in RawSuite: Pick\" in Explorer's right-click menu). Changes apply immediately.",
+                                            "Checked types register RawSuite: Pick in Windows (Open With, Default Apps, and \"View in RawSuite: Pick\" under Show more options in Windows 11 Explorer). Windows prevents apps from overriding existing defaults — use Open Windows Default Apps (or Open with -> Always) if another app still opens a type.",
                                         )
                                         .size(11.5)
                                         .color(Color32::from_rgb(148, 163, 184)),
@@ -885,12 +885,25 @@ impl RawSuitePickApp {
                                             }
                                         });
                                     ui.add_space(6.0);
-                                    let apply_clicked = ui
-                                        .button("Apply to Windows")
-                                        .on_hover_text(
-                                            "Re-write the checked file-type associations and context-menu entries to Windows.",
-                                        )
-                                        .clicked();
+                                    let mut apply_clicked = false;
+                                    ui.horizontal(|ui| {
+                                        apply_clicked = ui
+                                            .button("Apply to Windows")
+                                            .on_hover_text(
+                                                "Re-write the checked file-type associations and context-menu entries to Windows.",
+                                            )
+                                            .clicked();
+                                        if ui
+                                            .button("Open Windows Default Apps")
+                                            .on_hover_text(
+                                                "Open Windows Settings -> Default Apps to assign RawSuite: Pick for extensions already claimed by another app.",
+                                            )
+                                            .clicked()
+                                            && let Err(err) = win_shell::open_windows_default_apps()
+                                        {
+                                            self.set_toast(err, true);
+                                        }
+                                    });
                                     if selected != selected_before || apply_clicked {
                                         let ordered: Vec<String> = win_shell::all_supported_exts()
                                             .into_iter()
@@ -898,6 +911,12 @@ impl RawSuitePickApp {
                                             .map(|ext| ext.to_string())
                                             .collect();
                                         self.apply_associated_exts(ordered);
+                                        if apply_clicked {
+                                            self.set_toast(
+                                                "Registered checked types with Windows. Use Default Apps if another app still owns an extension.",
+                                                false,
+                                            );
+                                        }
                                     }
                                 }
                                 PrefsTab::Updates => {
