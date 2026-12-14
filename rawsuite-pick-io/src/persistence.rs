@@ -64,6 +64,8 @@ pub enum ThumbDoubleClickTarget {
 #[serde(default)]
 pub struct FullscreenPanelGeometry {
     pub open: bool,
+    #[serde(default)]
+    pub collapsed: bool,
     pub pos: Option<[f32; 2]>,
     pub size: Option<[f32; 2]>,
 }
@@ -77,6 +79,8 @@ pub struct FullscreenPanelsState {
     pub filmstrip: FullscreenPanelGeometry,
     pub tabs: FullscreenPanelGeometry,
     pub controls_pos: Option<[f32; 2]>,
+    #[serde(default)]
+    pub controls_collapsed: bool,
 }
 
 /// Global user profile stored in the user's home directory (`~/.rawsuite-pick/profile.json`).
@@ -88,6 +92,8 @@ pub struct UserProfile {
     pub window_pos: Option<[f32; 2]>,
     #[serde(default = "default_true")]
     pub maximized: bool,
+    #[serde(default)]
+    pub fullscreen: bool,
     #[serde(default = "default_true")]
     pub show_tab_bar: bool,
     #[serde(default = "default_true")]
@@ -179,6 +185,7 @@ impl Default for UserProfile {
             window_size: default_window_size(),
             window_pos: None,
             maximized: true,
+            fullscreen: false,
             show_tab_bar: true,
             show_top_toolbar: true,
             show_filmstrip: true,
@@ -1072,6 +1079,7 @@ mod tests {
         let mut profile = UserProfile::default();
         profile.fullscreen_panels.folders = FullscreenPanelGeometry {
             open: true,
+            collapsed: true,
             pos: Some([24.0, 96.0]),
             size: Some([310.0, 480.0]),
         };

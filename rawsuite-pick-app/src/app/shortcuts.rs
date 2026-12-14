@@ -262,9 +262,19 @@ impl RawSuitePickApp {
         } else if input.key_pressed(egui::Key::J) {
             self.inspection.show_clipping = !self.inspection.show_clipping;
         } else if input.key_pressed(egui::Key::I) {
-            self.show_inspector = !self.show_inspector;
+            if self.is_fullscreen {
+                self.fullscreen_panels.inspector.open = !self.fullscreen_panels.inspector.open;
+                self.profile_dirty = true;
+            } else {
+                self.show_inspector = !self.show_inspector;
+            }
         } else if input.key_pressed(egui::Key::B) {
-            self.show_filmstrip = !self.show_filmstrip;
+            if self.is_fullscreen {
+                self.fullscreen_panels.filmstrip.open = !self.fullscreen_panels.filmstrip.open;
+                self.profile_dirty = true;
+            } else {
+                self.show_filmstrip = !self.show_filmstrip;
+            }
         } else if input.key_pressed(egui::Key::A) {
             self.auto_advance = !self.auto_advance;
         }

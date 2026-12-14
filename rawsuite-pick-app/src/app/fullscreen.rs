@@ -25,6 +25,7 @@ impl RawSuitePickApp {
             .frame(fullscreen_window_frame(ctx, opacity))
             .default_pos(init_pos)
             .max_width((screen.width() - 20.0).max(280.0))
+            .default_open(!self.fullscreen_panels.controls_collapsed)
             .collapsible(true)
             .movable(true)
             .resizable(false)
@@ -36,16 +37,6 @@ impl RawSuitePickApp {
                 visuals.faint_bg_color = with_alpha(visuals.faint_bg_color, overlay_alpha);
                 visuals.extreme_bg_color = with_alpha(visuals.extreme_bg_color, overlay_alpha);
                 ui.horizontal_wrapped(|ui| {
-                            let selected_pos = self.tab().selected_visible_pos;
-                            let visible_len = self.tab().visible_indices.len();
-                            if touch_button(ui, "‹ Prev", selected_pos > 0).clicked() {
-                                self.step_selection(-1);
-                            }
-                            if touch_button(ui, "Next ›", selected_pos + 1 < visible_len).clicked()
-                            {
-                                self.step_selection(1);
-                            }
-
                             let fit_label = if self.fit_mode { "100%" } else { "Fit" };
                             if touch_button(ui, fit_label, true).clicked() {
                                 if self.fit_mode {
@@ -124,6 +115,37 @@ impl RawSuitePickApp {
         {
             let rect = ir.response.rect;
             self.fullscreen_panels.controls_pos = Some([rect.min.x, rect.min.y]);
+            let collapsed = ir.inner.is_none();
+            self.fullscreen_panels.controls_collapsed = collapsed;
+            if collapsed {
+                let count = self.tab().visible_indices.len();
+                let label_text = if let Some(entry) = self.tab().selected_entry() {
+                    format!(
+                        "{} / {} · {}",
+                        self.tab().selected_visible_pos + 1,
+                        count,
+                        entry.file_name
+                    )
+                } else {
+                    "No image selected".to_string()
+                };
+                egui::Area::new(egui::Id::unique("pick_fullscreen_controls_filename"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(Pos2::new(rect.left(), rect.bottom() + 4.0))
+                    .show(ctx, |ui| {
+                        egui::Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(12, 16, 25, overlay_alpha))
+                            .stroke(Stroke::new(
+                                1.0,
+                                Color32::from_rgba_unmultiplied(56, 70, 92, overlay_alpha),
+                            ))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(label_text).size(13.0).strong());
+                            });
+                    });
+            }
         }
 
         egui::Area::new(egui::Id::unique("pick_fullscreen_rating_controls"))
@@ -140,6 +162,13 @@ impl RawSuitePickApp {
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            let selected_pos = self.tab().selected_visible_pos;
+                            let visible_len = self.tab().visible_indices.len();
+                            if touch_button(ui, "‹ Prev", selected_pos > 0).clicked() {
+                                self.step_selection(-1);
+                            }
+                            ui.separator();
+
                             let selected = self.tab().selected_entry().cloned();
                             let has_selection = selected.is_some();
                             let flag = selected
@@ -230,6 +259,35 @@ impl RawSuitePickApp {
                                 if resp.clicked() {
                                     self.set_current_rating(value);
                                 }
+                            }
+                            let has_develop = self
+                                .profile
+                                .rawsuite_develop_path
+                                .as_ref()
+                                .is_some_and(|p| p.is_file());
+                            if has_develop {
+                                ui.separator();
+                                let develop_button = egui::Button::new(
+                                    RichText::new("🎨 Develop").size(16.0).strong(),
+                                )
+                                .fill(Color32::from_rgb(30, 41, 59))
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(Vec2::new(112.0, 58.0));
+                                if ui
+                                    .add_enabled(has_selection, develop_button)
+                                    .on_hover_text(
+                                        "Open selected photo in RawSuite: Develop [Ctrl+E]",
+                                    )
+                                    .clicked()
+                                    && let Some(entry) = selected.as_ref()
+                                {
+                                    self.launch_rawsuite_develop(&entry.path);
+                                }
+                            }
+                            ui.separator();
+                            if touch_button(ui, "Next ›", selected_pos + 1 < visible_len).clicked()
+                            {
+                                self.step_selection(1);
                             }
                         });
                     });
@@ -364,6 +422,7 @@ fn show_persisted_fullscreen_window(
         .frame(fullscreen_window_frame(ctx, opacity))
         .default_pos(init_pos)
         .default_size(init_size)
+        .default_open(!state.collapsed)
         .resizable(true)
         .movable(true)
         .open(&mut open)
@@ -378,7 +437,9 @@ fn show_persisted_fullscreen_window(
     {
         let rect = ir.response.rect;
         state.pos = Some([rect.min.x, rect.min.y]);
-        if ir.inner.is_some() {
+        let new_collapsed = ir.inner.is_none();
+        state.collapsed = new_collapsed;
+        if !new_collapsed && rect.height() >= 80.0 {
             state.size = Some([rect.width(), rect.height()]);
         }
     }
@@ -437,5 +498,38 @@ mod tests {
         assert_eq!(fullscreen_overlay_alpha(0.50), 128);
         assert_eq!(fullscreen_overlay_alpha(1.0), 255);
         assert_eq!(fullscreen_overlay_alpha(1.5), 255);
+    }
+
+    #[test]
+    fn collapsed_fullscreen_panel_launches_collapsed_and_keeps_expanded_size() {
+        let ctx = egui::Context::default();
+        let mut state = FullscreenPanelGeometry {
+            open: true,
+            collapsed: true,
+            pos: Some([20.0, 40.0]),
+            size: Some([310.0, 500.0]),
+        };
+        let mut body_ran = false;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            show_persisted_fullscreen_window(
+                ui.ctx(),
+                FullscreenWindowSpec {
+                    id: "pick_test_collapsed_panel",
+                    title: "Inspector",
+                    screen: Rect::from_min_max(Pos2::ZERO, Pos2::new(1920.0, 1080.0)),
+                    default_pos: Pos2::new(20.0, 40.0),
+                    default_size: Vec2::new(310.0, 500.0),
+                },
+                &mut state,
+                0.5,
+                |_ui| {
+                    body_ran = true;
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert!(!body_ran, "collapsed window must launch collapsed");
+        assert!(state.collapsed);
+        assert_eq!(state.size, Some([310.0, 500.0]));
     }
 }

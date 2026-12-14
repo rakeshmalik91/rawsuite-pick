@@ -721,6 +721,7 @@ pub struct RawSuitePickApp {
     filmstrip_height: f32,
     last_filmstrip_step_w: f32,
     is_fullscreen: bool,
+    pending_startup_fullscreen: bool,
     fullscreen_panels: FullscreenPanelsState,
     show_help_modal: bool,
     show_about_modal: bool,
@@ -870,6 +871,7 @@ impl RawSuitePickApp {
         let show_top_toolbar = profile.show_top_toolbar;
         let show_filmstrip = profile.show_filmstrip;
         let show_action_dock = profile.show_action_dock;
+        let start_fullscreen = profile.fullscreen;
         let fullscreen_panels = profile.fullscreen_panels.clone();
         let show_inspector = profile.show_inspector;
         let show_folder_tree = profile.show_folder_tree;
@@ -992,7 +994,8 @@ impl RawSuitePickApp {
             scroll_folder_tree_to_active: true,
             filmstrip_height,
             last_filmstrip_step_w: 0.0,
-            is_fullscreen: false,
+            is_fullscreen: start_fullscreen,
+            pending_startup_fullscreen: start_fullscreen,
             fullscreen_panels,
             show_help_modal: false,
             show_about_modal: false,
@@ -2063,10 +2066,12 @@ impl RawSuitePickApp {
     }
 
     fn set_fullscreen(&mut self, ctx: &egui::Context, fullscreen: bool) {
+        self.pending_startup_fullscreen = false;
         if self.is_fullscreen == fullscreen {
             return;
         }
         self.is_fullscreen = fullscreen;
+        self.profile_dirty = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
     }
 
@@ -2089,6 +2094,7 @@ impl RawSuitePickApp {
                 }
             });
         }
+        next.fullscreen = self.is_fullscreen;
         next.show_tab_bar = self.show_tab_bar;
         next.show_top_toolbar = self.show_top_toolbar;
         next.show_filmstrip = self.show_filmstrip;
@@ -3285,6 +3291,12 @@ impl RawSuitePickApp {
 impl eframe::App for RawSuitePickApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.pending_startup_fullscreen {
+            self.pending_startup_fullscreen = false;
+            if self.is_fullscreen {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            }
+        }
         if let Some(tray) = &mut self.system_tray {
             tray.update(&ctx);
         }

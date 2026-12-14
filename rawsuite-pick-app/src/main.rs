@@ -117,9 +117,10 @@ fn main() -> eframe::Result {
         .with_maximized(profile.maximized)
         .with_icon(Arc::new(icon_data));
     if !profile.maximized
-        && let Some([x, y]) = profile.window_pos {
-            viewport = viewport.with_position(egui::pos2(x, y));
-        }
+        && let Some([x, y]) = profile.window_pos
+    {
+        viewport = viewport.with_position(egui::pos2(x, y));
+    }
 
     let options = eframe::NativeOptions {
         viewport,
