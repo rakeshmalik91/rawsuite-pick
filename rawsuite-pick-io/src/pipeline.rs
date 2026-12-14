@@ -8,7 +8,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use lru::LruCache;
 use parking_lot::{Condvar, Mutex, RwLock};
 use rawsuite_pick_core::model::{DecodeTier, DecodedFrame, ExifSummary};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -126,7 +126,7 @@ struct MainTask {
 #[derive(Default)]
 struct MainQueueState {
     pending: VecDeque<MainTask>,
-    in_flight: HashSet<(PathBuf, DecodeTier)>,
+    in_flight: HashMap<(PathBuf, DecodeTier), Arc<AtomicBool>>,
     shutdown: bool,
 }
 
@@ -419,9 +419,11 @@ impl ImagePipeline {
         state.pending.clear();
 
         let mc = self.main_cache.read();
-        if !mc.contains(&(current.clone(), tier))
-            && !state.in_flight.contains(&(current.clone(), tier))
-        {
+        let current_in_flight = state
+            .in_flight
+            .get(&(current.clone(), tier))
+            .is_some_and(|flag| !flag.load(Ordering::Relaxed));
+        if !mc.contains(&(current.clone(), tier)) && !current_in_flight {
             state.pending.push_back(MainTask {
                 generation: generation_id,
                 priority: 0,
@@ -439,9 +441,11 @@ impl ImagePipeline {
             tier
         };
         for (idx, path) in lookahead.into_iter().enumerate() {
-            if mc.contains(&(path.clone(), prefetch_tier))
-                || state.in_flight.contains(&(path.clone(), prefetch_tier))
-            {
+            let prefetch_in_flight = state
+                .in_flight
+                .get(&(path.clone(), prefetch_tier))
+                .is_some_and(|flag| !flag.load(Ordering::Relaxed));
+            if mc.contains(&(path.clone(), prefetch_tier)) || prefetch_in_flight {
                 continue;
             }
             state.pending.push_back(MainTask {
@@ -552,7 +556,9 @@ impl ImagePipeline {
                             .map(|(i, _)| i)
                             .unwrap_or(0);
                         let task = state.pending.remove(best_pos).expect("valid index");
-                        state.in_flight.insert((task.path.clone(), task.tier));
+                        state
+                            .in_flight
+                            .insert((task.path.clone(), task.tier), Arc::clone(&task.cancel_flag));
                         break task;
                     }
                     cvar.wait(&mut state);
@@ -602,7 +608,14 @@ impl ImagePipeline {
             }
 
             let (lock, _) = &*queue;
-            lock.lock().in_flight.remove(&(task.path, task.tier));
+            let mut state = lock.lock();
+            if state
+                .in_flight
+                .get(&(task.path.clone(), task.tier))
+                .is_some_and(|flag| Arc::ptr_eq(flag, &task.cancel_flag))
+            {
+                state.in_flight.remove(&(task.path, task.tier));
+            }
         }
     }
 
@@ -665,5 +678,43 @@ impl Drop for ImagePipeline {
             lock.lock().shutdown = true;
             cvar.notify_all();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_selection_reenqueues_when_in_flight_task_was_cancelled() {
+        let pipeline = ImagePipeline::new(eframe::egui::Context::default(), None, 320);
+        let path = PathBuf::from("sample.nef");
+        let cancelled = Arc::new(AtomicBool::new(true));
+        {
+            let (lock, _) = &*pipeline.main_queue;
+            lock.lock()
+                .in_flight
+                .insert((path.clone(), DecodeTier::Preview), cancelled);
+        }
+
+        pipeline.request_selection(path.clone(), Vec::new(), DecodeTier::Preview, 4096, 3200);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut received = false;
+        while std::time::Instant::now() < deadline {
+            if pipeline.poll_events().into_iter().any(|ev| match ev {
+                PipelineEvent::MainFrameReady { frame, .. } => frame.path == path,
+                PipelineEvent::MainFrameError { path: err_path, .. } => err_path == path,
+                _ => false,
+            }) {
+                received = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            received,
+            "cancelled in-flight decode must not block re-enqueueing the same selection"
+        );
     }
 }

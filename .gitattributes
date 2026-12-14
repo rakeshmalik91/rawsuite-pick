@@ -1,4 +1,4 @@
-﻿*.arw filter=lfs diff=lfs merge=lfs -text
+*.arw filter=lfs diff=lfs merge=lfs -text
 *.cr2 filter=lfs diff=lfs merge=lfs -text
 *.cr3 filter=lfs diff=lfs merge=lfs -text
 *.crw filter=lfs diff=lfs merge=lfs -text
@@ -7,6 +7,8 @@
 *.fff filter=lfs diff=lfs merge=lfs -text
 *.iiq filter=lfs diff=lfs merge=lfs -text
 *.kdc filter=lfs diff=lfs merge=lfs -text
+*.mef filter=lfs diff=lfs merge=lfs -text
+*.mos filter=lfs diff=lfs merge=lfs -text
 *.mrw filter=lfs diff=lfs merge=lfs -text
 *.nef filter=lfs diff=lfs merge=lfs -text
 *.nrw filter=lfs diff=lfs merge=lfs -text
@@ -32,6 +34,8 @@
 *.FFF filter=lfs diff=lfs merge=lfs -text
 *.IIQ filter=lfs diff=lfs merge=lfs -text
 *.KDC filter=lfs diff=lfs merge=lfs -text
+*.MEF filter=lfs diff=lfs merge=lfs -text
+*.MOS filter=lfs diff=lfs merge=lfs -text
 *.MRW filter=lfs diff=lfs merge=lfs -text
 *.NEF filter=lfs diff=lfs merge=lfs -text
 *.NRW filter=lfs diff=lfs merge=lfs -text
@@ -47,11 +51,4 @@
 *.SRW filter=lfs diff=lfs merge=lfs -text
 *.X3F filter=lfs diff=lfs merge=lfs -text
 *.3FR filter=lfs diff=lfs merge=lfs -text
-resources/test-images/*.jpg filter=lfs diff=lfs merge=lfs -text
-resources/test-images/*.JPG filter=lfs diff=lfs merge=lfs -text
-resources/test-images/*.jpeg filter=lfs diff=lfs merge=lfs -text
-resources/test-images/*.JPEG filter=lfs diff=lfs merge=lfs -text
-resources/test-images/*.png filter=lfs diff=lfs merge=lfs -text
-resources/test-images/*.PNG filter=lfs diff=lfs merge=lfs -text
-resources/test-images/*.heic filter=lfs diff=lfs merge=lfs -text
-resources/test-images/*.HEIC filter=lfs diff=lfs merge=lfs -text
+resources/test-images/* filter=lfs diff=lfs merge=lfs -text

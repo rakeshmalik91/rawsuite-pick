@@ -1197,7 +1197,7 @@ impl RawSuitePickApp {
                 .unwrap_or(false)
         }) {
             if let Some(fname) = preferred_file {
-                if self.tabs[existing_idx].is_scanning {
+                if self.tabs[existing_idx].is_scanning || self.tabs[existing_idx].needs_scan {
                     self.tabs[existing_idx].pending_select_file = Some(fname);
                 } else {
                     self.tabs[existing_idx].rebuild_visible_list(Some(&fname));

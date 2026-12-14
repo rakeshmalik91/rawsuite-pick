@@ -82,7 +82,10 @@ pub fn acquire_or_forward(
             // Secondary instance: forward requested folders (or focus) to existing instance.
             let abs_folders: Vec<PathBuf> = folders
                 .iter()
-                .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()))
+                .map(|p| {
+                    let resolved = p.canonicalize().unwrap_or_else(|_| p.clone());
+                    clean_windows_verbatim_path(resolved)
+                })
                 .collect();
             let cmd = if abs_folders.is_empty() {
                 IpcCommand::Focus
@@ -93,6 +96,20 @@ pub fn acquire_or_forward(
             InstanceStart::ForwardedToExisting
         }
     }
+}
+
+fn clean_windows_verbatim_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
 }
 
 fn start_primary_without_lock(
