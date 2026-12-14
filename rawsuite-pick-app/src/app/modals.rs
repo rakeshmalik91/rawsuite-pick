@@ -311,6 +311,8 @@ impl RawSuitePickApp {
                             for (tab, label) in [
                                 (PrefsTab::ExternalEditors, "External Editors"),
                                 (PrefsTab::Workspace, "Workspace"),
+                                (PrefsTab::FileAssociations, "File Associations"),
+                                (PrefsTab::Updates, "Updates"),
                             ] {
                                 let selected = self.prefs_tab == tab;
                                 let btn = egui::Button::new(
@@ -887,11 +889,40 @@ impl RawSuitePickApp {
                                         }
                                     });
                                     ui.add_space(10.0);
-                                    ui.label(RichText::new("Windows Explorer Integration").strong().size(13.0));
+                                    ui.label(RichText::new("Visible Panels").strong().size(13.0));
+                                    ui.add_space(4.0);
+                                    ui.checkbox(&mut self.show_tab_bar, "Tab bar");
+                                    ui.checkbox(&mut self.show_top_toolbar, "Toolbar");
+                                    ui.checkbox(&mut self.show_action_dock, "Action dock");
+                                    ui.checkbox(&mut self.show_folder_tree, "Folders tree");
+                                    ui.checkbox(&mut self.show_filmstrip, "Filmstrip [B]");
+                                    ui.checkbox(&mut self.show_inspector, "Inspector [I]");
+                                }
+                                PrefsTab::FileAssociations => {
+                                    ui.label(
+                                        RichText::new("File Associations")
+                                            .strong()
+                                            .size(18.0),
+                                    );
+                                    ui.label(
+                                        RichText::new(
+                                            "Configure Windows Explorer integration and default file-type handlers.",
+                                        )
+                                        .size(12.0)
+                                        .color(Color32::from_rgb(148, 163, 184)),
+                                    );
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        RichText::new("Windows Explorer Integration")
+                                            .strong()
+                                            .size(13.0),
+                                    );
                                     ui.add_space(4.0);
                                     let mut ctx_menu_enabled = *self
                                         .explorer_context_menu_enabled
-                                        .get_or_insert_with(win_shell::is_folder_context_menu_registered);
+                                        .get_or_insert_with(
+                                            win_shell::is_folder_context_menu_registered,
+                                        );
                                     if ui
                                         .checkbox(
                                             &mut ctx_menu_enabled,
@@ -902,9 +933,12 @@ impl RawSuitePickApp {
                                         )
                                         .changed()
                                     {
-                                        match win_shell::set_folder_context_menu_registered(ctx_menu_enabled) {
+                                        match win_shell::set_folder_context_menu_registered(
+                                            ctx_menu_enabled,
+                                        ) {
                                             Ok(()) => {
-                                                self.explorer_context_menu_enabled = Some(ctx_menu_enabled);
+                                                self.explorer_context_menu_enabled =
+                                                    Some(ctx_menu_enabled);
                                                 let msg = if ctx_menu_enabled {
                                                     "Added \"Open with RawSuite Pick\" to folder context menu."
                                                 } else {
@@ -917,10 +951,11 @@ impl RawSuitePickApp {
                                             }
                                         }
                                     }
+                                    ui.add_space(10.0);
                                     ui.label(RichText::new("File Types").strong().size(13.0));
                                     ui.label(
                                         RichText::new(
-                                            "Checked types open in RawSuite: Pick by default and show \"View in RawSuite: Pick\" in the Explorer context menu. Changes apply immediately.",
+                                            "Checked types register RawSuite: Pick in Windows (Open With, Default Apps, and \"View in RawSuite: Pick\" in Explorer's right-click menu). Changes apply immediately.",
                                         )
                                         .size(11.5)
                                         .color(Color32::from_rgb(148, 163, 184)),
@@ -928,15 +963,18 @@ impl RawSuitePickApp {
                                     let selected_before = self.effective_associated_exts();
                                     let mut selected = selected_before.clone();
                                     egui::ScrollArea::vertical()
-                                        .max_height(180.0)
+                                        .max_height(220.0)
                                         .auto_shrink([false, true])
                                         .show(ui, |ui| {
-                                            for &(group_name, exts) in win_shell::FILE_TYPE_GROUPS
+                                            for &(group_name, exts) in
+                                                win_shell::FILE_TYPE_GROUPS
                                             {
                                                 let mut group_checked = exts
                                                     .iter()
                                                     .all(|ext| selected.iter().any(|e| e == ext));
-                                                if ui.checkbox(&mut group_checked, group_name).changed()
+                                                if ui
+                                                    .checkbox(&mut group_checked, group_name)
+                                                    .changed()
                                                 {
                                                     if group_checked {
                                                         for ext in exts {
@@ -945,16 +983,20 @@ impl RawSuitePickApp {
                                                             }
                                                         }
                                                     } else {
-                                                        selected.retain(|e| !exts.contains(&e.as_str()));
+                                                        selected
+                                                            .retain(|e| !exts.contains(&e.as_str()));
                                                     }
                                                 }
                                                 ui.horizontal_wrapped(|ui| {
                                                     for ext in exts {
                                                         let mut checked =
                                                             selected.iter().any(|e| e == ext);
-                                                        if ui.checkbox(&mut checked, *ext).changed() {
+                                                        if ui.checkbox(&mut checked, *ext).changed()
+                                                        {
                                                             if checked
-                                                                && !selected.iter().any(|e| e == ext)
+                                                                && !selected
+                                                                    .iter()
+                                                                    .any(|e| e == ext)
                                                             {
                                                                 selected.push((*ext).to_string());
                                                             }
@@ -966,7 +1008,14 @@ impl RawSuitePickApp {
                                                 });
                                             }
                                         });
-                                    if selected != selected_before {
+                                    ui.add_space(6.0);
+                                    let apply_clicked = ui
+                                        .button("Apply to Windows")
+                                        .on_hover_text(
+                                            "Re-write the checked file-type associations and context-menu entries to Windows.",
+                                        )
+                                        .clicked();
+                                    if selected != selected_before || apply_clicked {
                                         let ordered: Vec<String> = win_shell::all_supported_exts()
                                             .into_iter()
                                             .filter(|ext| selected.iter().any(|e| e == ext))
@@ -974,9 +1023,17 @@ impl RawSuitePickApp {
                                             .collect();
                                         self.apply_associated_exts(ordered);
                                     }
-                                    ui.add_space(10.0);
-                                    ui.label(RichText::new("Software Updates").strong().size(13.0));
-                                    ui.add_space(4.0);
+                                }
+                                PrefsTab::Updates => {
+                                    ui.label(RichText::new("Software Updates").strong().size(18.0));
+                                    ui.label(
+                                        RichText::new(
+                                            "Check for new RawSuite: Pick releases and install updates.",
+                                        )
+                                        .size(12.0)
+                                        .color(Color32::from_rgb(148, 163, 184)),
+                                    );
+                                    ui.add_space(12.0);
                                     ui.checkbox(
                                         &mut self.auto_check_updates,
                                         "Automatically check for updates at startup",
@@ -984,37 +1041,36 @@ impl RawSuitePickApp {
                                     .on_hover_text(
                                         "Checks GitHub Releases at most once a day and notifies you when a newer version is available. Downloads only happen when you click below.",
                                     );
+                                    ui.add_space(6.0);
                                     ui.horizontal(|ui| {
                                         if ui
-                                            .add_enabled(!self.update_busy, egui::Button::new("Check for updates now"))
+                                            .add_enabled(
+                                                !self.update_busy,
+                                                egui::Button::new("Check for updates now"),
+                                            )
                                             .clicked()
                                         {
                                             self.start_update_check(Some(ui.ctx().clone()));
                                         }
                                         if self.update_available.is_some()
                                             && ui
-                                                .add_enabled(!self.update_busy, egui::Button::new("Download & install update"))
+                                                .add_enabled(
+                                                    !self.update_busy,
+                                                    egui::Button::new("Download & install update"),
+                                                )
                                                 .clicked()
                                         {
                                             self.start_update_download(Some(ui.ctx().clone()));
                                         }
                                     });
                                     if !self.update_status.is_empty() {
+                                        ui.add_space(6.0);
                                         ui.label(
                                             RichText::new(&self.update_status)
                                                 .size(11.5)
                                                 .color(Color32::from_rgb(148, 163, 184)),
                                         );
                                     }
-                                    ui.add_space(10.0);
-                                    ui.label(RichText::new("Visible Panels").strong().size(13.0));
-                                    ui.add_space(4.0);
-                                    ui.checkbox(&mut self.show_tab_bar, "Tab bar");
-                                    ui.checkbox(&mut self.show_top_toolbar, "Toolbar");
-                                    ui.checkbox(&mut self.show_action_dock, "Action dock");
-                                    ui.checkbox(&mut self.show_folder_tree, "Folders tree");
-                                    ui.checkbox(&mut self.show_filmstrip, "Filmstrip [B]");
-                                    ui.checkbox(&mut self.show_inspector, "Inspector [I]");
                                 }
                                         }
                                     });

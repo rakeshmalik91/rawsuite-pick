@@ -255,6 +255,8 @@ enum ScanResultMsg {
 enum PrefsTab {
     ExternalEditors,
     Workspace,
+    FileAssociations,
+    Updates,
 }
 
 struct ExportJobResult {

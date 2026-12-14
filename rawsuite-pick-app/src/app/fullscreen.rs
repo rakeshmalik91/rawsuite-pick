@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn fullscreen_overlay_alpha_clamps_to_supported_range() {
         assert_eq!(fullscreen_overlay_alpha(0.0), 51);
-        assert_eq!(fullscreen_overlay_alpha(0.85), 217);
+        assert_eq!(fullscreen_overlay_alpha(0.50), 128);
         assert_eq!(fullscreen_overlay_alpha(1.0), 255);
         assert_eq!(fullscreen_overlay_alpha(1.5), 255);
     }

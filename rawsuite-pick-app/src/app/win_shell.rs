@@ -434,7 +434,7 @@ pub(super) fn apply_file_type_selection(selected: &[String]) -> Result<(), Strin
             set_ext_integration(ext, false, &icon, &cmd)?;
         }
         reg_delete_tree(&prog_key);
-        reg_delete_tree(&capabilities);
+        reg_delete_tree(&format!(r"Software\{PICK_PROG_ID}"));
         reg_delete_value(r"Software\RegisteredApplications", PICK_PROG_ID);
     } else {
         reg_write_sz(&prog_key, None, "RawSuite: Pick")?;
@@ -742,5 +742,29 @@ mod ole_dnd {
         fn GiveFeedback(&self, _dweffect: DROPEFFECT) -> HRESULT {
             DRAGDROP_S_USEDEFAULTCURSORS
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_sz_roundtrip_and_cleanup() {
+        let root = format!(r"Software\RawSuitePickTest_{}", std::process::id());
+        let child = format!(r"{root}\Capabilities\FileAssociations");
+        reg_delete_tree(&root);
+
+        reg_write_sz(&root, None, "RawSuite: Pick").expect("write default value");
+        reg_write_sz(&child, Some(".arw"), PICK_PROG_ID).expect("write named value");
+
+        assert_eq!(reg_read_sz(&root, None).as_deref(), Some("RawSuite: Pick"));
+        assert_eq!(reg_read_sz(&child, Some(".arw")).as_deref(), Some(PICK_PROG_ID));
+
+        reg_delete_value(&child, ".arw");
+        assert_eq!(reg_read_sz(&child, Some(".arw")), None);
+
+        reg_delete_tree(&root);
+        assert_eq!(reg_read_sz(&root, None), None);
     }
 }

@@ -44,7 +44,7 @@ fn default_grouping_custom_thresh() -> f32 {
     0.90
 }
 
-pub const DEFAULT_FULLSCREEN_PANEL_OPACITY: f32 = 0.85;
+pub const DEFAULT_FULLSCREEN_PANEL_OPACITY: f32 = 0.50;
 
 fn default_fullscreen_panel_opacity() -> f32 {
     DEFAULT_FULLSCREEN_PANEL_OPACITY
