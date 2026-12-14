@@ -286,6 +286,7 @@ impl RawSuitePickApp {
                 .default_pos(ctx.content_rect().center() - pref_size * 0.5)
                 .default_size(pref_size)
                 .min_size(Vec2::new(600.0, 360.0))
+                .max_width((ctx.content_rect().width() - 32.0).max(600.0))
                 .show(ctx, |ui| {
                     ui.set_min_size(Vec2::new(660.0, 400.0));
                     let card_frame = || {
@@ -343,7 +344,7 @@ impl RawSuitePickApp {
                                 egui::ScrollArea::vertical()
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                        ui.set_width(ui.available_width() - 8.0);
+                                        ui.set_max_width((right_w - 16.0).max(400.0));
                                         match self.prefs_tab {
                                 PrefsTab::ExternalEditors => {
                                     ui.label(RichText::new("External Editors").strong().size(18.0));
@@ -382,7 +383,7 @@ impl RawSuitePickApp {
                                             let edit = ui.add(
                                                 egui::TextEdit::singleline(&mut self.rawsuite_develop_path_buf)
                                                     .hint_text("Path to rawsuite-develop executable...")
-                                                    .desired_width((ui.available_width() - 170.0).max(160.0)),
+                                                    .desired_width((ui.available_width() - 200.0).max(140.0)),
                                             );
                                             if edit.changed() {
                                                 let trimmed = self.rawsuite_develop_path_buf.trim();
@@ -443,7 +444,7 @@ impl RawSuitePickApp {
                                             let edit = ui.add(
                                                 egui::TextEdit::singleline(&mut self.gimp_path_buf)
                                                     .hint_text("Path to GIMP executable...")
-                                                    .desired_width((ui.available_width() - 170.0).max(160.0)),
+                                                    .desired_width((ui.available_width() - 200.0).max(140.0)),
                                             );
                                             if edit.changed() {
                                                 let trimmed = self.gimp_path_buf.trim();
@@ -505,7 +506,7 @@ impl RawSuitePickApp {
                                             let edit = ui.add(
                                                 egui::TextEdit::singleline(&mut self.rawsuite_starstacker_path_buf)
                                                     .hint_text("Path to rawsuite-starstacker executable...")
-                                                    .desired_width((ui.available_width() - 170.0).max(160.0)),
+                                                    .desired_width((ui.available_width() - 200.0).max(140.0)),
                                             );
                                             if edit.changed() {
                                                 let trimmed = self.rawsuite_starstacker_path_buf.trim();
@@ -572,7 +573,7 @@ impl RawSuitePickApp {
                                             let edit = ui.add(
                                                 egui::TextEdit::singleline(&mut self.gimp_path_buf)
                                                     .hint_text("Path to GIMP executable...")
-                                                    .desired_width((ui.available_width() - 170.0).max(160.0)),
+                                                    .desired_width((ui.available_width() - 200.0).max(140.0)),
                                             );
                                             if edit.changed() {
                                                 let trimmed = self.gimp_path_buf.trim();
@@ -634,7 +635,7 @@ impl RawSuitePickApp {
                                             let edit = ui.add(
                                                 egui::TextEdit::singleline(&mut self.lightroom_path_buf)
                                                     .hint_text("Path to Lightroom executable...")
-                                                    .desired_width((ui.available_width() - 170.0).max(160.0)),
+                                                    .desired_width((ui.available_width() - 200.0).max(140.0)),
                                             );
                                             if edit.changed() {
                                                 let trimmed = self.lightroom_path_buf.trim();
@@ -695,7 +696,7 @@ impl RawSuitePickApp {
                                             let edit = ui.add(
                                                 egui::TextEdit::singleline(&mut self.gimp_path_buf)
                                                     .hint_text("Path to GIMP executable...")
-                                                    .desired_width((ui.available_width() - 170.0).max(160.0)),
+                                                    .desired_width((ui.available_width() - 200.0).max(140.0)),
                                             );
                                             if edit.changed() {
                                                 let trimmed = self.gimp_path_buf.trim();
