@@ -76,6 +76,7 @@ pub struct FullscreenPanelsState {
     pub inspector: FullscreenPanelGeometry,
     pub filmstrip: FullscreenPanelGeometry,
     pub tabs: FullscreenPanelGeometry,
+    pub controls_pos: Option<[f32; 2]>,
 }
 
 /// Global user profile stored in the user's home directory (`~/.rawsuite-pick/profile.json`).

@@ -7,22 +7,35 @@ impl RawSuitePickApp {
     }
 
     fn render_fullscreen_controls(&mut self, ctx: &egui::Context) {
-        let overlay_alpha = fullscreen_overlay_alpha(self.profile.fullscreen_panel_opacity);
-        egui::Area::new(egui::Id::unique("pick_fullscreen_top_controls"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 10.0))
+        let opacity = self.profile.fullscreen_panel_opacity;
+        let overlay_alpha = fullscreen_overlay_alpha(opacity);
+        let screen = ctx.content_rect();
+        let init_pos = self
+            .fullscreen_panels
+            .controls_pos
+            .map(|pos| clamp_window_pos(pos, screen))
+            .unwrap_or_else(|| {
+                Pos2::new(
+                    (screen.center().x - 440.0).max(screen.left() + 16.0),
+                    screen.top() + 10.0,
+                )
+            });
+        if let Some(ir) = egui::Window::new("Controls")
+            .id(egui::Id::unique("pick_fullscreen_top_controls"))
+            .frame(fullscreen_window_frame(ctx, opacity))
+            .default_pos(init_pos)
+            .max_width((screen.width() - 20.0).max(280.0))
+            .collapsible(true)
+            .movable(true)
+            .resizable(false)
+            .auto_sized()
             .show(ctx, |ui| {
-                ui.set_max_width((ctx.content_rect().width() - 20.0).max(280.0));
-                egui::Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(12, 16, 25, overlay_alpha))
-                    .stroke(Stroke::new(
-                        1.0,
-                        Color32::from_rgba_unmultiplied(56, 70, 92, overlay_alpha),
-                    ))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(egui::Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
+                let visuals = ui.visuals_mut();
+                visuals.window_fill = with_alpha(visuals.window_fill, overlay_alpha);
+                visuals.panel_fill = with_alpha(visuals.panel_fill, overlay_alpha);
+                visuals.faint_bg_color = with_alpha(visuals.faint_bg_color, overlay_alpha);
+                visuals.extreme_bg_color = with_alpha(visuals.extreme_bg_color, overlay_alpha);
+                ui.horizontal_wrapped(|ui| {
                             let selected_pos = self.tab().selected_visible_pos;
                             let visible_len = self.tab().visible_indices.len();
                             if touch_button(ui, "‹ Prev", selected_pos > 0).clicked() {
@@ -107,8 +120,11 @@ impl RawSuitePickApp {
                                 ui.label(RichText::new("No image selected").size(15.0));
                             }
                         });
-                    });
-            });
+            })
+        {
+            let rect = ir.response.rect;
+            self.fullscreen_panels.controls_pos = Some([rect.min.x, rect.min.y]);
+        }
 
         egui::Area::new(egui::Id::unique("pick_fullscreen_rating_controls"))
             .order(egui::Order::Foreground)
