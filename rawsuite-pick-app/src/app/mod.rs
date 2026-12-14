@@ -1748,7 +1748,11 @@ impl RawSuitePickApp {
                     }
                 }
                 PipelineEvent::ExifReady { tab_id, updates } => {
+                    let mut retrigger_active_decode = false;
+                    let active_tab_id = self.tabs[self.active_tab_idx].id;
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        let prev_selected_name = tab.selected_entry().map(|e| e.file_name.clone());
+                        let prev_selected_path = tab.selected_entry().map(|e| e.path.clone());
                         let map: HashMap<PathBuf, rawsuite_pick_core::model::ExifSummary> =
                             updates.into_iter().collect();
                         for entry in &mut tab.all_entries {
@@ -1759,8 +1763,17 @@ impl RawSuitePickApp {
                         }
                         if tab.sort_mode == SortMode::CaptureTime {
                             sort_entries(&mut tab.all_entries, tab.sort_mode);
-                            tab.rebuild_visible_list(None);
+                            tab.rebuild_visible_list(prev_selected_name.as_deref());
+                            if tab.id == active_tab_id {
+                                self.scroll_filmstrip_to_selected = true;
+                                let cur_selected_path =
+                                    tab.selected_entry().map(|e| e.path.clone());
+                                retrigger_active_decode = cur_selected_path != prev_selected_path;
+                            }
                         }
+                    }
+                    if retrigger_active_decode {
+                        self.trigger_current_decode();
                     }
                 }
             }

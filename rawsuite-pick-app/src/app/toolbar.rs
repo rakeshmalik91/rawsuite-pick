@@ -425,11 +425,14 @@ impl RawSuitePickApp {
             return;
         }
         if sort_changed {
+            let prev_selected_name = self.tab().selected_entry().map(|e| e.file_name.clone());
             let mode = self.tab().sort_mode;
             self.sort_mode = mode;
             self.profile_dirty = true;
             sort_entries(&mut self.tab_mut().all_entries, mode);
-            self.tab_mut().rebuild_visible_list(None);
+            self.tab_mut()
+                .rebuild_visible_list(prev_selected_name.as_deref());
+            self.scroll_filmstrip_to_selected = true;
             self.trigger_current_decode();
         } else if filter_changed {
             self.tab_mut().rebuild_visible_list(None);
