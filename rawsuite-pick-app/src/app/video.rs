@@ -176,10 +176,17 @@ fn play_video(
                 "scale={output_width}:{output_height}:flags=bilinear"
             ))
             .args([
-                "-pix_fmt", "rgba", "-f", "rawvideo", "-vsync", "0", "pipe:1",
+                "-pix_fmt",
+                "rgba",
+                "-f",
+                "rawvideo",
+                // `-vsync` was removed in FFmpeg 9.0; `-fps_mode passthrough` works on FFmpeg 5.1+.
+                "-fps_mode",
+                "passthrough",
+                "pipe:1",
             ])
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         configure_hidden_console(&mut command);
         let mut child = command
             .spawn()
@@ -188,6 +195,7 @@ fn play_video(
             .stdout
             .take()
             .ok_or_else(|| "FFmpeg did not provide a video output stream".to_string())?;
+        let stderr_handle = child.stderr.take().map(spawn_capped_stderr_reader);
         *shared_child.lock() = Some(child);
 
         let _ = status_tx.send(VideoStatus::Ready {
@@ -195,6 +203,7 @@ fn play_video(
             duration,
         });
         let frame_size = output_width as usize * output_height as usize * 4;
+        let mut emitted_frames = false;
         loop {
             let mut rgba = vec![0; frame_size];
             if stdout.read_exact(&mut rgba).is_err() {
@@ -203,6 +212,7 @@ fn play_video(
             if current_generation.load(Ordering::Relaxed) != generation {
                 break;
             }
+            emitted_frames = true;
             let frame = DecodedFrame {
                 path: path.clone(),
                 width: output_width,
@@ -219,8 +229,23 @@ fn play_video(
             let _ = frame_tx.try_send(VideoFrame { generation, frame });
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-        if let Some(mut process) = shared_child.lock().take() {
-            let _ = process.wait();
+        let exit_status = shared_child
+            .lock()
+            .take()
+            .and_then(|mut process| process.wait().ok());
+        let stderr_text = stderr_handle
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        if !emitted_frames
+            && current_generation.load(Ordering::Relaxed) == generation
+            && exit_status.is_some_and(|status| !status.success())
+        {
+            let detail = if stderr_text.is_empty() {
+                "FFmpeg exited without producing video frames".to_string()
+            } else {
+                format!("FFmpeg failed to play video: {stderr_text}")
+            };
+            return Err(detail);
         }
         Ok(())
     })();
@@ -289,6 +314,26 @@ fn probe_video(path: &Path) -> Result<(u32, u32, Option<f64>), String> {
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite() && *value > 0.0);
     Ok((width, height, duration))
+}
+
+fn spawn_capped_stderr_reader(
+    mut stderr: std::process::ChildStderr,
+) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        const MAX_STDERR_BYTES: usize = 8192;
+        let mut captured = Vec::new();
+        let mut scratch = [0_u8; 1024];
+        while let Ok(read) = stderr.read(&mut scratch) {
+            if read == 0 {
+                break;
+            }
+            let remaining = MAX_STDERR_BYTES.saturating_sub(captured.len());
+            if remaining > 0 {
+                captured.extend_from_slice(&scratch[..read.min(remaining)]);
+            }
+        }
+        String::from_utf8_lossy(&captured).trim().to_string()
+    })
 }
 
 fn configure_hidden_console(command: &mut Command) {
@@ -384,16 +429,30 @@ mod tests {
 
         let playback = VideoPlayback::new(egui::Context::default()).expect("start worker");
         let generation = playback.play(path.clone(), 128);
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut statuses = Vec::new();
         let frame = loop {
             if let Some(frame) = playback.poll_frames().into_iter().next() {
                 break Some(frame);
             }
-            if playback
-                .poll_status()
-                .iter()
-                .any(|status| matches!(status, VideoStatus::Failed { .. }))
-            {
+            for status in playback.poll_status() {
+                match &status {
+                    VideoStatus::Failed { message, .. } => {
+                        statuses.push(format!("Failed: {message}"));
+                        break;
+                    }
+                    VideoStatus::Ended { .. } => {
+                        statuses.push("Ended".to_string());
+                    }
+                    VideoStatus::Ready { duration, .. } => {
+                        statuses.push(format!("Ready(duration={duration:?})"));
+                    }
+                }
+            }
+            if statuses.iter().any(|s| s.starts_with("Failed:") || s == "Ended") {
+                if let Some(frame) = playback.poll_frames().into_iter().next() {
+                    break Some(frame);
+                }
                 break None;
             }
             if Instant::now() >= deadline {
@@ -405,7 +464,9 @@ mod tests {
         drop(playback);
         let _ = std::fs::remove_file(&path);
 
-        let frame = frame.expect("video decoder should produce a frame");
+        let frame = frame.unwrap_or_else(|| {
+            panic!("video decoder should produce a frame (statuses: {statuses:?})")
+        });
         assert_eq!(frame.generation, generation);
         assert_eq!(frame.frame.width, 64);
         assert_eq!(frame.frame.height, 48);

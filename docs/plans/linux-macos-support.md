@@ -1,8 +1,13 @@
 # Linux & macOS Support Plan — RawSuite: Pick
 
-Status: **planning only** (no implementation yet). Scope: RawSuite: Pick only
+Status: **in progress (CI + core cross-platform portability implemented 2026-12-14; packaging/release pending)**. Scope: RawSuite: Pick only
 (StarStacker is out of scope). Windows remains the primary platform; nothing
 in this plan may regress Windows behavior.
+
+Implemented so far:
+- Cross-platform GitHub Actions CI (`.github/workflows/ci.yml`) for `windows-latest`, `ubuntu-latest`, and `macos-latest` (clippy, workspace tests).
+- `modifiers.command` shortcuts for macOS `Cmd` + Windows/Linux `Ctrl` parity.
+- Cross-platform sibling Develop/StarStacker autodetect (`/Applications/RawSuite*.app`, `~/.local/bin`, `/usr/local/bin`, `/usr/bin`) and OS-aware updater asset selection/launch (`.dmg` / `.AppImage` / `.tar.gz`).
 
 ## Goals
 

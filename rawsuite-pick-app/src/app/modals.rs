@@ -421,68 +421,6 @@ impl RawSuitePickApp {
                                     card_frame().show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
-                                            ui.label(RichText::new("GIMP").strong().size(13.5));
-                                            let gimp_valid = self
-                                                .profile
-                                                .gimp_path
-                                                .as_ref()
-                                                .is_some_and(|p| p.is_file());
-                                            if gimp_valid {
-                                                ui.label(
-                                                    RichText::new("● Connected")
-                                                        .size(11.5)
-                                                        .color(Color32::from_rgb(52, 211, 153)),
-                                                );
-                                            } else {
-                                                ui.label(
-                                                    RichText::new("● Not found")
-                                                        .size(11.5)
-                                                        .color(Color32::from_rgb(251, 191, 36)),
-                                                );
-                                            }
-                                        });
-                                        ui.add_space(4.0);
-                                        ui.horizontal(|ui| {
-                                            let edit = ui.add(
-                                                egui::TextEdit::singleline(&mut self.gimp_path_buf)
-                                                    .hint_text("Path to GIMP executable...")
-                                                    .desired_width((ui.available_width() - 200.0).max(140.0)),
-                                            );
-                                            if edit.changed() {
-                                                let trimmed = self.gimp_path_buf.trim();
-                                                self.profile.gimp_path = if trimmed.is_empty() {
-                                                    None
-                                                } else {
-                                                    Some(PathBuf::from(trimmed))
-                                                };
-                                                self.profile_dirty = true;
-                                            }
-                                            if ui.button("Browse...").clicked()
-                                                && let Some(file) = rfd::FileDialog::new().pick_file()
-                                            {
-                                                self.gimp_path_buf =
-                                                    file.to_string_lossy().to_string();
-                                                self.profile.gimp_path = Some(file);
-                                                self.profile_dirty = true;
-                                            }
-                                            if ui.button("Auto-Detect").clicked() {
-                                                if let Some(found) = autodetect_gimp_path() {
-                                                    self.gimp_path_buf =
-                                                        found.to_string_lossy().to_string();
-                                                    self.profile.gimp_path = Some(found);
-                                                    self.profile_dirty = true;
-                                                    self.set_toast("Detected GIMP executable.", false);
-                                                } else {
-                                                    self.set_toast("Could not auto-detect GIMP.", true);
-                                                }
-                                            }
-                                        });
-                                    });
-
-                                    ui.add_space(8.0);
-                                    card_frame().show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
                                             ui.label(RichText::new("RawSuite - StarStacker").strong().size(13.5));
                                             let valid = self
                                                 .profile
@@ -541,68 +479,6 @@ impl RawSuitePickApp {
                                                         "Could not auto-detect RawSuite - StarStacker.",
                                                         true,
                                                     );
-                                                }
-                                            }
-                                        });
-                                    });
-
-                                    ui.add_space(8.0);
-                                    card_frame().show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new("GIMP").strong().size(13.5));
-                                            let gimp_valid = self
-                                                .profile
-                                                .gimp_path
-                                                .as_ref()
-                                                .is_some_and(|p| p.is_file());
-                                            if gimp_valid {
-                                                ui.label(
-                                                    RichText::new("● Connected")
-                                                        .size(11.5)
-                                                        .color(Color32::from_rgb(52, 211, 153)),
-                                                );
-                                            } else {
-                                                ui.label(
-                                                    RichText::new("● Not found")
-                                                        .size(11.5)
-                                                        .color(Color32::from_rgb(251, 191, 36)),
-                                                );
-                                            }
-                                        });
-                                        ui.add_space(4.0);
-                                        ui.horizontal(|ui| {
-                                            let edit = ui.add(
-                                                egui::TextEdit::singleline(&mut self.gimp_path_buf)
-                                                    .hint_text("Path to GIMP executable...")
-                                                    .desired_width((ui.available_width() - 200.0).max(140.0)),
-                                            );
-                                            if edit.changed() {
-                                                let trimmed = self.gimp_path_buf.trim();
-                                                self.profile.gimp_path = if trimmed.is_empty() {
-                                                    None
-                                                } else {
-                                                    Some(PathBuf::from(trimmed))
-                                                };
-                                                self.profile_dirty = true;
-                                            }
-                                            if ui.button("Browse...").clicked()
-                                                && let Some(file) = rfd::FileDialog::new().pick_file()
-                                            {
-                                                self.gimp_path_buf =
-                                                    file.to_string_lossy().to_string();
-                                                self.profile.gimp_path = Some(file);
-                                                self.profile_dirty = true;
-                                            }
-                                            if ui.button("Auto-Detect").clicked() {
-                                                if let Some(found) = autodetect_gimp_path() {
-                                                    self.gimp_path_buf =
-                                                        found.to_string_lossy().to_string();
-                                                    self.profile.gimp_path = Some(found);
-                                                    self.profile_dirty = true;
-                                                    self.set_toast("Detected GIMP executable.", false);
-                                                } else {
-                                                    self.set_toast("Could not auto-detect GIMP.", true);
                                                 }
                                             }
                                         });

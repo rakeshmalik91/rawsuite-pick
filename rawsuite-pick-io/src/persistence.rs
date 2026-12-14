@@ -281,6 +281,31 @@ fn autodetect_rawsuite_app_path(repository: &str, _install_directory: &str) -> O
         }
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        let candidate = PathBuf::from(format!("/Applications/{_install_directory}.app/Contents/MacOS"))
+            .join(&exe_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            let candidate = PathBuf::from(home).join(".local/bin").join(&exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        for dir in ["/usr/local/bin", "/usr/bin"] {
+            let candidate = PathBuf::from(dir).join(&exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
     None
 }
 
@@ -345,12 +370,27 @@ pub fn autodetect_gimp_path() -> Option<PathBuf> {
                     root.join("GIMP 2/bin/gimp-2.12.exe"),
                     root.join("Programs/GIMP 3/bin/gimp-3.exe"),
                     root.join("Programs/GIMP 2/bin/gimp-2.10.exe"),
+                    root.join("Microsoft/WindowsApps/gimp-3.exe"),
+                    root.join("Microsoft/WindowsApps/gimp.exe"),
                 ] {
                     if candidate.is_file() {
                         return Some(candidate);
                     }
                 }
             }
+        }
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                for bin in ["gimp-3.exe", "gimp.exe", "gimp-2.10.exe"] {
+                    let candidate = dir.join(bin);
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+        if let Some(found) = autodetect_windows_store_gimp() {
+            return Some(found);
         }
     }
     #[cfg(target_os = "macos")]
@@ -377,6 +417,130 @@ pub fn autodetect_gimp_path() -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(target_os = "windows")]
+fn autodetect_windows_store_gimp() -> Option<PathBuf> {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_READ, REG_SZ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
+        RegQueryValueExW,
+    };
+    use windows::core::{HSTRING, PCWSTR, PWSTR};
+
+    let packages_key = HSTRING::from(
+        r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages",
+    );
+    let mut h_packages = Default::default();
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &packages_key, Some(0), KEY_READ, &mut h_packages) }
+        .is_err()
+    {
+        return None;
+    }
+
+    let mut index = 0u32;
+    let mut name_buf = [0u16; 512];
+    let mut found: Option<PathBuf> = None;
+
+    loop {
+        let mut name_len = name_buf.len() as u32;
+        let enum_res = unsafe {
+            RegEnumKeyExW(
+                h_packages,
+                index,
+                Some(PWSTR(name_buf.as_mut_ptr())),
+                &mut name_len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if enum_res.is_err() {
+            break;
+        }
+        index += 1;
+        let subkey_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+        if !subkey_name.to_ascii_lowercase().contains("gimp") {
+            continue;
+        }
+
+        let subkey_h = HSTRING::from(&subkey_name);
+        let mut h_pkg = Default::default();
+        if unsafe { RegOpenKeyExW(h_packages, &subkey_h, Some(0), KEY_READ, &mut h_pkg) }.is_err() {
+            continue;
+        }
+        let val_name = HSTRING::from("PackageRootFolder");
+        let mut val_type = REG_SZ;
+        let mut byte_count = 0u32;
+        let size_ok = unsafe {
+            RegQueryValueExW(
+                h_pkg,
+                PCWSTR(val_name.as_ptr()),
+                None,
+                Some(&mut val_type),
+                None,
+                Some(&mut byte_count),
+            )
+        }
+        .is_ok();
+        let root_folder = if size_ok && byte_count >= 2 && val_type == REG_SZ {
+            let mut bytes = vec![0u8; byte_count as usize];
+            if unsafe {
+                RegQueryValueExW(
+                    h_pkg,
+                    PCWSTR(val_name.as_ptr()),
+                    None,
+                    Some(&mut val_type),
+                    Some(bytes.as_mut_ptr()),
+                    Some(&mut byte_count),
+                )
+            }
+            .is_ok()
+            {
+                let units: Vec<u16> = bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .take_while(|&u| u != 0)
+                    .collect();
+                Some(PathBuf::from(String::from_utf16_lossy(&units)))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        unsafe {
+            let _ = RegCloseKey(h_pkg);
+        }
+
+        if let Some(pkg_root) = root_folder {
+            for rel in [
+                "VFS/ProgramFilesX64/GIMP/bin/gimp-3.exe",
+                "VFS/ProgramFilesX64/GIMP/bin/gimp.exe",
+                "VFS/ProgramFilesX64/GIMP/bin/gimp-2.10.exe",
+                "GIMP/bin/gimp-3.exe",
+                "GIMP/bin/gimp.exe",
+                "gimp-3.exe",
+                "gimp.exe",
+            ] {
+                let candidate = pkg_root.join(rel);
+                if candidate.is_file() {
+                    found = Some(candidate);
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+    }
+
+    unsafe {
+        let _ = RegCloseKey(h_packages);
+    }
+    found
 }
 
 pub fn user_profile_path() -> PathBuf {
@@ -837,7 +1001,12 @@ mod tests {
 
     #[test]
     fn autodetect_rawsuite_develop_finds_sibling_release_if_present() {
-        let sibling = Path::new("../rawsuite-develop/target/release/rawsuite-develop.exe");
+        let bin = if cfg!(windows) {
+            "rawsuite-develop.exe"
+        } else {
+            "rawsuite-develop"
+        };
+        let sibling = Path::new("../rawsuite-develop/target/release").join(bin);
         if sibling.is_file() {
             let detected = autodetect_rawsuite_develop_path();
             assert!(
@@ -850,7 +1019,12 @@ mod tests {
 
     #[test]
     fn autodetect_rawsuite_starstacker_finds_sibling_release_if_present() {
-        let sibling = Path::new("../rawsuite-starstacker/target/release/rawsuite-starstacker.exe");
+        let bin = if cfg!(windows) {
+            "rawsuite-starstacker.exe"
+        } else {
+            "rawsuite-starstacker"
+        };
+        let sibling = Path::new("../rawsuite-starstacker/target/release").join(bin);
         if sibling.is_file() {
             let detected = autodetect_rawsuite_starstacker_path();
             assert!(
@@ -858,6 +1032,13 @@ mod tests {
                 "expected RawSuite - StarStacker to be auto-detected"
             );
             assert!(detected.unwrap().is_file());
+        }
+    }
+
+    #[test]
+    fn autodetect_gimp_path_returns_existing_file_when_present() {
+        if let Some(path) = autodetect_gimp_path() {
+            assert!(path.is_file(), "detected GIMP path should exist: {}", path.display());
         }
     }
 

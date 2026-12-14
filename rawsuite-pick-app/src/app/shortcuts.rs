@@ -30,48 +30,48 @@ impl RawSuitePickApp {
 
         #[cfg(windows)]
         if input.events.iter().any(|e| matches!(e, egui::Event::Copy))
-            || (input.modifiers.ctrl && input.key_pressed(egui::Key::C))
+            || (input.modifiers.command && input.key_pressed(egui::Key::C))
         {
             self.copy_active_file_to_clipboard();
             return;
         }
-        if input.modifiers.ctrl && !input.modifiers.shift && input.key_pressed(egui::Key::V) {
+        if input.modifiers.command && !input.modifiers.shift && input.key_pressed(egui::Key::V) {
             if let Some(folder) = self.tab().folder.clone() {
                 self.paste_file_to_folder(&folder, ctx);
             }
             return;
         }
-        if input.modifiers.ctrl && input.key_pressed(egui::Key::O) {
+        if input.modifiers.command && input.key_pressed(egui::Key::O) {
             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                 self.open_folder_in_active_tab(folder, ctx.clone());
             }
             return;
         }
-        if input.modifiers.ctrl && input.key_pressed(egui::Key::T) {
+        if input.modifiers.command && input.key_pressed(egui::Key::T) {
             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                 self.open_folder_tab(folder, true, ctx.clone());
             }
             return;
         }
-        if input.modifiers.ctrl && input.key_pressed(egui::Key::W) {
+        if input.modifiers.command && input.key_pressed(egui::Key::W) {
             self.close_tab(self.active_tab_idx);
             return;
         }
-        if input.modifiers.ctrl && input.modifiers.shift && input.key_pressed(egui::Key::E) {
+        if input.modifiers.command && input.modifiers.shift && input.key_pressed(egui::Key::E) {
             self.show_export_modal = !self.show_export_modal;
             return;
         }
-        if input.modifiers.ctrl && input.key_pressed(egui::Key::E) {
+        if input.modifiers.command && input.key_pressed(egui::Key::E) {
             if let Some(sel) = self.tab().selected_entry().cloned() {
                 self.launch_rawsuite_develop(&sel.path);
             }
             return;
         }
-        if input.modifiers.ctrl && input.key_pressed(egui::Key::Comma) {
+        if input.modifiers.command && input.key_pressed(egui::Key::Comma) {
             self.show_preferences_modal = !self.show_preferences_modal;
             return;
         }
-        if input.modifiers.ctrl && input.key_pressed(egui::Key::Tab) && self.tabs.len() > 1 {
+        if input.modifiers.command && input.key_pressed(egui::Key::Tab) && self.tabs.len() > 1 {
             let next = if input.modifiers.shift {
                 (self.active_tab_idx + self.tabs.len() - 1) % self.tabs.len()
             } else {
@@ -177,11 +177,11 @@ impl RawSuitePickApp {
         }
 
         if input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace) {
-            if input.modifiers.ctrl && input.modifiers.shift {
+            if input.modifiers.command && input.modifiers.shift {
                 self.request_trash_modal(TrashBatchKind::PickedFlagged);
-            } else if input.modifiers.ctrl && input.modifiers.alt {
+            } else if input.modifiers.command && input.modifiers.alt {
                 self.request_trash_modal(TrashBatchKind::Unmarked);
-            } else if input.modifiers.ctrl {
+            } else if input.modifiers.command {
                 self.request_trash_modal(TrashBatchKind::Rejected);
             } else {
                 self.request_trash_modal(TrashBatchKind::CurrentOnly);
@@ -196,7 +196,7 @@ impl RawSuitePickApp {
             };
         } else if input.key_pressed(egui::Key::E) {
             self.view_mode = ViewMode::Loupe;
-        } else if input.key_pressed(egui::Key::C) && !input.modifiers.ctrl {
+        } else if input.key_pressed(egui::Key::C) && !input.modifiers.command {
             if input.modifiers.shift {
                 if let Some(sel) = self.tab().selected_entry().cloned() {
                     self.pin_compare_image(sel.path, sel.exif.focus_point);
@@ -213,7 +213,7 @@ impl RawSuitePickApp {
                     ViewMode::Compare
                 };
             }
-        } else if input.key_pressed(egui::Key::S) && !input.modifiers.ctrl {
+        } else if input.key_pressed(egui::Key::S) && !input.modifiers.command {
             if input.modifiers.shift {
                 if let Some(sel) = self.tab().selected_entry().cloned() {
                     if self.add_multi_compare_pin(sel.path, sel.exif.focus_point) {

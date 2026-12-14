@@ -92,6 +92,7 @@ fn open_containing_folder(path: &Path) {
     win_shell::reveal_file_in_explorer(path);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_thumb_context_menu(
     ui: &mut egui::Ui,
     entry_idx: usize,
@@ -2247,11 +2248,15 @@ impl RawSuitePickApp {
                 }
                 updater::UpdateEvent::Downloaded(path) => {
                     self.update_busy = false;
-                    let is_msi = path
+                    let is_installer = path
                         .extension()
                         .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"));
-                    if is_msi {
+                        .is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case("msi")
+                                || ext.eq_ignore_ascii_case("dmg")
+                                || ext.eq_ignore_ascii_case("appimage")
+                        });
+                    if is_installer {
                         match updater::launch_msi(&path) {
                             Ok(()) => {
                                 self.update_status =
@@ -3214,7 +3219,7 @@ impl RawSuitePickApp {
                         let h = frame.height;
                         if out_path_buf.exists() {
                             let _ = rawsuite_pick_io::trash_ops::move_paths_to_trash(
-                                &[out_path_buf.clone()],
+                                std::slice::from_ref(&out_path_buf),
                                 "export_overwrite",
                             );
                         }
