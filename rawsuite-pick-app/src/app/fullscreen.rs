@@ -20,6 +20,9 @@ impl RawSuitePickApp {
                     screen.top() + 10.0,
                 )
             });
+        if self.splash_logo.is_none() {
+            self.splash_logo = load_rgba_texture(ctx, "rawsuite_pick_logo", APP_ICON_512);
+        }
         if let Some(ir) = egui::Window::new("Controls")
             .id(egui::Id::unique("pick_fullscreen_top_controls"))
             .frame(fullscreen_window_frame(ctx, opacity))
@@ -37,6 +40,13 @@ impl RawSuitePickApp {
                 visuals.faint_bg_color = with_alpha(visuals.faint_bg_color, overlay_alpha);
                 visuals.extreme_bg_color = with_alpha(visuals.extreme_bg_color, overlay_alpha);
                 ui.horizontal_wrapped(|ui| {
+                            if let Some(icon_tex) = &self.splash_logo {
+                                ui.add(
+                                    egui::Image::new((icon_tex.id(), Vec2::splat(48.0)))
+                                        .corner_radius(CornerRadius::same(8)),
+                                )
+                                .on_hover_text("RawSuite: Pick");
+                            }
                             let fit_label = if self.fit_mode { "100%" } else { "Fit" };
                             if touch_button(ui, fit_label, true).clicked() {
                                 if self.fit_mode {
@@ -142,7 +152,15 @@ impl RawSuitePickApp {
                             .corner_radius(CornerRadius::same(6))
                             .inner_margin(egui::Margin::symmetric(8, 4))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(label_text).size(13.0).strong());
+                                ui.horizontal(|ui| {
+                                    if let Some(icon_tex) = &self.splash_logo {
+                                        ui.add(
+                                            egui::Image::new((icon_tex.id(), Vec2::splat(24.0)))
+                                                .corner_radius(CornerRadius::same(4)),
+                                        );
+                                    }
+                                    ui.label(RichText::new(label_text).size(13.0).strong());
+                                });
                             });
                     });
             }
