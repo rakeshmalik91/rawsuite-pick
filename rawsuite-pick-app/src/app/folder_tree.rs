@@ -217,6 +217,7 @@ impl RawSuitePickApp {
         if !is_loaded && (state.is_open() || is_ancestor) {
             self.enqueue_dir_info(path, ctx);
         }
+        let is_loading = self.dir_tree_pending.contains(path);
 
         let mut toggle_expand = false;
         let header_resp = state.show_header(ui, |ui| {
@@ -228,6 +229,9 @@ impl RawSuitePickApp {
                 RichText::new(&display_label)
             };
             let resp = ui.selectable_label(is_current, text);
+            if is_loading {
+                ui.add(egui::Spinner::new().size(11.0));
+            }
             if is_current && self.scroll_folder_tree_to_active {
                 resp.scroll_to_me(Some(egui::Align::Center));
                 tree_state.scrolled_to_current = true;
@@ -283,11 +287,14 @@ impl RawSuitePickApp {
 
         header_resp.body(|ui| {
             if !is_loaded {
-                ui.label(
-                    RichText::new("Loading...")
-                        .small()
-                        .color(Color32::from_rgb(148, 163, 184)),
-                );
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(12.0));
+                    ui.label(
+                        RichText::new("Loading...")
+                            .small()
+                            .color(Color32::from_rgb(148, 163, 184)),
+                    );
+                });
                 return;
             }
             for child in subdirs {
@@ -312,7 +319,11 @@ impl RawSuitePickApp {
                 is_ancestor || is_current,
             );
             state.toggle(ui);
+            let now_open = state.is_open();
             state.store(ui.ctx());
+            if !is_loaded && now_open {
+                self.enqueue_dir_info(path, ctx);
+            }
         }
     }
 
