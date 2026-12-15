@@ -20,7 +20,7 @@ $exe = Join-Path $repo 'target\release\rawsuite-pick.exe'
 if (-not (Test-Path $exe)) { throw ('Missing release binary: ' + $exe) }
 
 Copy-Item $exe $stage
-Copy-Item (Join-Path $repo 'README.md') $stage
+Copy-Item (Join-Path $repo 'packaging\README.md') (Join-Path $stage 'README.md')
 Copy-Item (Join-Path $repo 'LICENSE') $stage
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem

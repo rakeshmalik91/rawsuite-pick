@@ -235,7 +235,7 @@ jobs:
           $stage = Join-Path $dist 'stage'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item (Join-Path $repo "target/${{ matrix.target }}/release/${{ matrix.binary_name }}") $stage
-          Copy-Item (Join-Path $repo 'README.md') $stage
+          Copy-Item (Join-Path $repo 'packaging/README.md') (Join-Path $stage 'README.md')
           Copy-Item (Join-Path $repo 'LICENSE') $stage
           $zip = Join-Path $dist ("rawsuite-pick-v{0}-win64.zip" -f $env:VERSION)
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
@@ -331,7 +331,8 @@ jobs:
           rm -rf "$stage"
           mkdir -p "$stage"
           install -m 0755 "$bin" "$stage/rawsuite-pick"
-          cp README.md LICENSE "$stage/"
+          cp packaging/README.md "$stage/README.md"
+          cp LICENSE "$stage/"
           cp packaging/linux/rawsuite-pick.desktop "$stage/"
           cp resources/icons/rawsuite-pick-512.png "$stage/rawsuite-pick.png"
           tar -czf "dist/${base}.tar.gz" -C "$stage" .
@@ -345,7 +346,8 @@ jobs:
           install -m 0755 "$bin" "$deb/usr/bin/rawsuite-pick"
           install -m 0644 packaging/linux/rawsuite-pick.desktop "$deb/usr/share/applications/rawsuite-pick.desktop"
           install -m 0644 resources/icons/rawsuite-pick-512.png "$deb/usr/share/icons/hicolor/512x512/apps/rawsuite-pick.png"
-          cp README.md LICENSE "$deb/usr/share/doc/rawsuite-pick/"
+          cp packaging/README.md "$deb/usr/share/doc/rawsuite-pick/README.md"
+          cp LICENSE "$deb/usr/share/doc/rawsuite-pick/"
           arch="$(dpkg --print-architecture)"
           # Depends from the packages owning the libraries the binary links against.
           dep_list="$(ldd "$bin" | awk '/=> \// {print $3}' | sort -u | while read -r f; do dpkg -S "$f" 2>/dev/null || true; done | cut -d' ' -f1 | sed 's/:.*//' | sort -u)"
@@ -412,7 +414,8 @@ jobs:
           cp resources/icons/rawsuite-pick-1024.png "$iconset/icon_512x512@2x.png"
           iconutil -c icns "$iconset" -o "$app/Contents/Resources/rawsuite-pick.icns" \
             || echo "::warning::icns generation failed; bundle ships without an icon"
-          cp README.md LICENSE "$stage/"
+          cp packaging/README.md "$stage/README.md"
+          cp LICENSE "$stage/"
           # Ad-hoc signature so macOS does not report the app as "damaged".
           # (Not notarized: first launch still needs right-click -> Open.)
           xattr -cr "$app" || true

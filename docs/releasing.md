@@ -42,7 +42,7 @@ Run [package-release.bat](../package-release.bat) from the repository root:
 With `--remove-older-releases` (off by default), after the new release is packaged (and published, unless `--no-publish` is also used) the script lists every older release — local `rawsuite-pick-v*-win64.zip` files in `target\release\dist\` and, when publishing, all other GitHub releases — and asks for confirmation by release name before deleting anything. Confirming deletes the local zips and deletes each older GitHub release together with its tag (`gh release delete --cleanup-tag`, plus the local tag) for `rakeshmalik91/rawsuite-pick`; the current version is always kept. With `--no-publish` only the local zips are cleaned up. Anything other than `y`/`yes` (including just pressing Enter) skips the cleanup.
 
 Outputs are written to `target\release\dist\`:
-- `rawsuite-pick-v<version>-win64.zip` (`rawsuite-pick.exe`, `README.md`, `LICENSE`)
+- `rawsuite-pick-v<version>-win64.zip` (`rawsuite-pick.exe`, `README.md` from `packaging/README.md`, `LICENSE`)
 - `rawsuite-pick-v<version>-win64.msi` (per-user MSI installer, see below)
 - `checksums.txt` (SHA-256 checksums)
 
@@ -77,7 +77,7 @@ gh workflow run release.yml                       # version = today's date (UTC)
 gh workflow run release.yml -f version=2026.12.15 # explicit YYYY.MM.DD or vX.Y.Z tag
 ```
 
-At startup the workflow creates and pushes the tag (`<version>`, or today's date) at the latest `main` commit — before building anything — so the published release always points at the exact commit that was built. If that tag already exists at a different commit the run fails immediately with a "choose a different version" error; re-running the same workflow after a failure reuses the tag it already created at that commit.
+At startup the workflow verifies the tag (`<version>`, or today's date) does not already point to a different commit; once `verify` and all platform builds pass, the `publish` job creates and pushes the tag at the built commit and publishes the release. Re-running the same workflow after a partial failure reuses the tag if it already points to that commit.
 
 Notes:
 

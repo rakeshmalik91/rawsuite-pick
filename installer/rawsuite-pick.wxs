@@ -71,7 +71,7 @@
       </Component>
       <Component Id="DocsFiles" Guid="{F35D335C-861E-4271-A654-8C4C7971BDFD}" Win64="yes">
         <RegistryValue Root="HKCU" Key="Software\RawSuitePick" Name="DocsInstalled" Type="string" Value="1" KeyPath="yes" />
-        <File Id="ReadmeFile" Name="README.md" Source="$(var.RepoDir)\README.md" Checksum="yes" />
+        <File Id="ReadmeFile" Name="README.md" Source="$(var.RepoDir)\packaging\README.md" Checksum="yes" />
         <File Id="LicenseFile" Name="LICENSE" Source="$(var.RepoDir)\LICENSE" Checksum="yes" />
       </Component>
       <Component Id="DesktopShortcutIcon" Guid="{88060398-8510-48AB-8159-DA625B1607BB}" Win64="yes">
