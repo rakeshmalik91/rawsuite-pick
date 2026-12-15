@@ -297,6 +297,7 @@ struct FolderTab {
     stack_groups: bool,
     expanded_stacks: HashSet<GroupId>,
     trash_history: Vec<TrashLogEntry>,
+    folder_history: folder_tree::FolderNavHistory,
     session_dirty: bool,
     last_session_save: Instant,
 }
@@ -308,6 +309,7 @@ impl FolderTab {
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Empty Tab".to_string());
+        let folder_history = folder_tree::FolderNavHistory::with_initial(folder.clone());
         Self {
             id,
             title,
@@ -330,6 +332,7 @@ impl FolderTab {
             stack_groups: false,
             expanded_stacks: HashSet::new(),
             trash_history: Vec::new(),
+            folder_history,
             session_dirty: false,
             last_session_save: Instant::now(),
         }
@@ -1267,6 +1270,16 @@ impl RawSuitePickApp {
     }
 
     fn start_scan_in_tab(&mut self, tab_idx: usize, folder: PathBuf, ctx: egui::Context) {
+        self.start_scan_in_tab_with_history(tab_idx, folder, ctx, true);
+    }
+
+    fn start_scan_in_tab_with_history(
+        &mut self,
+        tab_idx: usize,
+        folder: PathBuf,
+        ctx: egui::Context,
+        record_history: bool,
+    ) {
         let recursive = self.tabs[tab_idx].recursive_scan;
         let tab_id = self.tabs[tab_idx].id;
         let title = folder
@@ -1278,6 +1291,9 @@ impl RawSuitePickApp {
         let tab = &mut self.tabs[tab_idx];
         tab.title = title;
         tab.folder = Some(folder.clone());
+        if record_history {
+            tab.folder_history.push(folder.clone());
+        }
         tab.is_scanning = true;
         tab.all_entries.clear();
         tab.visible_indices.clear();

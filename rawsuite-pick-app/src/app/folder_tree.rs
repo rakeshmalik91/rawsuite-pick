@@ -8,6 +8,74 @@ pub(super) struct DirTreeRenderState {
     pub scrolled_to_current: bool,
 }
 
+const FOLDER_NAV_HISTORY_CAP: usize = 64;
+
+/// Bounded per-tab Back/Forward folder navigation history.
+#[derive(Clone, Debug, Default)]
+pub(super) struct FolderNavHistory {
+    entries: Vec<PathBuf>,
+    index: usize,
+}
+
+impl FolderNavHistory {
+    pub(super) fn with_initial(folder: Option<PathBuf>) -> Self {
+        let mut h = Self::default();
+        if let Some(p) = folder {
+            h.push(p);
+        }
+        h
+    }
+
+    pub(super) fn push(&mut self, folder: PathBuf) {
+        let norm = normalize_path_for_compare(&folder);
+        if let Some(cur) = self.entries.get(self.index)
+            && normalize_path_for_compare(cur) == norm
+        {
+            return;
+        }
+        if !self.entries.is_empty() {
+            self.entries.truncate(self.index + 1);
+        }
+        self.entries.push(folder);
+        if self.entries.len() > FOLDER_NAV_HISTORY_CAP {
+            let excess = self.entries.len() - FOLDER_NAV_HISTORY_CAP;
+            self.entries.drain(0..excess);
+        }
+        self.index = self.entries.len().saturating_sub(1);
+    }
+
+    pub(super) fn can_back(&self) -> bool {
+        !self.entries.is_empty() && self.index > 0
+    }
+
+    pub(super) fn can_forward(&self) -> bool {
+        !self.entries.is_empty() && self.index + 1 < self.entries.len()
+    }
+
+    pub(super) fn go_back(&mut self) -> Option<PathBuf> {
+        if !self.can_back() {
+            return None;
+        }
+        self.index -= 1;
+        self.entries.get(self.index).cloned()
+    }
+
+    pub(super) fn go_forward(&mut self) -> Option<PathBuf> {
+        if !self.can_forward() {
+            return None;
+        }
+        self.index += 1;
+        self.entries.get(self.index).cloned()
+    }
+}
+
+pub(super) fn parent_folder_for(folder: Option<&Path>) -> Option<PathBuf> {
+    folder?
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+}
+
 /// Enumerates mounted drive roots without touching the underlying disks (never wakes standby HDDs).
 pub(super) fn mounted_drive_roots() -> Vec<PathBuf> {
     #[cfg(windows)]
@@ -340,6 +408,39 @@ impl RawSuitePickApp {
             .default_open(folders_open)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    let can_back = self.tab().folder_history.can_back();
+                    let can_forward = self.tab().folder_history.can_forward();
+                    let parent_dir = parent_folder_for(current_folder.as_deref());
+                    if ui
+                        .add_enabled(can_back, egui::Button::new("◀").small())
+                        .on_hover_text("Back to previous folder")
+                        .clicked()
+                        && let Some(prev) = self.tab_mut().folder_history.go_back()
+                    {
+                        let idx = self.active_tab_idx;
+                        self.flush_tab_session(idx);
+                        self.start_scan_in_tab_with_history(idx, prev, ctx.clone(), false);
+                        self.activate_tab(idx);
+                    }
+                    if ui
+                        .add_enabled(can_forward, egui::Button::new("▶").small())
+                        .on_hover_text("Forward to next folder")
+                        .clicked()
+                        && let Some(next) = self.tab_mut().folder_history.go_forward()
+                    {
+                        let idx = self.active_tab_idx;
+                        self.flush_tab_session(idx);
+                        self.start_scan_in_tab_with_history(idx, next, ctx.clone(), false);
+                        self.activate_tab(idx);
+                    }
+                    if ui
+                        .add_enabled(parent_dir.is_some(), egui::Button::new("▲").small())
+                        .on_hover_text("Up to parent folder")
+                        .clicked()
+                        && let Some(parent) = parent_dir
+                    {
+                        self.open_folder_in_active_tab(parent, ctx.clone());
+                    }
                     if let Some(cur) = &current_folder {
                         ui.label(
                             RichText::new(
@@ -449,6 +550,56 @@ mod tests {
             assert_eq!(
                 normalize_path_for_compare(Path::new("/tmp/Photos")),
                 PathBuf::from("/tmp/Photos")
+            );
+        }
+    }
+
+    #[test]
+    fn folder_nav_history_back_forward_and_truncation() {
+        let mut h = FolderNavHistory::with_initial(Some(PathBuf::from("C:/a")));
+        assert!(!h.can_back());
+        assert!(!h.can_forward());
+
+        // Pushing the same path (even different casing on Windows) is a no-op.
+        h.push(PathBuf::from("C:/a"));
+        assert!(!h.can_back());
+
+        h.push(PathBuf::from("C:/b"));
+        h.push(PathBuf::from("C:/c"));
+        assert!(h.can_back());
+        assert!(!h.can_forward());
+
+        assert_eq!(h.go_back(), Some(PathBuf::from("C:/b")));
+        assert!(h.can_back());
+        assert!(h.can_forward());
+
+        assert_eq!(h.go_back(), Some(PathBuf::from("C:/a")));
+        assert!(!h.can_back());
+        assert_eq!(h.go_forward(), Some(PathBuf::from("C:/b")));
+
+        // Navigating to a new folder after going back truncates forward history.
+        h.push(PathBuf::from("C:/d"));
+        assert!(!h.can_forward());
+        assert_eq!(h.go_back(), Some(PathBuf::from("C:/b")));
+    }
+
+    #[test]
+    fn parent_folder_for_handles_roots_and_subfolders() {
+        assert_eq!(parent_folder_for(None), None);
+        #[cfg(windows)]
+        {
+            assert_eq!(parent_folder_for(Some(Path::new(r"C:\"))), None);
+            assert_eq!(
+                parent_folder_for(Some(Path::new(r"C:\Photos\2026"))),
+                Some(PathBuf::from(r"C:\Photos"))
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(parent_folder_for(Some(Path::new("/"))), None);
+            assert_eq!(
+                parent_folder_for(Some(Path::new("/photos/2026"))),
+                Some(PathBuf::from("/photos"))
             );
         }
     }
