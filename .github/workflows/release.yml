@@ -425,7 +425,7 @@ jobs:
           ls -lh dist/
 
       - name: Upload release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.label }}
           path: dist/
@@ -469,7 +469,7 @@ jobs:
           echo "Created tag '$TAG' at $COMMIT_SHA"
 
       - name: Download release assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           merge-multiple: true
