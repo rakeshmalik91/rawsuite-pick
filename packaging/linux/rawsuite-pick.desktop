@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=RawSuite: Pick
+GenericName=RAW & Photo Culler
+Comment=Ultra-fast GPU-accelerated RAW & photo culling desktop application
+Exec=rawsuite-pick %F
+Icon=rawsuite-pick
+Terminal=false
+Categories=Graphics;Photography;RasterGraphics;
+Keywords=raw;photo;culling;gpu;review;
+MimeType=image/jpeg;image/png;image/webp;image/tiff;image/bmp;image/gif;image/heic;image/heif;image/x-sony-arw;image/x-canon-cr2;image/x-canon-cr3;image/x-nikon-nef;image/x-fuji-raf;image/x-olympus-orf;image/x-panasonic-rw2;image/x-dng;video/mp4;video/quicktime;video/x-msvideo;video/x-matroska;video/webm;
+StartupNotify=true
+StartupWMClass=rawsuite-pick

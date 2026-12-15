@@ -1,0 +1,14 @@
+Package: rawsuite-pick
+Version: __VERSION__
+Section: graphics
+Priority: optional
+Architecture: __ARCH__
+Maintainer: Rakesh Malik
+Homepage: https://github.com/rakeshmalik91/rawsuite-pick
+Depends: __DEPENDS__
+Suggests: ffmpeg
+Description: RawSuite: Pick
+ Ultra-fast GPU-accelerated RAW and photo culling desktop application.
+ Seek-based RAW preview pipeline with embedded JPEG extraction, GPU
+ viewport (wgpu), tactile culling, AI burst grouping, and video
+ browsing via ffmpeg/ffprobe.

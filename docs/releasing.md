@@ -58,7 +58,38 @@ The MSI is a per-user install (no elevation) into `%LOCALAPPDATA%\RawSuitePick` 
 
 > **SmartScreen note:** a self-signed certificate does **not** remove the "Windows protected your PC" SmartScreen prompt — it still shows "Unknown publisher" because the certificate chain is untrusted (verified against the 2026.12.13 release). Removing that prompt requires a CA-issued code-signing certificate (EV certificates skip SmartScreen immediately; OV certificates build reputation over time) — set `RAWSUITE_SIGN_PFX`/`RAWSUITE_SIGN_PASSWORD` or `RAWSUITE_SIGN_THUMBPRINT` as above. As an interim step for a specific build, its hash can be submitted for reputation review via the Microsoft Security Intelligence submission portal: https://www.microsoft.com/en-us/wdsi/filesubmission
 
-## 4. Push & Publish to GitHub Releases
+## 4. CI Release — All Platforms (Recommended)
+
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) builds and publishes a release for every platform. It runs Clippy + workspace tests first, then builds on native runners and attaches everything to a single GitHub Release titled `rawsuite-pick-<version>`:
+
+| Platform | Runner target | Assets |
+| --- | --- | --- |
+| Windows (x64) | `x86_64-pc-windows-msvc` | `rawsuite-pick-v<ver>-win64.zip`, `rawsuite-pick-v<ver>-win64.msi` |
+| Linux (x64) | `x86_64-unknown-linux-gnu` | `rawsuite-pick-v<ver>-linux-x64.tar.gz`, `rawsuite-pick-v<ver>-linux-x64.deb`, `rawsuite-pick-v<ver>-linux-x64.AppImage` |
+| macOS (Apple Silicon) | `aarch64-apple-darwin` | `rawsuite-pick-v<ver>-macos-arm64.tar.gz` (contains `RawSuitePick.app`), `rawsuite-pick-v<ver>-macos-arm64.dmg` |
+
+`checksums.txt` (SHA-256) is generated in CI over all assets. The asset names match what the in-app updater looks for (`-win64.zip`/`.msi`, `macos*.tar.gz`/`.dmg`, `linux*.tar.gz`/`.AppImage`).
+
+The workflow is **manual-only**: it never runs on pushes to `main` or on tags, and it always builds the latest commit on `main`. Trigger it from **Actions → Release → Run workflow** (branch `main`; `version` blank = today's date UTC; optional `prerelease` / `draft`), or from the CLI:
+
+```powershell
+gh workflow run release.yml                       # version = today's date (UTC)
+gh workflow run release.yml -f version=2026.12.15 # explicit YYYY.MM.DD or vX.Y.Z tag
+```
+
+At startup the workflow creates and pushes the tag (`<version>`, or today's date) at the latest `main` commit — before building anything — so the published release always points at the exact commit that was built. If that tag already exists at a different commit the run fails immediately with a "choose a different version" error; re-running the same workflow after a failure reuses the tag it already created at that commit.
+
+Notes:
+
+- **macOS** ships `RawSuitePick.app` (from [`packaging/macos/Info.plist`](../packaging/macos/Info.plist)) ad-hoc signed — it avoids the "app is damaged" error but is **not notarized**, so first launch still needs right-click → Open. Intel Mac builds are not produced (no Intel macOS runners remain; say so if you need one).
+- **Linux** `.deb` dependencies are generated from the libraries the binary links against (`packaging/linux/control.template`); `ffmpeg` is a Suggests, not a hard dependency. The tarball needs the same system libraries present. The `.AppImage` step is best-effort — if it fails, the tarball ships alone and the updater falls back to it.
+- **Windows MSI in CI** is also best-effort (same behaviour as the local script) and is signed via [`installer/sign-msi.ps1`](../installer/sign-msi.ps1). Set repo secrets `RAWSUITE_SIGN_PFX_BASE64` (base64 `.pfx`) and optionally `RAWSUITE_SIGN_PASSWORD` for CA signing; without them CI falls back to a self-signed `CN=RawSuite` certificate with `RAWSUITE_ALLOW_UNSIGNED_MSI=1` so a signing hiccup never blocks the release. Certificate-thumbprint signing (`RAWSUITE_SIGN_THUMBPRINT`) stays local-only. See the SmartScreen note above.
+- If the release already exists (e.g. created by the local script below), the CI publish job uploads/clobbers assets onto it instead of failing — the CI `checksums.txt` then lists every platform's assets.
+
+## 5. Push & Publish to GitHub Releases (Local / Manual)
+
+> [!NOTE]
+> The CI workflow (§4) is manual-only and never runs on pushes or tags, so this local flow publishes Windows assets only. If you later run CI manually for the same version while the tag still points at the latest `main` commit, it uploads the Linux/macOS assets (and a full `checksums.txt`) onto the same release; if `main` has moved on, the CI run stops at tag creation and asks for a new version. Prefer §4 alone for a full all-platform release.
 
 ### Option A: GitHub CLI (`gh`)
 
