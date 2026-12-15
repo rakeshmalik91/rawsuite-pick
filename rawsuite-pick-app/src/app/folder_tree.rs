@@ -5,6 +5,7 @@ pub(super) struct DirTreeRenderState {
     pub move_drop: Option<(PathBuf, PathBuf)>,
     pub paste_to_dir: Option<PathBuf>,
     pub expanded_this_frame: bool,
+    pub loading_ancestor: bool,
     pub scrolled_to_current: bool,
 }
 
@@ -76,8 +77,21 @@ pub(super) fn parent_folder_for(folder: Option<&Path>) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DriveRoot {
+    pub path: PathBuf,
+    pub label: String,
+}
+
+pub(super) fn format_windows_drive_label(letter: char, volume_name: Option<&str>) -> String {
+    match volume_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => format!("{name} ({letter}:)"),
+        None => format!("{letter}:"),
+    }
+}
+
 /// Enumerates mounted drive roots without touching the underlying disks (never wakes standby HDDs).
-pub(super) fn mounted_drive_roots() -> Vec<PathBuf> {
+pub(super) fn mounted_drive_roots() -> Vec<DriveRoot> {
     #[cfg(windows)]
     {
         unsafe extern "system" {
@@ -89,14 +103,152 @@ pub(super) fn mounted_drive_roots() -> Vec<PathBuf> {
         for i in 0..26u32 {
             if (mask & (1 << i)) != 0 {
                 let letter = (b'A' + i as u8) as char;
-                roots.push(PathBuf::from(format!("{letter}:\\")));
+                roots.push(DriveRoot {
+                    path: PathBuf::from(format!("{letter}:\\")),
+                    label: format!("{letter}:"),
+                });
             }
         }
         roots
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        vec![PathBuf::from("/")]
+        vec![DriveRoot {
+            path: PathBuf::from("/"),
+            label: "Macintosh HD (/)".to_string(),
+        }]
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        vec![DriveRoot {
+            path: PathBuf::from("/"),
+            label: "System (/)".to_string(),
+        }]
+    }
+}
+
+/// Queries volume/mount labels off the UI thread so sleeping external drives never freeze the UI.
+fn resolve_drive_roots_with_labels() -> Vec<DriveRoot> {
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GetVolumeInformationW(
+                lp_root_path_name: *const u16,
+                lp_volume_name_buffer: *mut u16,
+                n_volume_name_size: u32,
+                lp_volume_serial_number: *mut u32,
+                lp_maximum_component_length: *mut u32,
+                lp_file_system_flags: *mut u32,
+                lp_file_system_name_buffer: *mut u16,
+                n_file_system_name_size: u32,
+            ) -> i32;
+        }
+        let mut roots = mounted_drive_roots();
+        for root in &mut roots {
+            let Some(letter) = root.label.chars().next() else {
+                continue;
+            };
+            let wide_root: Vec<u16> = root
+                .path
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut vol_buf = [0u16; 260];
+            // SAFETY: Buffers are valid, null-terminated UTF-16 slices of the specified lengths.
+            let ok = unsafe {
+                GetVolumeInformationW(
+                    wide_root.as_ptr(),
+                    vol_buf.as_mut_ptr(),
+                    vol_buf.len() as u32,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if ok != 0 {
+                let len = vol_buf.iter().position(|&c| c == 0).unwrap_or(vol_buf.len());
+                let name = String::from_utf16_lossy(&vol_buf[..len]);
+                root.label = format_windows_drive_label(letter, Some(&name));
+            }
+        }
+        roots
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut roots = mounted_drive_roots();
+        if let Ok(rd) = std::fs::read_dir("/Volumes") {
+            let root_canon = std::fs::canonicalize("/").ok();
+            let mut extras = Vec::new();
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if let Some(rc) = &root_canon
+                    && std::fs::canonicalize(&p).ok().as_ref() == Some(rc)
+                {
+                    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                        roots[0].label = format!("{name} (/)");
+                    }
+                    continue;
+                }
+                if p.is_dir()
+                    && let Some(name) = p.file_name().and_then(|n| n.to_str())
+                {
+                    extras.push(DriveRoot {
+                        path: p,
+                        label: name.to_string(),
+                    });
+                }
+            }
+            extras.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+            roots.extend(extras);
+        }
+        roots
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut roots = mounted_drive_roots();
+        let mut seen: std::collections::HashSet<PathBuf> =
+            roots.iter().map(|r| r.path.clone()).collect();
+        let mut extras = Vec::new();
+        for base in ["/media", "/run/media", "/mnt"] {
+            if let Ok(rd) = std::fs::read_dir(base) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if !p.is_dir() {
+                        continue;
+                    }
+                    // `/media/$USER/<label>` and `/run/media/$USER/<label>` nest under username.
+                    if base != "/mnt"
+                        && let Ok(sub) = std::fs::read_dir(&p)
+                    {
+                        for child in sub.flatten() {
+                            let cp = child.path();
+                            if cp.is_dir()
+                                && seen.insert(cp.clone())
+                                && let Some(name) = cp.file_name().and_then(|n| n.to_str())
+                            {
+                                extras.push(DriveRoot {
+                                    path: cp,
+                                    label: name.to_string(),
+                                });
+                            }
+                        }
+                    } else if seen.insert(p.clone())
+                        && let Some(name) = p.file_name().and_then(|n| n.to_str())
+                    {
+                        extras.push(DriveRoot {
+                            path: p,
+                            label: name.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        extras.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+        roots.extend(extras);
+        roots
     }
 }
 
@@ -159,13 +311,23 @@ fn read_dir_info_sync(dir: &Path) -> (Vec<PathBuf>, usize) {
 }
 
 impl RawSuitePickApp {
-    fn cached_drive_roots(&mut self) -> Vec<PathBuf> {
-        let stale = self
-            .cached_drive_roots_at
-            .is_none_or(|t| t.elapsed() > Duration::from_secs(10));
-        if stale {
-            self.cached_drive_roots = mounted_drive_roots();
+    fn cached_drive_roots(&mut self, ctx: &egui::Context) -> Vec<DriveRoot> {
+        let need_refresh = self.cached_drive_roots_at.is_none();
+        if need_refresh {
+            if self.cached_drive_roots.is_empty() {
+                self.cached_drive_roots = mounted_drive_roots();
+            }
             self.cached_drive_roots_at = Some(Instant::now());
+            if !self.drive_roots_pending {
+                self.drive_roots_pending = true;
+                let tx = self.drive_roots_tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let roots = resolve_drive_roots_with_labels();
+                    let _ = tx.send(roots);
+                    ctx.request_repaint();
+                });
+            }
         }
         self.cached_drive_roots.clone()
     }
@@ -283,6 +445,9 @@ impl RawSuitePickApp {
         }
 
         if !is_loaded && (state.is_open() || is_ancestor) {
+            if is_ancestor {
+                tree_state.loading_ancestor = true;
+            }
             self.enqueue_dir_info(path, ctx);
         }
         let is_loading = self.dir_tree_pending.contains(path);
@@ -316,7 +481,12 @@ impl RawSuitePickApp {
                 tree_state.move_drop = Some(((*dropped_path).clone(), path.to_path_buf()));
             }
             if resp.clicked() {
-                if photo_count == 0 && has_subdirs {
+                if !is_loaded {
+                    toggle_expand = true;
+                    if path.parent().is_some() {
+                        self.pending_open_folder = Some(path.to_path_buf());
+                    }
+                } else if photo_count == 0 && has_subdirs {
                     toggle_expand = true;
                 } else if photo_count > 0 {
                     self.open_folder_in_active_tab(path.to_path_buf(), ctx.clone());
@@ -403,11 +573,14 @@ impl RawSuitePickApp {
         let folders_id = ui.make_persistent_id(folders_salt);
         let mut focus_clicked = false;
         let mut expanded_this_frame = false;
+        let mut loading_ancestor = false;
+        let mut scrolled_to_current = false;
         egui::CollapsingHeader::new(RichText::new("Folders").strong())
             .id_salt(folders_salt)
             .default_open(folders_open)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     let can_back = self.tab().folder_history.can_back();
                     let can_forward = self.tab().folder_history.can_forward();
                     let parent_dir = parent_folder_for(current_folder.as_deref());
@@ -441,17 +614,6 @@ impl RawSuitePickApp {
                     {
                         self.open_folder_in_active_tab(parent, ctx.clone());
                     }
-                    if let Some(cur) = &current_folder {
-                        ui.label(
-                            RichText::new(
-                                cur.file_name()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| cur.display().to_string()),
-                            )
-                            .small()
-                            .color(Color32::from_rgb(148, 163, 184)),
-                        );
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .small_button("↻")
@@ -472,25 +634,33 @@ impl RawSuitePickApp {
                         }
                     });
                 });
+                if let Some(cur) = &current_folder {
+                    let name = cur
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| cur.display().to_string());
+                    let font = egui::FontId::proportional(11.5);
+                    let fitted = fit_text_middle(ui.painter(), &name, &font, ui.available_width());
+                    ui.label(
+                        RichText::new(fitted)
+                            .small()
+                            .color(Color32::from_rgb(148, 163, 184)),
+                    )
+                    .on_hover_text(cur.display().to_string());
+                }
                 ui.separator();
                 let mut tree_state = DirTreeRenderState::default();
                 egui::ScrollArea::both()
                     .wheel_scroll_multiplier(Vec2::new(10.0, 10.0))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for root in self.cached_drive_roots() {
-                            #[cfg(windows)]
-                            let label = root
-                                .to_string_lossy()
-                                .trim_end_matches('\\')
-                                .to_string();
-                            #[cfg(not(windows))]
-                            let label = "/".to_string();
+                        for root in self.cached_drive_roots(ctx) {
                             self.render_dir_node(
                                 ui,
                                 ctx,
-                                &root,
-                                &label,
+                                &root.path,
+                                &root.label,
                                 current_canon.as_deref(),
                                 &mut tree_state,
                             );
@@ -500,9 +670,12 @@ impl RawSuitePickApp {
                     move_drop,
                     paste_to_dir,
                     expanded_this_frame: tree_expanded,
-                    scrolled_to_current: _,
+                    loading_ancestor: tree_loading_ancestor,
+                    scrolled_to_current: tree_scrolled,
                 } = tree_state;
                 expanded_this_frame = tree_expanded;
+                loading_ancestor = tree_loading_ancestor;
+                scrolled_to_current = tree_scrolled;
                 if let Some((src, dest_dir)) = move_drop {
                     self.move_file_to_folder(&src, &dest_dir, ctx);
                 }
@@ -511,10 +684,14 @@ impl RawSuitePickApp {
                 }
             });
         self.sync_section_state(ui.ctx(), folders_id, "folders", folders_open);
-        if focus_clicked || expanded_this_frame {
+        if focus_clicked {
             self.scroll_folder_tree_to_active = true;
             ctx.request_repaint();
-        } else {
+        } else if current_folder.is_none() || scrolled_to_current {
+            self.scroll_folder_tree_to_active = false;
+        } else if expanded_this_frame {
+            ctx.request_repaint();
+        } else if !loading_ancestor && !self.drive_roots_pending {
             self.scroll_folder_tree_to_active = false;
         }
     }
@@ -529,7 +706,15 @@ mod tests {
         let roots = mounted_drive_roots();
         assert!(!roots.is_empty());
         #[cfg(windows)]
-        assert!(roots.iter().all(|r| r.to_string_lossy().ends_with(":\\")));
+        assert!(roots.iter().all(|r| r.path.to_string_lossy().ends_with(":\\")));
+    }
+
+    #[test]
+    fn format_windows_drive_label_formats_named_and_unnamed_drives() {
+        assert_eq!(format_windows_drive_label('C', Some("Windows")), "Windows (C:)");
+        assert_eq!(format_windows_drive_label('D', Some("  Projects  ")), "Projects (D:)");
+        assert_eq!(format_windows_drive_label('E', Some("   ")), "E:");
+        assert_eq!(format_windows_drive_label('F', None), "F:");
     }
 
     #[test]

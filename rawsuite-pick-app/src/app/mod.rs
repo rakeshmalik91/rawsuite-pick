@@ -721,10 +721,14 @@ pub struct RawSuitePickApp {
     folder_tree_width: f32,
     dir_tree_cache: HashMap<PathBuf, (Vec<PathBuf>, usize)>,
     dir_tree_pending: HashSet<PathBuf>,
+    pending_open_folder: Option<PathBuf>,
     dir_tree_tx: crossbeam_channel::Sender<(PathBuf, Vec<PathBuf>, usize)>,
     dir_tree_rx: Receiver<(PathBuf, Vec<PathBuf>, usize)>,
-    cached_drive_roots: Vec<PathBuf>,
+    cached_drive_roots: Vec<folder_tree::DriveRoot>,
     cached_drive_roots_at: Option<Instant>,
+    drive_roots_pending: bool,
+    drive_roots_tx: crossbeam_channel::Sender<Vec<folder_tree::DriveRoot>>,
+    drive_roots_rx: Receiver<Vec<folder_tree::DriveRoot>>,
     scroll_folder_tree_to_active: bool,
     filmstrip_height: f32,
     last_filmstrip_step_w: f32,
@@ -960,6 +964,7 @@ impl RawSuitePickApp {
         let export_settings = profile.export_settings.clone();
 
         let (dir_tree_tx, dir_tree_rx) = crossbeam_channel::unbounded();
+        let (drive_roots_tx, drive_roots_rx) = crossbeam_channel::unbounded();
         let mut app = Self {
             app_paths,
             pipeline,
@@ -1001,10 +1006,14 @@ impl RawSuitePickApp {
             folder_tree_width,
             dir_tree_cache: HashMap::new(),
             dir_tree_pending: HashSet::new(),
+            pending_open_folder: None,
             dir_tree_tx,
             dir_tree_rx,
             cached_drive_roots: Vec::new(),
             cached_drive_roots_at: None,
+            drive_roots_pending: false,
+            drive_roots_tx,
+            drive_roots_rx,
             scroll_folder_tree_to_active: true,
             filmstrip_height,
             last_filmstrip_step_w: 0.0,
@@ -1378,9 +1387,24 @@ impl RawSuitePickApp {
     }
 
     fn poll_background(&mut self, ctx: &egui::Context) {
+        let mut auto_open_dir: Option<PathBuf> = None;
         for (dir, subdirs, photo_count) in self.dir_tree_rx.try_iter() {
             self.dir_tree_pending.remove(&dir);
+            if self.pending_open_folder.as_ref() == Some(&dir) {
+                self.pending_open_folder = None;
+                if photo_count > 0 {
+                    auto_open_dir = Some(dir.clone());
+                }
+            }
             self.dir_tree_cache.insert(dir, (subdirs, photo_count));
+        }
+        if let Some(dir) = auto_open_dir {
+            self.open_folder_in_active_tab(dir, ctx.clone());
+        }
+        for roots in self.drive_roots_rx.try_iter() {
+            self.drive_roots_pending = false;
+            self.cached_drive_roots = roots;
+            self.cached_drive_roots_at = Some(Instant::now());
         }
         if let Some(video) = &self.video_playback {
             for status in video.poll_status() {
