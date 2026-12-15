@@ -27,6 +27,23 @@
       "supports_structured_output": true,
       "supports_reasoning": true
     },
+    "kilo-free::meta/muse-ember-1.1:free": {
+      "context_window": 1048576,
+      "max_output_tokens": 524288,
+      "supported_input_types": [
+        "text",
+        "image",
+        "file",
+        "audio",
+        "video"
+      ],
+      "supported_output_types": [
+        "text"
+      ],
+      "supports_tools": true,
+      "supports_structured_output": true,
+      "supports_reasoning": true
+    },
     "kilo-free::nvidia/nemotron-3-ultra-550b-a55b:free": {
       "context_window": 1000000,
       "max_output_tokens": 65536,
@@ -51,6 +68,28 @@
       "supports_tools": true,
       "supports_structured_output": true,
       "supports_reasoning": true
+    },
+    "openrouter::google/gemma-4-26b-a4b-it:free": {
+      "supported_input_types": [
+        "text",
+        "image",
+        "video"
+      ],
+      "supported_output_types": [
+        "text"
+      ]
+    },
+    "openrouter::meta/muse-ember-1.1:free": {
+      "supported_input_types": [
+        "text",
+        "image",
+        "file",
+        "audio",
+        "video"
+      ],
+      "supported_output_types": [
+        "text"
+      ]
     }
   },
   "overrides": {}

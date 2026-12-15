@@ -105,7 +105,11 @@ impl RawSuitePickApp {
             }
         }
 
-        if input.key_pressed(egui::Key::ArrowRight) || input.key_pressed(egui::Key::Space) {
+        if input.key_pressed(egui::Key::ArrowRight) && input.modifiers.shift {
+            self.step_selection_extending(1);
+        } else if input.key_pressed(egui::Key::ArrowLeft) && input.modifiers.shift {
+            self.step_selection_extending(-1);
+        } else if input.key_pressed(egui::Key::ArrowRight) || input.key_pressed(egui::Key::Space) {
             self.step_selection(1);
         } else if input.key_pressed(egui::Key::ArrowLeft) {
             self.step_selection(-1);

@@ -211,6 +211,14 @@ impl RawSuitePickApp {
                             .gimp_path
                             .as_ref()
                             .is_some_and(|p| p.is_file());
+                        let move_target_count = {
+                            let tab = &self.tabs[self.active_tab_idx];
+                            if tab.selected_paths.contains(&entry.path) {
+                                tab.selected_paths.len().max(1)
+                            } else {
+                                1
+                            }
+                        };
                         resp.context_menu(|ui| {
                             render_thumb_context_menu(
                                 ui,
@@ -221,6 +229,7 @@ impl RawSuitePickApp {
                                 has_develop,
                                 has_lightroom,
                                 has_gimp,
+                                move_target_count,
                                 &mut context_action,
                             );
                         });

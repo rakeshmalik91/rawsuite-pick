@@ -169,6 +169,10 @@ impl RawSuitePickApp {
                             for (k, d) in [
                                 ("← / → / Space", "Previous / Next image"),
                                 (
+                                    "Shift + ← / →",
+                                    "Extend / shrink multi-selection from the anchor thumbnail",
+                                ),
+                                (
                                     "PageUp / PageDown / Home / End",
                                     "Jump 10 images or start/end",
                                 ),

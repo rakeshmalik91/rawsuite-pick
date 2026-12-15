@@ -85,6 +85,11 @@ enum ThumbContextAction {
     PasteFile,
     DuplicateFile(PathBuf),
     OpenContainingFolder(PathBuf),
+    /// Move the selection (resolved from the right-clicked path) to an existing
+    /// or to-be-created destination folder.
+    MoveSelectedToFolder(PathBuf, PathBuf),
+    /// Move the selection to a folder chosen in the OS file browser.
+    MoveSelectedToFolderBrowse(PathBuf),
     TrashSingle(usize, PathBuf),
 }
 
@@ -102,6 +107,7 @@ fn render_thumb_context_menu(
     has_develop: bool,
     has_lightroom: bool,
     has_gimp: bool,
+    move_target_count: usize,
     out: &mut Option<ThumbContextAction>,
 ) {
     ui.label(RichText::new(&entry.file_name).strong().size(12.0));
@@ -178,6 +184,73 @@ fn render_thumb_context_menu(
     if ui.button("Duplicate File").clicked() {
         *out = Some(ThumbContextAction::DuplicateFile(entry.path.clone()));
         ui.close();
+    }
+    if let Some(source_dir) = entry.path.parent() {
+        let move_label = if move_target_count > 1 {
+            format!("📁 Move selected to folder ({move_target_count})")
+        } else {
+            "📁 Move selected to folder".to_string()
+        };
+        let mut move_picked = false;
+        ui.menu_button(move_label, |ui| {
+            ui.label(RichText::new("Sibling folders").strong().size(11.0));
+            let siblings = folder_tree::top_sibling_folders_of_image(&entry.path, 10);
+            if siblings.is_empty() {
+                ui.label(RichText::new("(none)").italics().size(11.0));
+            } else {
+                for sibling in &siblings {
+                    let name = sibling
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("folder");
+                    if ui
+                        .button(format!("📁 {name}"))
+                        .on_hover_text(sibling.display().to_string())
+                        .clicked()
+                    {
+                        *out = Some(ThumbContextAction::MoveSelectedToFolder(
+                            entry.path.clone(),
+                            sibling.clone(),
+                        ));
+                        move_picked = true;
+                    }
+                }
+            }
+            ui.separator();
+            for special in ["PICKED", "REJECTED"] {
+                let dest = source_dir.join(special);
+                let label = if dest.is_dir() {
+                    format!("📁 {special}")
+                } else {
+                    format!("📁 {special} (create if needed)")
+                };
+                if ui
+                    .button(label)
+                    .on_hover_text(dest.display().to_string())
+                    .clicked()
+                {
+                    *out = Some(ThumbContextAction::MoveSelectedToFolder(
+                        entry.path.clone(),
+                        dest,
+                    ));
+                    move_picked = true;
+                }
+            }
+            ui.separator();
+            if ui
+                .button("📂 Browse for folder…")
+                .on_hover_text("Open file browser to choose the destination folder")
+                .clicked()
+            {
+                *out = Some(ThumbContextAction::MoveSelectedToFolderBrowse(
+                    entry.path.clone(),
+                ));
+                move_picked = true;
+            }
+        });
+        if move_picked {
+            ui.close();
+        }
     }
     ui.separator();
     if ui.button("📂 Open Containing Folder").clicked() {
@@ -287,7 +360,9 @@ struct FolderTab {
     visible_indices: Vec<usize>,
     selected_visible_pos: usize,
     selected_paths: HashSet<PathBuf>,
-    selection_anchor_pos: Option<usize>,
+    /// Range anchor for `Shift+Click` / `Shift+←/→`, tracked by path so it keeps
+    /// pointing at the same file across list rebuilds, sorts, and folder reloads.
+    selection_anchor_path: Option<PathBuf>,
     nav_direction: isize,
     filter_mode: FilterMode,
     sort_mode: SortMode,
@@ -322,7 +397,7 @@ impl FolderTab {
             visible_indices: Vec::new(),
             selected_visible_pos: 0,
             selected_paths: HashSet::new(),
-            selection_anchor_pos: None,
+            selection_anchor_path: None,
             nav_direction: 1,
             filter_mode: FilterMode::All,
             sort_mode: SortMode::FileName,
@@ -547,11 +622,12 @@ impl FolderTab {
     }
 
     fn clear_multi_selection_to_current(&mut self) {
+        let current_path = self.selected_entry().map(|e| e.path.clone());
         self.selected_paths.clear();
-        if let Some(e) = self.selected_entry() {
-            self.selected_paths.insert(e.path.clone());
+        if let Some(path) = current_path {
+            self.selected_paths.insert(path.clone());
+            self.selection_anchor_path = Some(path);
         }
-        self.selection_anchor_pos = Some(self.selected_visible_pos);
     }
 
     fn select_all_visible(&mut self) {
@@ -560,7 +636,7 @@ impl FolderTab {
             .iter()
             .filter_map(|&idx| self.all_entries.get(idx).map(|e| e.path.clone()))
             .collect();
-        self.selection_anchor_pos = Some(self.selected_visible_pos);
+        self.selection_anchor_path = self.selected_entry().map(|e| e.path.clone());
     }
 
     fn select_with_modifiers(&mut self, vis_pos: usize, modifiers: egui::Modifiers) {
@@ -576,9 +652,23 @@ impl FolderTab {
 
         if modifiers.shift {
             let anchor = self
-                .selection_anchor_pos
-                .unwrap_or(self.selected_visible_pos)
-                .min(len - 1);
+                .selection_anchor_path
+                .as_ref()
+                .and_then(|anchor_path| {
+                    self.visible_indices
+                        .iter()
+                        .position(|&idx| &self.all_entries[idx].path == anchor_path)
+                })
+                .unwrap_or_else(|| self.selected_visible_pos.min(len - 1));
+            // Persist the resolved anchor. Without this, a fresh tab (anchor
+            // still `None` after the folder opens) re-anchored at the current
+            // thumbnail on every Shift+←/→ press, collapsing the range to the
+            // latest two thumbnails instead of growing it from the start point.
+            self.selection_anchor_path = self
+                .visible_indices
+                .get(anchor)
+                .and_then(|&idx| self.all_entries.get(idx))
+                .map(|e| e.path.clone());
             let lo = anchor.min(clamped);
             let hi = anchor.max(clamped);
             self.selected_paths = (lo..=hi)
@@ -591,6 +681,7 @@ impl FolderTab {
                 .collect();
             self.selected_visible_pos = clamped;
         } else if modifiers.command {
+            self.selection_anchor_path = Some(clicked_path.clone());
             if self.selected_paths.is_empty()
                 && let Some(cur) = self.selected_entry() {
                     self.selected_paths.insert(cur.path.clone());
@@ -603,13 +694,35 @@ impl FolderTab {
                     self.selected_paths.insert(e.path.clone());
                 }
             self.selected_visible_pos = clamped;
-            self.selection_anchor_pos = Some(clamped);
         } else {
+            self.selection_anchor_path = Some(clicked_path.clone());
             self.selected_visible_pos = clamped;
             self.selected_paths.clear();
             self.selected_paths.insert(clicked_path);
-            self.selection_anchor_pos = Some(clamped);
         }
+    }
+
+    /// Moves the active position by `delta`, extending (or shrinking) the selection
+    /// from the anchor position — the keyboard equivalent of `Shift+Click` / `Shift+←/→`.
+    /// Returns `true` when the active position actually changed.
+    fn extend_selection_by(&mut self, delta: isize) -> bool {
+        let len = self.visible_indices.len();
+        if len == 0 {
+            return false;
+        }
+        let prev = self.selected_visible_pos.min(len - 1);
+        let next = (prev as isize + delta).clamp(0, len as isize - 1) as usize;
+        if next != prev {
+            self.nav_direction = if next > prev { 1 } else { -1 };
+        }
+        self.select_with_modifiers(
+            next,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        next != prev
     }
 
     /// Updates the selected entry's flag (or all multi-selected entries) and returns `(rebuilt_filter, should_step_next)`.
@@ -2621,6 +2734,27 @@ impl RawSuitePickApp {
         self.select_pos(next, false);
     }
 
+    /// `Shift+←/→`: step the active thumbnail while extending the multi-selection
+    /// from the anchor (same range semantics as `Shift+Click`).
+    fn step_selection_extending(&mut self, delta: isize) {
+        if self.tab().visible_indices.is_empty() {
+            return;
+        }
+        let changed = {
+            let tab = self.tab_mut();
+            let changed = tab.extend_selection_by(delta);
+            tab.session_dirty = true;
+            changed
+        };
+        if changed {
+            self.scroll_filmstrip_to_selected = true;
+            if !self.fit_mode && self.subject_tracking_zoom {
+                self.center_pan_on_focus_point(self.last_viewport_size);
+            }
+            self.trigger_current_decode();
+        }
+    }
+
     fn reset_viewport_zoom(&mut self) {
         self.zoom = 1.0;
         self.pan_norm = Vec2::ZERO;
@@ -4054,6 +4188,130 @@ mod tests {
         assert_eq!(tab.all_entries[0].flag, CullFlag::Rejected);
         assert_eq!(tab.all_entries[1].flag, CullFlag::Picked);
         assert_eq!(tab.all_entries[2].flag, CullFlag::Rejected);
+    }
+
+    #[test]
+    fn shift_arrow_extend_selection_grows_shrinks_and_crosses_anchor() {
+        let mut tab = FolderTab::new(1, None);
+        tab.all_entries = vec![
+            make_test_entry(1, "A.ARW", CullFlag::Unmarked),
+            make_test_entry(2, "B.ARW", CullFlag::Unmarked),
+            make_test_entry(3, "C.ARW", CullFlag::Unmarked),
+            make_test_entry(4, "D.ARW", CullFlag::Unmarked),
+        ];
+        let pa = tab.all_entries[0].path.clone();
+        let pb = tab.all_entries[1].path.clone();
+        let pc = tab.all_entries[2].path.clone();
+        let pd = tab.all_entries[3].path.clone();
+        tab.rebuild_visible_list(None);
+
+        // Plain-step onto B: anchor and active position both at B.
+        tab.select_with_modifiers(1, egui::Modifiers::NONE);
+        assert_eq!(tab.selected_paths.len(), 1);
+
+        // Shift+→ extends the range from the anchor.
+        assert!(tab.extend_selection_by(1));
+        assert_eq!(tab.selected_visible_pos, 2);
+        assert!(tab.selected_paths.contains(&pb));
+        assert!(tab.selected_paths.contains(&pc));
+        assert!(!tab.selected_paths.contains(&pd));
+
+        assert!(tab.extend_selection_by(1));
+        assert_eq!(tab.selected_paths.len(), 3);
+
+        // Already at the last thumbnail: clamped, selection unchanged.
+        assert!(!tab.extend_selection_by(1));
+        assert_eq!(tab.selected_paths.len(), 3);
+
+        // Shift+← shrinks the range back toward (and past) the anchor.
+        assert!(tab.extend_selection_by(-1));
+        assert_eq!(tab.selected_paths.len(), 2);
+        assert!(tab.extend_selection_by(-1));
+        assert_eq!(tab.selected_paths.len(), 1);
+        assert!(tab.selected_paths.contains(&pb));
+
+        assert!(tab.extend_selection_by(-1));
+        assert_eq!(tab.selected_visible_pos, 0);
+        assert_eq!(tab.selected_paths.len(), 2);
+        assert!(tab.selected_paths.contains(&pa));
+        assert!(tab.selected_paths.contains(&pb));
+
+        assert!(!tab.extend_selection_by(-1));
+    }
+
+    #[test]
+    fn shift_arrow_from_fresh_tab_without_prior_selection_grows_range() {
+        // Regression: on a freshly opened folder no click/plain step has set an
+        // anchor yet. Repeated Shift+→ must keep growing the range from the
+        // opening thumbnail; previously the unresolved anchor fell back to the
+        // current position on every press, keeping only the latest 2 selected.
+        let mut tab = FolderTab::new(1, None);
+        tab.all_entries = vec![
+            make_test_entry(1, "A.ARW", CullFlag::Unmarked),
+            make_test_entry(2, "B.ARW", CullFlag::Unmarked),
+            make_test_entry(3, "C.ARW", CullFlag::Unmarked),
+            make_test_entry(4, "D.ARW", CullFlag::Unmarked),
+        ];
+        let pa = tab.all_entries[0].path.clone();
+        tab.rebuild_visible_list(None);
+        assert!(tab.selection_anchor_path.is_none());
+        assert!(tab.selected_paths.is_empty());
+
+        assert!(tab.extend_selection_by(1));
+        assert_eq!(tab.selected_paths.len(), 2);
+        assert!(tab.extend_selection_by(1));
+        assert_eq!(tab.selected_paths.len(), 3);
+        assert!(tab.selected_paths.contains(&pa));
+        assert!(tab.extend_selection_by(1));
+        assert_eq!(tab.selected_paths.len(), 4);
+        assert_eq!(tab.selected_visible_pos, 3);
+
+        // Same from a fresh tab via Shift+Click instead of Shift+→.
+        let mut tab = FolderTab::new(2, None);
+        tab.all_entries = vec![
+            make_test_entry(1, "A.ARW", CullFlag::Unmarked),
+            make_test_entry(2, "B.ARW", CullFlag::Unmarked),
+            make_test_entry(3, "C.ARW", CullFlag::Unmarked),
+            make_test_entry(4, "D.ARW", CullFlag::Unmarked),
+        ];
+        tab.rebuild_visible_list(None);
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        tab.select_with_modifiers(2, shift);
+        assert_eq!(tab.selected_paths.len(), 3);
+        tab.select_with_modifiers(3, shift);
+        assert_eq!(tab.selected_paths.len(), 4);
+    }
+
+    #[test]
+    fn shift_anchor_follows_file_across_rebuild() {
+        let mut tab = FolderTab::new(1, None);
+        tab.all_entries = vec![
+            make_test_entry(1, "A.ARW", CullFlag::Unmarked),
+            make_test_entry(2, "B.ARW", CullFlag::Unmarked),
+            make_test_entry(3, "C.ARW", CullFlag::Unmarked),
+            make_test_entry(4, "D.ARW", CullFlag::Unmarked),
+        ];
+        let pa = tab.all_entries[0].path.clone();
+        let pb = tab.all_entries[1].path.clone();
+        let pc = tab.all_entries[2].path.clone();
+        tab.rebuild_visible_list(None);
+
+        // Anchor on B, then a rebuild prepends a file (B moves to position 2).
+        tab.select_with_modifiers(1, egui::Modifiers::NONE);
+        tab.all_entries
+            .insert(0, make_test_entry(0, "X.ARW", CullFlag::Unmarked));
+        tab.rebuild_visible_list(Some("B.ARW"));
+        assert_eq!(tab.selected_visible_pos, 2);
+
+        // Extending must range from B (now at 2), not from the stale index 1.
+        assert!(tab.extend_selection_by(1));
+        assert_eq!(tab.selected_paths.len(), 2);
+        assert!(tab.selected_paths.contains(&pb));
+        assert!(tab.selected_paths.contains(&pc));
+        assert!(!tab.selected_paths.contains(&pa));
     }
 
     #[test]

@@ -15,7 +15,7 @@ For deeper technical references, see:
 
 - **Single-Instance & Tabs:** Launching `rawsuite-pick <folder>` forwards folders to the running instance and opens them in tabs (`Ctrl+O` / `Ctrl+T` to open, `Ctrl+W` / middle-click / `×` to close, `Ctrl+Tab` / `Ctrl+Shift+Tab` to switch).
 - **Filtering & Sorting:** Filter by flag/star status (`All`, `Picked`, `Rejected`, `Unmarked`, `1★+`, etc.), sort by filename/date/rating, or search by filename.
-- **Keyboard Stepping:** `←` / `→` / `Space` to step, `PageUp` / `PageDown` to jump 10 photos, `Home` / `End` to jump to the start or end.
+- **Keyboard Stepping:** `←` / `→` / `Space` to step, `Shift+←` / `Shift+→` to extend/shrink the multi-selection from the anchor thumbnail, `PageUp` / `PageDown` to jump 10 photos, `Home` / `End` to jump to the start or end.
 - **Fullscreen (`F11`):** Hides fixed chrome and opens a collapsible, movable **Controls** bar plus movable, resizable floating **Folders**, **Inspector**, **Filmstrip**, and **Workspaces** windows with configurable opacity in **Settings → Workspace** (`Esc` to exit).
 - **System Tray:** Minimizing hides the window to the system tray; click the tray icon to restore.
 
@@ -37,7 +37,8 @@ For deeper technical references, see:
 ## 3. Culling, Multiselect & AI Burst Stacking
 
 - **Flags & Ratings:** `P` (Pick), `X` (Reject), `U` (Unmark), `1`–`5` stars, `0` (clear), `A` (toggle Auto-Advance), and **Unmark All**.
-- **Multiselect:** `Ctrl+Click`, `Shift+Click`, or `Ctrl+A` applies flag and rating changes across all selected thumbnails.
+- **Multiselect:** `Ctrl+Click`, `Shift+Click`, `Shift+←` / `Shift+→`, or `Ctrl+A` applies flag and rating changes across all selected thumbnails.
+- **Move Selected to Folder:** Right-click a thumbnail → **Move selected to folder** lists the first 10 sibling folders of the image — subfolders of the folder containing it (if any), excluding **PICKED**/**REJECTED** — plus **PICKED** and **REJECTED** subfolders of the current folder (created on move when missing), and **Browse…** to pick any folder in the file browser. When the right-clicked thumbnail is part of the multi-selection, all selected files move (with their XMP/develop sidecars); name collisions are suffixed instead of overwritten.
 - **AI Burst Grouping & Stacking:**
   - Groups similar burst sequences using EXIF `CaptureTime`, `dHash`, 384-dim visual embeddings, AF `FocusPoint`, and subject/eye ROI sharpness.
   - **Stacked Mode:** Collapses each burst to its `#1` sharpest frame with inline expand/collapse stack boxes.

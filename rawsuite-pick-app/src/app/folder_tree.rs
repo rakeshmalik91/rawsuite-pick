@@ -311,6 +311,28 @@ fn read_dir_info_sync(dir: &Path) -> (Vec<PathBuf>, usize) {
     (subdirs, photo_count)
 }
 
+/// Returns up to `limit` sibling folders of `image_path` — the subfolders of
+/// the folder containing the image, i.e. folders that share the image's
+/// parent (not folders that share the containing folder's parent) — sorted
+/// by folder name (the folder tree's usual ordering, hidden/`$`-prefixed
+/// names skipped). `PICKED`/`REJECTED` are excluded (case-insensitively):
+/// the move menu lists those separately, directly below this list, so
+/// including them here would duplicate entries.
+/// Empty when `image_path` has no parent (e.g. a drive root).
+pub(super) fn top_sibling_folders_of_image(image_path: &Path, limit: usize) -> Vec<PathBuf> {
+    let Some(parent) = image_path.parent() else {
+        return Vec::new();
+    };
+    let (mut subdirs, _) = read_dir_info_sync(parent);
+    subdirs.retain(|p| {
+        p.file_name().and_then(|n| n.to_str()).is_none_or(|name| {
+            !name.eq_ignore_ascii_case("PICKED") && !name.eq_ignore_ascii_case("REJECTED")
+        })
+    });
+    subdirs.truncate(limit);
+    subdirs
+}
+
 impl RawSuitePickApp {
     fn cached_drive_roots(&mut self, ctx: &egui::Context) -> Vec<DriveRoot> {
         let need_refresh = self.cached_drive_roots_at.is_none();
@@ -788,5 +810,69 @@ mod tests {
                 Some(PathBuf::from("/photos"))
             );
         }
+    }
+
+    #[test]
+    fn top_sibling_folders_of_image_are_subfolders_of_containing_folder() {
+        let parent =
+            std::env::temp_dir().join(format!("rawsuite_pick_siblings_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        // Layout:
+        //   parent/
+        //     ShootA/          <- containing folder of the image
+        //       IMG_001.jpg
+        //       ShootB/, ShootC/   <- siblings of the image (expected)
+        //       PICKED/, rejected/ <- excluded: listed separately by the menu
+        //       .hidden/, $trash/, not-a-folder.txt
+        //     ShootD/, ShootE/ <- siblings of the containing folder (must
+        //                         NOT appear: they are not siblings of the image)
+        for name in ["ShootD", "ShootE", "ShootA"] {
+            std::fs::create_dir_all(parent.join(name)).unwrap();
+        }
+        let containing = parent.join("ShootA");
+        for name in [
+            "ShootC", "ShootB", "PICKED", "rejected", ".hidden", "$trash",
+        ] {
+            std::fs::create_dir_all(containing.join(name)).unwrap();
+        }
+        std::fs::write(containing.join("IMG_001.jpg"), b"x").unwrap();
+        std::fs::write(containing.join("not-a-folder.txt"), b"x").unwrap();
+
+        let image = containing.join("IMG_001.jpg");
+        let names = |paths: &[PathBuf]| -> Vec<String> {
+            paths
+                .iter()
+                .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .collect()
+        };
+        assert_eq!(
+            names(&top_sibling_folders_of_image(&image, 10)),
+            vec!["ShootB".to_string(), "ShootC".to_string()]
+        );
+        assert_eq!(
+            names(&top_sibling_folders_of_image(&image, 1)),
+            vec!["ShootB".to_string()]
+        );
+        assert!(top_sibling_folders_of_image(&image, 0).is_empty());
+
+        // An image directly in `parent` sees `parent`'s subfolders instead.
+        assert_eq!(
+            names(&top_sibling_folders_of_image(
+                &parent.join("IMG_002.jpg"),
+                10
+            )),
+            vec![
+                "ShootA".to_string(),
+                "ShootD".to_string(),
+                "ShootE".to_string()
+            ]
+        );
+
+        #[cfg(windows)]
+        assert!(top_sibling_folders_of_image(Path::new(r"C:\"), 10).is_empty());
+        #[cfg(not(windows))]
+        assert!(top_sibling_folders_of_image(Path::new("/"), 10).is_empty());
+
+        let _ = std::fs::remove_dir_all(&parent);
     }
 }

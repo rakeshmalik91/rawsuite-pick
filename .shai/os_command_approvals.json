@@ -1,0 +1,9 @@
+{
+  "approved_commands": [
+    "cargo",
+    "rustfmt"
+  ],
+  "allowed_commands": [
+    "rustfmt"
+  ]
+}

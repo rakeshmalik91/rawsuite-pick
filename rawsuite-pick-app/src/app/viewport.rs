@@ -956,6 +956,14 @@ impl RawSuitePickApp {
                                 .gimp_path
                                 .as_ref()
                                 .is_some_and(|p| p.is_file());
+                            let move_target_count = {
+                                let tab = &self.tabs[self.active_tab_idx];
+                                if tab.selected_paths.contains(&entry.path) {
+                                    tab.selected_paths.len().max(1)
+                                } else {
+                                    1
+                                }
+                            };
                             resp.context_menu(|ui| {
                                 render_thumb_context_menu(
                                     ui,
@@ -966,6 +974,7 @@ impl RawSuitePickApp {
                                     has_develop,
                                     has_lightroom,
                                     has_gimp,
+                                    move_target_count,
                                     &mut context_action,
                                 );
                             });
@@ -1365,6 +1374,18 @@ impl RawSuitePickApp {
             }
             ThumbContextAction::OpenContainingFolder(path) => {
                 open_containing_folder(&path);
+            }
+            ThumbContextAction::MoveSelectedToFolder(clicked, dest_dir) => {
+                self.move_selected_to_folder(&clicked, &dest_dir, ctx);
+            }
+            ThumbContextAction::MoveSelectedToFolderBrowse(clicked) => {
+                let mut dialog = rfd::FileDialog::new();
+                if let Some(parent) = clicked.parent() {
+                    dialog = dialog.set_directory(parent);
+                }
+                if let Some(dest_dir) = dialog.pick_folder() {
+                    self.move_selected_to_folder(&clicked, &dest_dir, ctx);
+                }
             }
             ThumbContextAction::TrashSingle(idx, path) => {
                 if let Some(vis_pos) = self.tab().visible_indices.iter().position(|&i| i == idx) {
