@@ -206,7 +206,16 @@ jobs:
             libxi-dev \
             libxrandr-dev \
             libxcursor-dev \
-            libxinerama-dev
+            libxinerama-dev \
+            desktop-file-utils
+
+      - name: Install FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
 
       - name: Run workspace tests
         if: runner.os != 'Linux'
