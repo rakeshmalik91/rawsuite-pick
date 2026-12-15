@@ -3,8 +3,9 @@ name: Release
 # Builds RawSuite: Pick for Windows, Linux, and macOS and publishes the
 # assets to a GitHub Release. Manual trigger only: run it from the Actions
 # tab (or `gh workflow run release.yml`). It always builds the latest
-# commit on main and never runs automatically on pushes or tags. The
-# release tag is created at that commit once verify and all builds pass.
+# commit on main and never runs automatically on pushes or tags. Once
+# verify and all builds pass, publish moves/creates the tag at that commit
+# and replaces any existing release for that tag.
 on:
   workflow_dispatch:
     inputs:
@@ -81,9 +82,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Release tag=$tag version=$version prerelease=$prerelease draft=$draft"
 
-      # Fail fast before building if the tag already points to a different commit.
-      # The tag itself is created in `publish` only after verify and all builds pass.
-      - name: Verify release tag is available
+      - name: Check existing release tag
         env:
           TAG: ${{ steps.resolve.outputs.tag }}
           COMMIT_SHA: ${{ github.sha }}
@@ -92,13 +91,13 @@ jobs:
           if git fetch --no-tags origin "refs/tags/${TAG}" 2>/dev/null; then
             existing="$(git rev-parse 'FETCH_HEAD^{commit}')"
             if [ "$existing" = "$COMMIT_SHA" ]; then
-              echo "Tag '$TAG' already exists at $COMMIT_SHA (workflow re-run); will reuse it."
-              exit 0
+              echo "Tag '$TAG' already exists at $COMMIT_SHA; will reuse it."
+            else
+              echo "Tag '$TAG' exists at $existing; publish will move it to $COMMIT_SHA and replace the release."
             fi
-            echo "::error::Tag '$TAG' already exists at $existing, not $COMMIT_SHA. Choose a different version."
-            exit 1
+          else
+            echo "Tag '$TAG' is new and will be created at $COMMIT_SHA."
           fi
-          echo "Tag '$TAG' is available for $COMMIT_SHA."
 
   verify:
     name: Verify (clippy + tests)
@@ -449,7 +448,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Create and push release tag
+      - name: Create or update release tag
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
           VERSION: ${{ needs.resolve.outputs.version }}
@@ -461,11 +460,13 @@ jobs:
           if git fetch --no-tags origin "refs/tags/${TAG}" 2>/dev/null; then
             existing="$(git rev-parse 'FETCH_HEAD^{commit}')"
             if [ "$existing" = "$COMMIT_SHA" ]; then
-              echo "Tag '$TAG' already exists at $COMMIT_SHA (workflow re-run); reusing it."
+              echo "Tag '$TAG' already exists at $COMMIT_SHA; reusing it."
               exit 0
             fi
-            echo "::error::Tag '$TAG' already exists at $existing, not $COMMIT_SHA. Choose a different version."
-            exit 1
+            echo "Moving tag '$TAG' from $existing to $COMMIT_SHA..."
+            git tag -fa "$TAG" -m "rawsuite-pick-${VERSION}" "$COMMIT_SHA"
+            git push --force origin "refs/tags/${TAG}"
+            exit 0
           fi
           git tag -a "$TAG" -m "rawsuite-pick-${VERSION}" "$COMMIT_SHA"
           git push origin "$TAG"
@@ -485,18 +486,20 @@ jobs:
           sha256sum * > checksums.txt
           cat checksums.txt
 
-      - name: Create or update GitHub release
+      - name: Create or replace GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           title="rawsuite-pick-${VERSION}"
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$title"
-          else
-            args=(--title "$title" --generate-notes)
-            if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
-            if [ "$DRAFT" = "true" ]; then args+=(--draft); fi
-            gh release create "$TAG" "${args[@]}" --repo "$GITHUB_REPOSITORY" dist/*
-          fi
+          # Delete any existing published or draft release for this tag so the new release cleanly replaces it.
+          ids="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | \
+            TAG="$TAG" python3 -c 'import json,os,sys; t=os.environ["TAG"]; print("\n".join(str(r["id"]) for r in json.load(sys.stdin) if r.get("tag_name")==t))')"
+          for id in $ids; do
+            echo "Deleting existing release id=${id} for tag '${TAG}'..."
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${id}"
+          done
+          args=(--title "$title" --generate-notes)
+          if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
+          if [ "$DRAFT" = "true" ]; then args+=(--draft); fi
+          gh release create "$TAG" "${args[@]}" --repo "$GITHUB_REPOSITORY" dist/*

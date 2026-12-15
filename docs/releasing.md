@@ -77,14 +77,14 @@ gh workflow run release.yml                       # version = today's date (UTC)
 gh workflow run release.yml -f version=2026.12.15 # explicit YYYY.MM.DD or vX.Y.Z tag
 ```
 
-At startup the workflow verifies the tag (`<version>`, or today's date) does not already point to a different commit; once `verify` and all platform builds pass, the `publish` job creates and pushes the tag at the built commit and publishes the release. Re-running the same workflow after a partial failure reuses the tag if it already points to that commit.
+Once `verify` and all platform builds pass, the `publish` job creates (or force-moves, if already present at an older commit) the tag (`<version>`, or today's date) at the built commit, deletes any existing published or draft release for that tag, and publishes the fresh release with all newly built assets.
 
 Notes:
 
 - **macOS** ships `RawSuitePick.app` (from [`packaging/macos/Info.plist`](../packaging/macos/Info.plist)) ad-hoc signed — it avoids the "app is damaged" error but is **not notarized**, so first launch still needs right-click → Open. Intel Mac builds are not produced (no Intel macOS runners remain; say so if you need one).
 - **Linux** `.deb` dependencies are generated from the libraries the binary links against (`packaging/linux/control.template`); `ffmpeg` is a Suggests, not a hard dependency. The tarball needs the same system libraries present. The `.AppImage` step is best-effort — if it fails, the tarball ships alone and the updater falls back to it.
 - **Windows MSI in CI** is also best-effort (same behaviour as the local script) and is signed via [`installer/sign-msi.ps1`](../installer/sign-msi.ps1). Set repo secrets `RAWSUITE_SIGN_PFX_BASE64` (base64 `.pfx`) and optionally `RAWSUITE_SIGN_PASSWORD` for CA signing; without them CI falls back to a self-signed `CN=RawSuite` certificate with `RAWSUITE_ALLOW_UNSIGNED_MSI=1` so a signing hiccup never blocks the release. Certificate-thumbprint signing (`RAWSUITE_SIGN_THUMBPRINT`) stays local-only. See the SmartScreen note above.
-- If the release already exists (e.g. created by the local script below), the CI publish job uploads/clobbers assets onto it instead of failing — the CI `checksums.txt` then lists every platform's assets.
+- If a release already exists for that tag (including an unpublished draft or an earlier build from the same day), the CI publish job replaces it cleanly with the new assets and `checksums.txt`.
 
 ## 5. Push & Publish to GitHub Releases (Local / Manual)
 
