@@ -8,51 +8,113 @@ pub(super) struct DirTreeRenderState {
     pub scrolled_to_current: bool,
 }
 
-impl RawSuitePickApp {
-    pub(super) fn cached_dir_info(&mut self, dir: &Path) -> (Vec<PathBuf>, usize) {
-        if let Some(cached) = self.dir_tree_cache.get(dir) {
-            return cached.clone();
+/// Enumerates mounted drive roots without touching the underlying disks (never wakes standby HDDs).
+pub(super) fn mounted_drive_roots() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GetLogicalDrives() -> u32;
         }
-        let mut subdirs = Vec::new();
-        let mut photo_count = 0usize;
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                let Some(name) = p.file_name().map(|n| n.to_string_lossy()) else {
-                    continue;
-                };
-                if name.starts_with('.') || name.starts_with('$') {
-                    continue;
-                }
-                let Ok(ft) = e.file_type() else {
-                    continue;
-                };
-                if ft.is_dir() {
-                    subdirs.push(p);
-                } else if ft.is_file()
-                    && let Some(ext) = p.extension().and_then(|x| x.to_str())
-                        && rawsuite_pick_io::scanner::is_supported_extension(
-                            &ext.to_ascii_lowercase(),
-                        ) {
-                            photo_count += 1;
-                        }
+        // SAFETY: GetLogicalDrives takes no pointers and returns a 26-bit mask of A:..Z:.
+        let mask = unsafe { GetLogicalDrives() };
+        let mut roots = Vec::new();
+        for i in 0..26u32 {
+            if (mask & (1 << i)) != 0 {
+                let letter = (b'A' + i as u8) as char;
+                roots.push(PathBuf::from(format!("{letter}:\\")));
             }
         }
-        subdirs.sort_by(|a, b| {
-            a.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_lowercase()
-                .cmp(
-                    &b.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_lowercase(),
-                )
+        roots
+    }
+    #[cfg(not(windows))]
+    {
+        vec![PathBuf::from("/")]
+    }
+}
+
+/// Normalizes a path for in-memory tree comparisons without hitting the filesystem.
+fn normalize_path_for_compare(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let trimmed = if cfg!(windows) {
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            raw.into_owned()
+        }
+        .to_ascii_lowercase()
+    } else {
+        raw.into_owned()
+    };
+    PathBuf::from(trimmed)
+}
+
+fn read_dir_info_sync(dir: &Path) -> (Vec<PathBuf>, usize) {
+    let mut subdirs = Vec::new();
+    let mut photo_count = 0usize;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let Some(name) = p.file_name().map(|n| n.to_string_lossy()) else {
+                continue;
+            };
+            if name.starts_with('.') || name.starts_with('$') {
+                continue;
+            }
+            let Ok(ft) = e.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                subdirs.push(p);
+            } else if ft.is_file()
+                && let Some(ext) = p.extension().and_then(|x| x.to_str())
+                && rawsuite_pick_io::scanner::is_supported_extension(&ext.to_ascii_lowercase())
+            {
+                photo_count += 1;
+            }
+        }
+    }
+    subdirs.sort_by(|a, b| {
+        a.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase()
+            .cmp(
+                &b.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_lowercase(),
+            )
+    });
+    (subdirs, photo_count)
+}
+
+impl RawSuitePickApp {
+    fn cached_drive_roots(&mut self) -> Vec<PathBuf> {
+        let stale = self
+            .cached_drive_roots_at
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(10));
+        if stale {
+            self.cached_drive_roots = mounted_drive_roots();
+            self.cached_drive_roots_at = Some(Instant::now());
+        }
+        self.cached_drive_roots.clone()
+    }
+
+    fn enqueue_dir_info(&mut self, dir: &Path, ctx: &egui::Context) {
+        if self.dir_tree_pending.contains(dir) {
+            return;
+        }
+        self.dir_tree_pending.insert(dir.to_path_buf());
+        let dir_owned = dir.to_path_buf();
+        let tx = self.dir_tree_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let (subdirs, photo_count) = read_dir_info_sync(&dir_owned);
+            let _ = tx.send((dir_owned, subdirs, photo_count));
+            ctx.request_repaint();
         });
-        let entry = (subdirs, photo_count);
-        self.dir_tree_cache.insert(dir.to_path_buf(), entry.clone());
-        entry
     }
 
     pub(super) fn render_dir_node(
@@ -64,12 +126,16 @@ impl RawSuitePickApp {
         current_canon: Option<&Path>,
         tree_state: &mut DirTreeRenderState,
     ) {
-        let dir_canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let is_current = current_canon == Some(dir_canon.as_path());
+        let dir_norm = normalize_path_for_compare(path);
+        let is_current = current_canon == Some(dir_norm.as_path());
         let is_ancestor =
-            current_canon.is_some_and(|c| c.starts_with(&dir_canon) && c != dir_canon);
-        let (subdirs, photo_count) = self.cached_dir_info(path);
-        let has_subdirs = !subdirs.is_empty();
+            current_canon.is_some_and(|c| c.starts_with(&dir_norm) && c != dir_norm);
+        let cached = self.dir_tree_cache.get(path).cloned();
+        let (subdirs, photo_count, is_loaded) = match cached {
+            Some((subdirs, photo_count)) => (subdirs, photo_count, true),
+            None => (Vec::new(), 0, false),
+        };
+        let has_subdirs = !is_loaded || !subdirs.is_empty();
         let display_label = if photo_count > 0 {
             format!("{label} ({photo_count})")
         } else {
@@ -78,7 +144,7 @@ impl RawSuitePickApp {
         let id = ui.make_persistent_id(("sc_dir_tree", path));
         let has_paste_file = self.has_pasteable_file();
 
-        if subdirs.is_empty() {
+        if is_loaded && subdirs.is_empty() {
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
                 let text = if is_current {
@@ -148,6 +214,10 @@ impl RawSuitePickApp {
             tree_state.expanded_this_frame = true;
         }
 
+        if !is_loaded && (state.is_open() || is_ancestor) {
+            self.enqueue_dir_info(path, ctx);
+        }
+
         let mut toggle_expand = false;
         let header_resp = state.show_header(ui, |ui| {
             let text = if is_current {
@@ -212,6 +282,14 @@ impl RawSuitePickApp {
         });
 
         header_resp.body(|ui| {
+            if !is_loaded {
+                ui.label(
+                    RichText::new("Loading...")
+                        .small()
+                        .color(Color32::from_rgb(148, 163, 184)),
+                );
+                return;
+            }
             for child in subdirs {
                 let child_label = child
                     .file_name()
@@ -240,9 +318,7 @@ impl RawSuitePickApp {
 
     pub(super) fn render_folder_tree_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let current_folder = self.tab().folder.clone();
-        let current_canon = current_folder
-            .as_ref()
-            .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
+        let current_canon = current_folder.as_deref().map(normalize_path_for_compare);
         let folders_open = self.section_open("folders", true);
         let folders_salt = ("persisted_section", "folders");
         let folders_id = ui.make_persistent_id(folders_salt);
@@ -271,6 +347,8 @@ impl RawSuitePickApp {
                             .clicked()
                         {
                             self.dir_tree_cache.clear();
+                            self.dir_tree_pending.clear();
+                            self.cached_drive_roots_at = None;
                         }
                         if current_folder.is_some()
                             && ui
@@ -288,31 +366,19 @@ impl RawSuitePickApp {
                     .wheel_scroll_multiplier(Vec2::new(10.0, 10.0))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        #[cfg(windows)]
-                        {
-                            for letter in 'A'..='Z' {
-                                let root = PathBuf::from(format!("{letter}:\\"));
-                                if root.is_dir() {
-                                    let label = format!("{letter}:");
-                                    self.render_dir_node(
-                                        ui,
-                                        ctx,
-                                        &root,
-                                        &label,
-                                        current_canon.as_deref(),
-                                        &mut tree_state,
-                                    );
-                                }
-                            }
-                        }
-                        #[cfg(not(windows))]
-                        {
-                            let root = PathBuf::from("/");
+                        for root in self.cached_drive_roots() {
+                            #[cfg(windows)]
+                            let label = root
+                                .to_string_lossy()
+                                .trim_end_matches('\\')
+                                .to_string();
+                            #[cfg(not(windows))]
+                            let label = "/".to_string();
                             self.render_dir_node(
                                 ui,
                                 ctx,
                                 &root,
-                                "/",
+                                &label,
                                 current_canon.as_deref(),
                                 &mut tree_state,
                             );
@@ -338,6 +404,41 @@ impl RawSuitePickApp {
             ctx.request_repaint();
         } else {
             self.scroll_folder_tree_to_active = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mounted_drive_roots_returns_at_least_one_root() {
+        let roots = mounted_drive_roots();
+        assert!(!roots.is_empty());
+        #[cfg(windows)]
+        assert!(roots.iter().all(|r| r.to_string_lossy().ends_with(":\\")));
+    }
+
+    #[test]
+    fn normalize_path_for_compare_strips_verbatim_and_normalizes_case() {
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                normalize_path_for_compare(Path::new(r"\\?\C:\Photos\RAW")),
+                PathBuf::from(r"c:\photos\raw")
+            );
+            assert_eq!(
+                normalize_path_for_compare(Path::new(r"\\?\UNC\Nas\Photos")),
+                PathBuf::from(r"\\nas\photos")
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                normalize_path_for_compare(Path::new("/tmp/Photos")),
+                PathBuf::from("/tmp/Photos")
+            );
         }
     }
 }

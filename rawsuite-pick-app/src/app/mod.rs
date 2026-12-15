@@ -717,6 +717,11 @@ pub struct RawSuitePickApp {
     inspector_width: f32,
     folder_tree_width: f32,
     dir_tree_cache: HashMap<PathBuf, (Vec<PathBuf>, usize)>,
+    dir_tree_pending: HashSet<PathBuf>,
+    dir_tree_tx: crossbeam_channel::Sender<(PathBuf, Vec<PathBuf>, usize)>,
+    dir_tree_rx: Receiver<(PathBuf, Vec<PathBuf>, usize)>,
+    cached_drive_roots: Vec<PathBuf>,
+    cached_drive_roots_at: Option<Instant>,
     scroll_folder_tree_to_active: bool,
     filmstrip_height: f32,
     last_filmstrip_step_w: f32,
@@ -883,7 +888,7 @@ impl RawSuitePickApp {
         let mut saved_folders: Vec<PathBuf> = Vec::new();
         let mut saved_files: Vec<Option<String>> = Vec::new();
         for (idx, p) in profile.last_opened_folders.iter().enumerate() {
-            if p.is_dir() {
+            if !p.as_os_str().is_empty() {
                 saved_folders.push(p.clone());
                 saved_files.push(profile.last_opened_files.get(idx).cloned().flatten());
             }
@@ -951,6 +956,7 @@ impl RawSuitePickApp {
         let grouping_include_ungrouped = profile.grouping_include_ungrouped;
         let export_settings = profile.export_settings.clone();
 
+        let (dir_tree_tx, dir_tree_rx) = crossbeam_channel::unbounded();
         let mut app = Self {
             app_paths,
             pipeline,
@@ -991,6 +997,11 @@ impl RawSuitePickApp {
             inspector_width,
             folder_tree_width,
             dir_tree_cache: HashMap::new(),
+            dir_tree_pending: HashSet::new(),
+            dir_tree_tx,
+            dir_tree_rx,
+            cached_drive_roots: Vec::new(),
+            cached_drive_roots_at: None,
             scroll_folder_tree_to_active: true,
             filmstrip_height,
             last_filmstrip_step_w: 0.0,
@@ -1351,6 +1362,10 @@ impl RawSuitePickApp {
     }
 
     fn poll_background(&mut self, ctx: &egui::Context) {
+        for (dir, subdirs, photo_count) in self.dir_tree_rx.try_iter() {
+            self.dir_tree_pending.remove(&dir);
+            self.dir_tree_cache.insert(dir, (subdirs, photo_count));
+        }
         if let Some(video) = &self.video_playback {
             for status in video.poll_status() {
                 match status {
