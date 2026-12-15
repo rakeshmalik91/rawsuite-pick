@@ -3385,7 +3385,8 @@ impl eframe::App for RawSuitePickApp {
             }
         }
 
-        if self.show_filmstrip && !self.is_fullscreen {
+        let show_filmstrip_panel = self.show_filmstrip && self.view_mode != ViewMode::Grid;
+        if show_filmstrip_panel && !self.is_fullscreen {
             let resp = egui::Panel::bottom("bottom_filmstrip")
                 .resizable(true)
                 .default_size(self.filmstrip_height)
@@ -3421,7 +3422,7 @@ impl eframe::App for RawSuitePickApp {
             (ctx.content_rect().height()
                 - if self.is_fullscreen {
                     0.0
-                } else if self.show_filmstrip {
+                } else if show_filmstrip_panel {
                     self.filmstrip_height + 134.0
                 } else {
                     134.0

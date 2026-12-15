@@ -352,21 +352,23 @@ impl RawSuitePickApp {
         );
         self.fullscreen_panels.inspector = inspector_geo;
 
-        let mut filmstrip_geo = self.fullscreen_panels.filmstrip;
-        show_persisted_fullscreen_window(
-            ctx,
-            FullscreenWindowSpec {
-                id: "pick_fullscreen_filmstrip",
-                title: "Filmstrip",
-                screen,
-                default_pos: Pos2::new(left, bottom),
-                default_size: Vec2::new((screen.width() * 0.6).clamp(320.0, 900.0), 220.0),
-            },
-            &mut filmstrip_geo,
-            opacity,
-            |ui| self.render_filmstrip(ui),
-        );
-        self.fullscreen_panels.filmstrip = filmstrip_geo;
+        if self.view_mode != ViewMode::Grid {
+            let mut filmstrip_geo = self.fullscreen_panels.filmstrip;
+            show_persisted_fullscreen_window(
+                ctx,
+                FullscreenWindowSpec {
+                    id: "pick_fullscreen_filmstrip",
+                    title: "Filmstrip",
+                    screen,
+                    default_pos: Pos2::new(left, bottom),
+                    default_size: Vec2::new((screen.width() * 0.6).clamp(320.0, 900.0), 220.0),
+                },
+                &mut filmstrip_geo,
+                opacity,
+                |ui| self.render_filmstrip(ui),
+            );
+            self.fullscreen_panels.filmstrip = filmstrip_geo;
+        }
 
         let mut tabs_geo = self.fullscreen_panels.tabs;
         show_persisted_fullscreen_window(

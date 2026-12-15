@@ -32,6 +32,10 @@ fn default_filmstrip_height() -> f32 {
     116.0
 }
 
+fn default_grid_card_width() -> f32 {
+    210.0
+}
+
 fn default_grouping_burst_gap_ms() -> i64 {
     4000
 }
@@ -114,6 +118,8 @@ pub struct UserProfile {
     pub folder_tree_width: f32,
     #[serde(default = "default_filmstrip_height")]
     pub filmstrip_height: f32,
+    #[serde(default = "default_grid_card_width")]
+    pub grid_card_width: f32,
     #[serde(default = "default_true")]
     pub auto_advance: bool,
     #[serde(default)]
@@ -196,6 +202,7 @@ impl Default for UserProfile {
             inspector_width: default_inspector_width(),
             folder_tree_width: default_folder_tree_width(),
             filmstrip_height: default_filmstrip_height(),
+            grid_card_width: default_grid_card_width(),
             auto_advance: true,
             view_mode: ViewMode::Loupe,
             sort_mode: SortMode::FileName,

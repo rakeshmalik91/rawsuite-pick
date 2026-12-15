@@ -860,13 +860,19 @@ impl RawSuitePickApp {
             return;
         }
 
-        let card_w = 210.0f32;
-        let card_h = 188.0f32;
-        let spacing = 12.0f32;
-        let avail_w = ui.available_width().max(card_w);
-        let cols = ((avail_w / (card_w + spacing)).floor() as usize).max(1);
-        let rows = total.div_ceil(cols);
+        let grid_rect = ui.available_rect_before_wrap();
+        if ui.rect_contains_pointer(grid_rect)
+            && let Some(factor) = grid_zoom_factor_from_input(ui.ctx())
+        {
+            self.profile.grid_card_width =
+                apply_grid_zoom(self.profile.grid_card_width, factor);
+        }
 
+        let spacing = 12.0f32;
+        let target_card_w = self
+            .profile
+            .grid_card_width
+            .clamp(GRID_CARD_MIN_WIDTH, GRID_CARD_MAX_WIDTH);
         let mut clicked_pos = None;
         let mut clicked_modifiers = egui::Modifiers::NONE;
         let mut double_clicked = false;
@@ -878,16 +884,34 @@ impl RawSuitePickApp {
         let has_paste_file = self.has_pasteable_file();
         let has_active_folder = self.tab().folder.is_some();
 
-        egui::ScrollArea::vertical()
-            .id_salt(("grid_scroll", self.tab().id))
-            .show_rows(ui, card_h + spacing, rows, |ui, row_range| {
-                let vis_start = row_range.start * cols;
-                let vis_end = (row_range.end * cols).min(total.saturating_sub(1));
-                self.pipeline.update_visible_thumb_range(vis_start, vis_end);
+        ui.scope(|ui| {
+            configure_always_visible_scrollbar(ui.style_mut());
+            let scroll = ui.spacing().scroll;
+            let bar_reserve = if scroll.floating {
+                0.0
+            } else {
+                scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin
+            };
+            let est_inner_w = (ui.available_width() - bar_reserve).max(1.0);
+            let (cols, _est_card_w, card_h) =
+                grid_layout_metrics(est_inner_w, target_card_w, spacing);
+            let rows = total.div_ceil(cols);
 
-                for r in row_range {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = spacing;
+            egui::ScrollArea::vertical()
+                .id_salt(("grid_scroll", self.tab().id))
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .show_rows(ui, card_h + spacing, rows, |ui, row_range| {
+                    ui.spacing_mut().item_spacing.y = spacing;
+                    let card_w =
+                        grid_card_width_for_cols(ui.available_width().max(1.0), cols, spacing);
+                    let vis_start = row_range.start * cols;
+                    let vis_end = (row_range.end * cols).min(total.saturating_sub(1));
+                    self.pipeline.update_visible_thumb_range(vis_start, vis_end);
+
+                    for r in row_range {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = spacing;
                         for c in 0..cols {
                             let vis_pos = r * cols + c;
                             if vis_pos >= total {
@@ -1183,9 +1207,9 @@ impl RawSuitePickApp {
                             );
                         }
                     });
-                    ui.add_space(spacing);
                 }
             });
+        });
 
         if !missing_enqueue.is_empty() {
             self.pipeline
@@ -1353,6 +1377,61 @@ impl RawSuitePickApp {
             }
         }
     }
+}
+
+const GRID_CARD_MIN_WIDTH: f32 = 110.0;
+const GRID_CARD_MAX_WIDTH: f32 = 480.0;
+
+/// Scales the target grid card width by `factor` and clamps it to the supported range.
+pub(super) fn apply_grid_zoom(current_width: f32, factor: f32) -> f32 {
+    if !factor.is_finite() || factor <= 0.0 {
+        return current_width.clamp(GRID_CARD_MIN_WIDTH, GRID_CARD_MAX_WIDTH);
+    }
+    (current_width * factor).clamp(GRID_CARD_MIN_WIDTH, GRID_CARD_MAX_WIDTH)
+}
+
+/// Computes the exact card width so `cols` cards and `(cols - 1) * spacing` fill `avail_w`.
+pub(super) fn grid_card_width_for_cols(avail_w: f32, cols: usize, spacing: f32) -> f32 {
+    let cols = cols.max(1);
+    let total_spacing = spacing * (cols.saturating_sub(1) as f32);
+    ((avail_w - total_spacing) / cols as f32).max(1.0)
+}
+
+/// Computes card height for `card_w`, keeping the image area near 4:3 above the 34px footer.
+pub(super) fn grid_card_height_for_width(card_w: f32) -> f32 {
+    ((card_w - 12.0).max(32.0) * (148.0 / 198.0) + 40.0).round()
+}
+
+/// Chooses the column count closest to `target_card_w` and sizes cards to fill `avail_w`.
+pub(super) fn grid_layout_metrics(
+    avail_w: f32,
+    target_card_w: f32,
+    spacing: f32,
+) -> (usize, f32, f32) {
+    let avail_w = avail_w.max(1.0);
+    let target = target_card_w.clamp(GRID_CARD_MIN_WIDTH, GRID_CARD_MAX_WIDTH);
+    let cols = (((avail_w + spacing) / (target + spacing)).round() as usize).max(1);
+    let card_w = grid_card_width_for_cols(avail_w, cols, spacing);
+    let card_h = grid_card_height_for_width(card_w);
+    (cols, card_w, card_h)
+}
+
+/// Reads a `Ctrl + scroll` (or pinch) zoom factor and clears scroll deltas so the grid does not scroll.
+pub(super) fn grid_zoom_factor_from_input(ctx: &egui::Context) -> Option<f32> {
+    ctx.input_mut(|i| {
+        let ctrl = i.modifiers.ctrl || i.modifiers.command;
+        let zd = i.zoom_delta();
+        if (zd - 1.0).abs() > 0.001 {
+            i.smooth_scroll_delta = Vec2::ZERO;
+            Some(zd)
+        } else if ctrl && i.smooth_scroll_delta.y.abs() > 0.1 {
+            let dy = i.smooth_scroll_delta.y;
+            i.smooth_scroll_delta.y = 0.0;
+            Some((1.0 + dy * 0.0025).clamp(0.75, 1.35))
+        } else {
+            None
+        }
+    })
 }
 
 fn video_draw_rect(rect: Rect, image_size: Vec2, zoom: f32, pan_norm: Vec2) -> Rect {
@@ -1743,5 +1822,53 @@ mod tests {
         assert!((inner.height() - (card.height() - 10.0)).abs() < 1e-4);
         // Landscape image -> landscape minimap (aspect preserved by fit).
         assert!(inner.width() > inner.height());
+    }
+
+    #[test]
+    fn grid_layout_metrics_fills_available_width_without_gap() {
+        let spacing = 12.0;
+        for avail_w in [250.0, 640.0, 1000.0, 1180.0, 1440.0] {
+            for target in [120.0, 210.0, 340.0] {
+                let (cols, card_w, card_h) = grid_layout_metrics(avail_w, target, spacing);
+                assert!(cols >= 1);
+                let total_w = cols as f32 * card_w + (cols - 1) as f32 * spacing;
+                assert!(
+                    (total_w - avail_w).abs() < 1e-3,
+                    "avail_w={avail_w} target={target}: total_w={total_w} left a gap"
+                );
+                assert!(card_h >= 60.0);
+            }
+        }
+        // Default 210px width preserves the original 188px card height.
+        assert_eq!(grid_card_height_for_width(210.0), 188.0);
+    }
+
+    #[test]
+    fn apply_grid_zoom_clamps_bounds_and_ignores_invalid_factors() {
+        assert!((apply_grid_zoom(210.0, 1.2) - 252.0).abs() < 1e-4);
+        assert_eq!(apply_grid_zoom(450.0, 1.5), GRID_CARD_MAX_WIDTH);
+        assert_eq!(apply_grid_zoom(120.0, 0.5), GRID_CARD_MIN_WIDTH);
+        assert_eq!(apply_grid_zoom(210.0, f32::NAN), 210.0);
+        assert_eq!(apply_grid_zoom(210.0, 0.0), 210.0);
+        assert_eq!(apply_grid_zoom(210.0, -1.0), 210.0);
+    }
+
+    #[test]
+    fn ctrl_scroll_zooms_grid_and_clears_scroll_delta() {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Zoom(1.25));
+
+        let mut zoom_factor = None;
+        let mut remaining_scroll_y = 0.0;
+        let mut out = ctx.run_ui(raw, |_ui| {
+            zoom_factor = grid_zoom_factor_from_input(&ctx);
+            remaining_scroll_y = ctx.input(|i| i.smooth_scroll_delta.y);
+        });
+        out.textures_delta.clear();
+
+        let factor = zoom_factor.expect("Ctrl+wheel must produce a zoom factor");
+        assert!(factor > 1.0);
+        assert_eq!(remaining_scroll_y, 0.0);
     }
 }
