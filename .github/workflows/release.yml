@@ -436,7 +436,7 @@ jobs:
     needs: [resolve, build]
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
       VERSION: ${{ needs.resolve.outputs.version }}

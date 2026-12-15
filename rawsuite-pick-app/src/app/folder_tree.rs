@@ -83,6 +83,7 @@ pub(super) struct DriveRoot {
     pub label: String,
 }
 
+#[cfg(any(windows, test))]
 pub(super) fn format_windows_drive_label(letter: char, volume_name: Option<&str>) -> String {
     match volume_name.map(str::trim).filter(|s| !s.is_empty()) {
         Some(name) => format!("{name} ({letter}:)"),
@@ -193,15 +194,15 @@ fn resolve_drive_roots_with_labels() -> Vec<DriveRoot> {
                     continue;
                 }
                 if p.is_dir()
-                    && let Some(name) = p.file_name().and_then(|n| n.to_str())
+                    && let Some(label) = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(ToString::to_string)
                 {
-                    extras.push(DriveRoot {
-                        path: p,
-                        label: name.to_string(),
-                    });
+                    extras.push(DriveRoot { path: p, label });
                 }
             }
-            extras.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+            extras.sort_by_key(|a| a.label.to_lowercase());
             roots.extend(extras);
         }
         roots
@@ -227,26 +228,26 @@ fn resolve_drive_roots_with_labels() -> Vec<DriveRoot> {
                             let cp = child.path();
                             if cp.is_dir()
                                 && seen.insert(cp.clone())
-                                && let Some(name) = cp.file_name().and_then(|n| n.to_str())
+                                && let Some(label) = cp
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .map(ToString::to_string)
                             {
-                                extras.push(DriveRoot {
-                                    path: cp,
-                                    label: name.to_string(),
-                                });
+                                extras.push(DriveRoot { path: cp, label });
                             }
                         }
                     } else if seen.insert(p.clone())
-                        && let Some(name) = p.file_name().and_then(|n| n.to_str())
+                        && let Some(label) = p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(ToString::to_string)
                     {
-                        extras.push(DriveRoot {
-                            path: p,
-                            label: name.to_string(),
-                        });
+                        extras.push(DriveRoot { path: p, label });
                     }
                 }
             }
         }
-        extras.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+        extras.sort_by_key(|a| a.label.to_lowercase());
         roots.extend(extras);
         roots
     }
