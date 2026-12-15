@@ -191,3 +191,89 @@ fn forward_to_existing(port_path: &Path, cmd: &IpcCommand) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_instance_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rawsuite_pick_instance_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn ipc_command_serde_roundtrips_both_shapes() {
+        let focus_json = serde_json::to_string(&IpcCommand::Focus).unwrap();
+        match serde_json::from_str::<IpcCommand>(&focus_json).unwrap() {
+            IpcCommand::Focus => {}
+            other => panic!("expected Focus, got {other:?}"),
+        }
+
+        let folders = vec![PathBuf::from("D:/photos/a"), PathBuf::from("D:/photos/b")];
+        let json = serde_json::to_string(&IpcCommand::OpenFolders(folders.clone())).unwrap();
+        match serde_json::from_str::<IpcCommand>(&json).unwrap() {
+            IpcCommand::OpenFolders(roundtripped) => assert_eq!(roundtripped, folders),
+            other => panic!("expected OpenFolders, got {other:?}"),
+        }
+
+        assert!(serde_json::from_str::<IpcCommand>("garbage").is_err());
+        assert!(serde_json::from_str::<IpcCommand>("").is_err());
+    }
+
+    #[test]
+    fn guard_drop_removes_ipc_port_file() {
+        let dir = unique_instance_dir("guard");
+        let port_path = dir.join("ipc.port");
+
+        let (guard, port_existed_while_alive) = match acquire_or_forward(&dir, &[], None) {
+            InstanceStart::Primary(guard) => {
+                let existed = port_path.is_file();
+                (guard, existed)
+            }
+            InstanceStart::ForwardedToExisting => {
+                panic!("first instance in a fresh dir must be Primary")
+            }
+        };
+        assert!(port_existed_while_alive, "primary must publish its IPC port");
+
+        drop(guard);
+        assert!(!port_path.exists(), "dropping the guard must remove the port file");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn clean_windows_verbatim_path_strips_prefixes() {
+        assert_eq!(
+            clean_windows_verbatim_path(PathBuf::from(r"\\?\C:\photos\a.arw")),
+            PathBuf::from(r"C:\photos\a.arw")
+        );
+        assert_eq!(
+            clean_windows_verbatim_path(PathBuf::from(r"\\?\UNC\server\share\a.arw")),
+            PathBuf::from(r"\\server\share\a.arw")
+        );
+        // Ordinary absolute and relative paths pass through untouched.
+        for path in [r"C:\photos\a.arw", r"\\server\share\a.arw", r"relative\a.arw"] {
+            assert_eq!(
+                clean_windows_verbatim_path(PathBuf::from(path)),
+                PathBuf::from(path)
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn clean_windows_verbatim_path_is_identity_off_windows() {
+        let path = PathBuf::from("C:/photos/a.arw");
+        assert_eq!(clean_windows_verbatim_path(path.clone()), path);
+    }
+}

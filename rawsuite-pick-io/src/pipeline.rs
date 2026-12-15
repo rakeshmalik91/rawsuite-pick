@@ -685,6 +685,193 @@ impl Drop for ImagePipeline {
 mod tests {
     use super::*;
 
+    fn frame(path: &str, bytes: usize) -> DecodedFrame {
+        DecodedFrame {
+            path: PathBuf::from(path),
+            width: 1,
+            height: 1,
+            source_width: 1,
+            source_height: 1,
+            tier: DecodeTier::Preview,
+            rgba: Arc::new(vec![0u8; bytes]),
+            decode_ms: 0.0,
+            source_kind: String::new(),
+            stats: None,
+            exif: None,
+        }
+    }
+
+    #[test]
+    fn byte_lru_cache_tracks_bytes_put_get_contains_and_pop() {
+        let mut cache: ByteLruCache<PathBuf> = ByteLruCache::new(1024);
+        let a = PathBuf::from("a.jpg");
+        let b = PathBuf::from("b.jpg");
+
+        assert!(!cache.contains(&a));
+        assert!(cache.get(&a).is_none());
+        assert_eq!(cache.current_bytes(), 0);
+
+        cache.put(a.clone(), frame("a.jpg", 100));
+        cache.put(b.clone(), frame("b.jpg", 200));
+        assert_eq!(cache.current_bytes(), 300);
+        assert!(cache.contains(&a) && cache.contains(&b));
+        assert_eq!(cache.get(&a).unwrap().byte_size(), 100);
+        // get returns a clone; the entry stays cached.
+        assert!(cache.contains(&a));
+
+        cache.pop(&a);
+        assert!(!cache.contains(&a));
+        assert_eq!(cache.current_bytes(), 200);
+
+        // Popping a missing key is a no-op for accounting.
+        cache.pop(&a);
+        cache.pop(&PathBuf::from("never-inserted.jpg"));
+        assert_eq!(cache.current_bytes(), 200);
+    }
+
+    #[test]
+    fn byte_lru_cache_replacing_a_key_reconciles_byte_accounting() {
+        let mut cache: ByteLruCache<PathBuf> = ByteLruCache::new(1024);
+        let a = PathBuf::from("a.jpg");
+
+        cache.put(a.clone(), frame("a.jpg", 100));
+        assert_eq!(cache.current_bytes(), 100);
+
+        // Same key, larger frame: bytes reflect only the newest frame.
+        cache.put(a.clone(), frame("a.jpg", 450));
+        assert_eq!(cache.current_bytes(), 450);
+        assert_eq!(cache.get(&a).unwrap().byte_size(), 450);
+
+        // Same key, smaller frame shrinks the total.
+        cache.put(a.clone(), frame("a.jpg", 10));
+        assert_eq!(cache.current_bytes(), 10);
+    }
+
+    #[test]
+    fn byte_lru_cache_evicts_least_recently_used_first() {
+        let mut cache: ByteLruCache<PathBuf> = ByteLruCache::new(300);
+        let (a, b, c) = (
+            PathBuf::from("a.jpg"),
+            PathBuf::from("b.jpg"),
+            PathBuf::from("c.jpg"),
+        );
+
+        cache.put(a.clone(), frame("a.jpg", 100));
+        cache.put(b.clone(), frame("b.jpg", 100));
+        cache.put(c.clone(), frame("c.jpg", 100));
+        assert_eq!(cache.current_bytes(), 300);
+
+        // Touch `a` so `b` becomes the least-recently-used entry.
+        assert!(cache.get(&a).is_some());
+
+        let d = PathBuf::from("d.jpg");
+        cache.put(d.clone(), frame("d.jpg", 100));
+        assert!(!cache.contains(&b), "LRU entry b must be evicted");
+        assert!(cache.contains(&a) && cache.contains(&c) && cache.contains(&d));
+        assert_eq!(cache.current_bytes(), 300);
+    }
+
+    #[test]
+    fn byte_lru_cache_evicts_multiple_entries_to_fit_a_large_frame() {
+        let mut cache: ByteLruCache<PathBuf> = ByteLruCache::new(300);
+        for name in ["a.jpg", "b.jpg", "c.jpg"] {
+            cache.put(PathBuf::from(name), frame(name, 100));
+        }
+        // A 250-byte frame needs room freed from at least two 100-byte entries,
+        // but evicting all three leaves it alone over the previous total.
+        let big = PathBuf::from("big.jpg");
+        cache.put(big.clone(), frame("big.jpg", 250));
+        assert!(cache.contains(&big));
+        assert_eq!(cache.current_bytes(), 250);
+        assert!(!cache.contains(&PathBuf::from("a.jpg")));
+        assert!(!cache.contains(&PathBuf::from("b.jpg")));
+        assert!(!cache.contains(&PathBuf::from("c.jpg")));
+    }
+
+    #[test]
+    fn byte_lru_cache_retains_a_single_oversized_frame() {
+        // Even a frame larger than the whole budget is kept (evicting
+        // everything else first), so a 61 MP preview remains displayable.
+        let mut cache: ByteLruCache<PathBuf> = ByteLruCache::new(100);
+        let small = PathBuf::from("small.jpg");
+        let huge = PathBuf::from("huge.jpg");
+        cache.put(small.clone(), frame("small.jpg", 50));
+        cache.put(huge.clone(), frame("huge.jpg", 500));
+
+        assert!(cache.contains(&huge));
+        assert!(!cache.contains(&small));
+        assert_eq!(cache.current_bytes(), 500);
+
+        // The next insert evicts the oversized entry to make room.
+        cache.put(small.clone(), frame("small.jpg", 50));
+        assert!(!cache.contains(&huge));
+        assert!(cache.contains(&small));
+        assert_eq!(cache.current_bytes(), 50);
+    }
+
+    #[test]
+    fn byte_lru_cache_zero_budget_and_zero_byte_frames() {
+        let mut cache: ByteLruCache<PathBuf> = ByteLruCache::new(0);
+        let a = PathBuf::from("a.jpg");
+        cache.put(a.clone(), frame("a.jpg", 0));
+        assert!(cache.contains(&a));
+        assert_eq!(cache.current_bytes(), 0);
+        cache.pop(&a);
+        assert!(!cache.contains(&a));
+        assert_eq!(cache.current_bytes(), 0);
+    }
+
+    #[test]
+    fn heavy_permit_counts_active_and_releases_on_drop() {
+        let gate = (Mutex::new(0usize), Condvar::new());
+        {
+            let _first = HeavyPermit::acquire(&gate);
+            assert_eq!(*gate.0.lock(), 1);
+            let _second = HeavyPermit::acquire(&gate);
+            assert_eq!(*gate.0.lock(), 2);
+        }
+        assert_eq!(*gate.0.lock(), 0, "both permits released on drop");
+
+        // A permit dropped with an already-zero counter saturates instead of
+        // underflowing (defensive path for unbalanced teardown).
+        let manual = HeavyPermit { gate: &gate };
+        drop(manual);
+        assert_eq!(*gate.0.lock(), 0);
+    }
+
+    #[test]
+    fn heavy_permit_acquire_blocks_at_limit_until_release() {
+        let gate = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let first = HeavyPermit::acquire(&gate);
+        let second = HeavyPermit::acquire(&gate);
+        assert_eq!(*gate.0.lock(), 2);
+
+        let gate_clone = Arc::clone(&gate);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let _permit = HeavyPermit::acquire(&gate_clone);
+            // If we run, the gate must have dropped below the limit first.
+            let active = *gate_clone.0.lock();
+            tx.send(active).ok();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        });
+
+        // The third acquire must block while both permits are held.
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(150)).is_err(),
+            "third heavy decode must wait for a free permit"
+        );
+
+        drop(first);
+        let active_after_release = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("waiter must acquire after a release");
+        assert_eq!(active_after_release, 2);
+        drop(second);
+        waiter.join().unwrap();
+        assert_eq!(*gate.0.lock(), 0);
+    }
+
     #[test]
     fn request_selection_reenqueues_when_in_flight_task_was_cancelled() {
         let pipeline = ImagePipeline::new(eframe::egui::Context::default(), None, 320);

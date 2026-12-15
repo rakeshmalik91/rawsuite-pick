@@ -585,4 +585,304 @@ mod tests {
         assert_eq!(res.groups[0].member_paths.len(), 2);
         assert!(!res.assignments.contains_key(&PathBuf::from("D:/burst/IMG_003.ARW")));
     }
+
+    fn cand_with(
+        name: &str,
+        ts_ms: i64,
+        dhash: u64,
+        emb: Vec<f32>,
+        score: f32,
+    ) -> AnalyzedCandidate {
+        mk_cand(name, ts_ms, dhash, emb, score)
+    }
+
+    #[test]
+    fn parse_exif_datetime_known_epochs_and_calendar_differences() {
+        assert_eq!(parse_exif_datetime_secs("1970:01:01 00:00:00"), Some(0));
+        assert_eq!(parse_exif_datetime_secs("1970:01:01 00:00:01"), Some(1));
+        assert_eq!(parse_exif_datetime_secs("1970:01:02 00:00:00"), Some(86_400));
+        // Pre-epoch dates exercise the negative-era branch of the algorithm.
+        assert_eq!(parse_exif_datetime_secs("1969:12:31 23:59:59"), Some(-1));
+
+        // Dashed ISO separators parse identically to colon EXIF separators.
+        assert_eq!(
+            parse_exif_datetime_secs("2026-10-17 08:54:14"),
+            parse_exif_datetime_secs("2026:10:17 08:54:14")
+        );
+
+        // Leap day: 2024-02-29 exists; the next day is exactly +86400s.
+        let leap = parse_exif_datetime_secs("2024:02:29 12:00:00").unwrap();
+        let mar1 = parse_exif_datetime_secs("2024:03:01 12:00:00").unwrap();
+        assert_eq!(mar1 - leap, 86_400);
+
+        // Year boundary.
+        let nye = parse_exif_datetime_secs("2026:12:31 23:59:59").unwrap();
+        let next = parse_exif_datetime_secs("2027:01:01 00:00:00").unwrap();
+        assert_eq!(next - nye, 1);
+
+        // Surrounding whitespace is tolerated.
+        assert_eq!(
+            parse_exif_datetime_secs("  2026:10:17 08:54:14  "),
+            parse_exif_datetime_secs("2026:10:17 08:54:14")
+        );
+    }
+
+    #[test]
+    fn parse_exif_datetime_rejects_invalid_fields() {
+        assert_eq!(parse_exif_datetime_secs(""), None);
+        assert_eq!(parse_exif_datetime_secs("2026:10:17"), None, "too short");
+        assert_eq!(parse_exif_datetime_secs("2026:13:17 08:54:14"), None, "month 13");
+        assert_eq!(parse_exif_datetime_secs("2026:00:17 08:54:14"), None, "month 0");
+        assert_eq!(parse_exif_datetime_secs("2026:10:00 08:54:14"), None, "day 0");
+        assert_eq!(parse_exif_datetime_secs("2026:10:32 08:54:14"), None, "day 32");
+        assert_eq!(parse_exif_datetime_secs("2026:1a:17 08:54:14"), None, "non-digit month");
+        assert_eq!(parse_exif_datetime_secs("abcd:10:17 08:54:14"), None, "non-digit year");
+        assert_eq!(parse_exif_datetime_secs("2026:10:17 08:54:1x"), None, "non-digit second");
+    }
+
+    #[test]
+    fn parse_exif_datetime_ms_clamps_subseconds() {
+        let base = parse_exif_datetime_secs("2026:11:27 08:15:00").unwrap() * 1000;
+        assert_eq!(parse_exif_datetime_ms("2026:11:27 08:15:00", None), Some(base));
+        assert_eq!(parse_exif_datetime_ms("2026:11:27 08:15:00", Some(0)), Some(base));
+        assert_eq!(
+            parse_exif_datetime_ms("2026:11:27 08:15:00", Some(999)),
+            Some(base + 999)
+        );
+        assert_eq!(
+            parse_exif_datetime_ms("2026:11:27 08:15:00", Some(1500)),
+            Some(base + 999),
+            "subsec ms above 999 must clamp"
+        );
+        assert_eq!(parse_exif_datetime_ms("not a date at all......", Some(5)), None);
+    }
+
+    #[test]
+    fn cluster_rejects_too_few_candidates_and_reports_totals() {
+        let empty: Vec<AnalyzedCandidate> = Vec::new();
+        let res = cluster_and_rank_candidates(&empty, SimilaritySensitivity::Balanced);
+        assert_eq!(res.total_analyzed, 0);
+        assert!(res.groups.is_empty() && res.assignments.is_empty());
+        assert_eq!(res.grouped_images, 0);
+        assert!(!res.cancelled);
+
+        let one = vec![cand_with("IMG_001.ARW", 1000, 0, mk_emb(1.0), 50.0)];
+        let res = cluster_and_rank_candidates(&one, SimilaritySensitivity::Balanced);
+        assert_eq!(res.total_analyzed, 1);
+        assert!(res.groups.is_empty());
+    }
+
+    #[test]
+    fn cluster_requires_same_camera_and_lens_when_both_present() {
+        let t0 = parse_exif_datetime_ms("2026:11:27 08:15:00", None).unwrap();
+        let emb = mk_emb(1.0);
+
+        let mut other_camera = cand_with("IMG_002.ARW", t0 + 100, 0xAAAA, emb.clone(), 60.0);
+        other_camera.camera_model = Some("Canon R5".to_string());
+        let res = cluster_and_rank_candidates(
+            &[cand_with("IMG_001.ARW", t0, 0xAAAA, emb.clone(), 50.0), other_camera.clone()],
+            SimilaritySensitivity::Balanced,
+        );
+        assert!(res.groups.is_empty(), "different camera bodies never group");
+
+        let mut other_lens = cand_with("IMG_002.ARW", t0 + 100, 0xAAAA, emb.clone(), 60.0);
+        other_lens.lens_model = Some("24-70mm".to_string());
+        let res = cluster_and_rank_candidates(
+            &[cand_with("IMG_001.ARW", t0, 0xAAAA, emb.clone(), 50.0), other_lens],
+            SimilaritySensitivity::Balanced,
+        );
+        assert!(res.groups.is_empty(), "different lenses never group");
+
+        // A missing (None) camera on one side does not block grouping.
+        let mut unknown_camera = cand_with("IMG_002.ARW", t0 + 100, 0xAAAA, emb.clone(), 60.0);
+        unknown_camera.camera_model = None;
+        let res = cluster_and_rank_candidates(
+            &[cand_with("IMG_001.ARW", t0, 0xAAAA, emb, 50.0), unknown_camera],
+            SimilaritySensitivity::Balanced,
+        );
+        assert_eq!(res.groups.len(), 1);
+    }
+
+    #[test]
+    fn cluster_ranking_tiebreaks_af_inside_then_clip_then_filename() {
+        let t0 = parse_exif_datetime_ms("2026:11:27 08:15:00", None).unwrap();
+        let emb = mk_emb(1.0);
+        let mut a = cand_with("a_first.arw", t0, 0xAAAA, emb.clone(), 50.0);
+        let mut b = cand_with("b_second.arw", t0 + 100, 0xAAAA, emb.clone(), 50.0);
+        let mut c = cand_with("c_third.arw", t0 + 200, 0xAAAA, emb.clone(), 50.0);
+
+        // Equal composite scores: AF-inside-subject wins first.
+        b.breakdown.af_inside_subject = true;
+        let res = cluster_and_rank_candidates(
+            &[a.clone(), b.clone(), c.clone()],
+            SimilaritySensitivity::Balanced,
+        );
+        assert_eq!(res.groups[0].best_path, PathBuf::from("D:/burst/b_second.arw"));
+
+        // Then lower highlight clipping wins over filename order.
+        b.breakdown.af_inside_subject = false;
+        a.breakdown.highlight_clip_pct = 5.0;
+        // b and c both have 0.0 clip; b precedes c by filename.
+        c.breakdown.highlight_clip_pct = 9.0;
+        let res = cluster_and_rank_candidates(&[a.clone(), b, c], SimilaritySensitivity::Balanced);
+        assert_eq!(res.groups[0].best_path, PathBuf::from("D:/burst/b_second.arw"));
+        assert_eq!(res.groups[0].scores[0].path, PathBuf::from("D:/burst/b_second.arw"));
+        // Clip order 0 (b) < 5 (a) < 9 (c) decides the remaining ranks.
+        assert_eq!(res.groups[0].scores[1].path, PathBuf::from("D:/burst/a_first.arw"));
+        assert_eq!(res.groups[0].scores[2].path, PathBuf::from("D:/burst/c_third.arw"));
+    }
+
+    #[test]
+    fn cluster_visual_match_outside_burst_window_requires_close_dhash() {
+        let t0 = parse_exif_datetime_ms("2026:11:27 08:15:00", None).unwrap();
+        let emb = mk_emb(1.0);
+        let hour_later = t0 + 3_600_000;
+
+        // Identical dHash + embedding far outside the burst gap still groups
+        // via the visual-similarity path.
+        let close_dhash = cluster_and_rank_candidates(
+            &[
+                cand_with("IMG_001.ARW", t0, 0xAAAA, emb.clone(), 50.0),
+                cand_with("IMG_002.ARW", hour_later, 0xAAAB, emb.clone(), 60.0),
+            ],
+            SimilaritySensitivity::Balanced,
+        );
+        assert_eq!(close_dhash.groups.len(), 1);
+
+        // A distant dHash fails the Stage-1 prefilter even with an identical
+        // embedding, so the pair stays ungrouped outside the burst window.
+        let far_dhash = cluster_and_rank_candidates(
+            &[
+                cand_with("IMG_001.ARW", t0, 0x0000_0000_0000_0000, emb.clone(), 50.0),
+                cand_with("IMG_002.ARW", hour_later, 0xFFFF_FFFF_FFFF_FFFF, emb, 60.0),
+            ],
+            SimilaritySensitivity::Balanced,
+        );
+        assert!(far_dhash.groups.is_empty());
+    }
+
+    #[test]
+    fn cluster_negative_burst_gap_clamps_to_zero() {
+        let t0 = parse_exif_datetime_ms("2026:11:27 08:15:00", None).unwrap();
+        let options = GroupingOptions {
+            mode: GroupingMode::BurstTimeGapOnly,
+            burst_gap_ms: -500,
+            sensitivity: SimilaritySensitivity::Balanced,
+        };
+
+        // Identical timestamps are within a zero gap.
+        let same_ts = cluster_and_rank_candidates_with_options(
+            &[
+                cand_with("IMG_001.ARW", t0, 1, mk_emb(1.0), 50.0),
+                cand_with("IMG_002.ARW", t0, 2, mk_emb(2.0), 60.0),
+            ],
+            options,
+        );
+        assert_eq!(same_ts.groups.len(), 1);
+
+        // 1 ms apart exceeds the clamped zero gap.
+        let apart = cluster_and_rank_candidates_with_options(
+            &[
+                cand_with("IMG_001.ARW", t0, 1, mk_emb(1.0), 50.0),
+                cand_with("IMG_002.ARW", t0 + 1, 2, mk_emb(2.0), 60.0),
+            ],
+            options,
+        );
+        assert!(apart.groups.is_empty());
+    }
+
+    #[test]
+    fn cluster_two_groups_get_sequential_ids_in_capture_order() {
+        let t0 = parse_exif_datetime_ms("2026:11:27 08:15:00", None).unwrap();
+        let emb_a = mk_emb(1.0);
+        let mut emb_b = vec![0.0f32; 384];
+        emb_b[200] = 1.0;
+        let later = t0 + 3_600_000;
+
+        let candidates = vec![
+            cand_with("b1.arw", later, 0x1111, emb_b.clone(), 40.0),
+            cand_with("a1.arw", t0, 0xAAAA, emb_a.clone(), 50.0),
+            cand_with("b2.arw", later + 100, 0x1112, emb_b, 90.0),
+            cand_with("a2.arw", t0 + 100, 0xAAAB, emb_a, 80.0),
+        ];
+        let res = cluster_and_rank_candidates(&candidates, SimilaritySensitivity::Balanced);
+        assert_eq!(res.groups.len(), 2);
+        assert_eq!(res.total_analyzed, 4);
+        assert_eq!(res.grouped_images, 4);
+        assert_eq!(res.assignments.len(), 4);
+
+        // Earliest capture group is G1 even though input order interleaved.
+        assert_eq!(res.groups[0].id, GroupId(1));
+        assert_eq!(res.groups[0].best_path, PathBuf::from("D:/burst/a2.arw"));
+        assert_eq!(res.groups[1].id, GroupId(2));
+        assert_eq!(res.groups[1].best_path, PathBuf::from("D:/burst/b2.arw"));
+
+        let assignment = res.assignments[&PathBuf::from("D:/burst/b1.arw")];
+        assert_eq!(assignment.group_id, GroupId(2));
+        assert_eq!(assignment.rank, 2);
+        assert!(!assignment.is_best);
+        assert!((assignment.composite_score - 40.0).abs() < 1e-6);
+    }
+
+    fn wrapper_entry(name: &str, is_video: bool) -> ImageEntry {
+        ImageEntry {
+            id: 0,
+            path: PathBuf::from(format!("D:/wrapper/{name}")),
+            file_name: name.to_string(),
+            extension_lower: if is_video { "mp4" } else { "arw" }.to_string(),
+            is_raw: !is_video,
+            is_video,
+            file_size: 10,
+            modified_epoch_secs: 0,
+            exif: rawsuite_pick_core::model::ExifSummary {
+                capture_time: Some("2026:11:27 08:15:00".to_string()),
+                ..Default::default()
+            },
+            exif_loaded: true,
+            flag: rawsuite_pick_core::model::CullFlag::Unmarked,
+            rating: 0,
+        }
+    }
+
+    #[test]
+    fn wrapper_filters_videos_before_counting() {
+        let entries = vec![
+            wrapper_entry("a.arw", false),
+            wrapper_entry("clip.mp4", true),
+        ];
+        let cancel = AtomicBool::new(false);
+        let res = group_similar_and_pick_sharpest(
+            &entries,
+            SimilaritySensitivity::Balanced,
+            None,
+            None,
+            &cancel,
+            |_, _| {},
+        );
+        assert_eq!(res.total_analyzed, 1, "videos are excluded from analysis");
+        assert!(res.groups.is_empty());
+        assert!(!res.cancelled);
+    }
+
+    #[test]
+    fn wrapper_pre_cancelled_returns_cancelled_result_and_reports_progress() {
+        let entries = vec![
+            wrapper_entry("a.arw", false),
+            wrapper_entry("b.arw", false),
+            wrapper_entry("c.arw", false),
+        ];
+        let cancel = AtomicBool::new(true);
+        let calls = std::sync::Mutex::new(Vec::new());
+        let res = group_similar_and_pick_sharpest(
+            &entries,
+            SimilaritySensitivity::Balanced,
+            None,
+            None,
+            &cancel,
+            |done, total| calls.lock().unwrap().push((done, total)),
+        );
+        assert!(res.cancelled);
+        assert!(res.groups.is_empty());
+        assert_eq!(calls.lock().unwrap().first(), Some(&(0, 3)));
+    }
 }

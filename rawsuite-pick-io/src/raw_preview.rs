@@ -370,7 +370,7 @@ fn extract_jpeg_until_eoi(buf: &[u8]) -> Option<&[u8]> {
         return None;
     }
     let mut pos = 2usize;
-    while pos + 4 <= buf.len() {
+    while pos + 2 <= buf.len() {
         if buf[pos] != 0xFF {
             pos += 1;
             continue;
@@ -413,4 +413,363 @@ fn extract_jpeg_until_eoi(buf: &[u8]) -> Option<&[u8]> {
         }
     }
     None
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_temp_file(tag: &str, ext: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "rawsuite_pick_rawprev_{tag}_{}_{}.{ext}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ))
+    }
+
+    #[test]
+    fn format_shutter_handles_zero_fractions_and_whole_seconds() {
+        assert_eq!(format_shutter(0, 250), "-");
+        assert_eq!(format_shutter(1, 0), "-");
+        assert_eq!(format_shutter(0, 0), "-");
+        assert_eq!(format_shutter(250, 1), "250s");
+        assert_eq!(format_shutter(2, 1), "2s");
+        assert_eq!(format_shutter(3, 2), "1.5s");
+        assert_eq!(format_shutter(5, 2), "2.5s");
+        assert_eq!(format_shutter(1, 250), "1/250s");
+        assert_eq!(format_shutter(2, 500), "1/250s");
+        assert_eq!(format_shutter(3, 2 * 125), "1/83s");
+    }
+
+    #[test]
+    fn extract_jpeg_until_eoi_walks_segments() {
+        // SOI + APP0 segment (len includes its own 2 bytes) + EOI.
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        jpeg.extend_from_slice(b"JFIF\0");
+        jpeg.extend_from_slice(&[0u8; 9]);
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        let slice = extract_jpeg_until_eoi(&jpeg).expect("complete jpeg");
+        assert_eq!(slice, jpeg.as_slice());
+
+        // Trailing garbage after EOI is excluded.
+        let mut with_tail = jpeg.clone();
+        with_tail.extend_from_slice(b"trailing");
+        assert_eq!(
+            extract_jpeg_until_eoi(&with_tail).unwrap(),
+            jpeg.as_slice()
+        );
+    }
+
+    #[test]
+    fn extract_jpeg_until_eoi_handles_sos_stuffing_and_restart_markers() {
+        let mut jpeg = vec![0xFF, 0xD8];
+        // SOS segment: marker FF DA, length 6 (incl. length bytes), 4 payload.
+        jpeg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x06, 1, 2, 3, 4]);
+        // Entropy data: stuffed FF00, restart FFD0, raw byte, then EOI.
+        jpeg.extend_from_slice(&[0x11, 0xFF, 0x00, 0x22, 0xFF, 0xD0, 0x33, 0xFF, 0xD9]);
+        let slice = extract_jpeg_until_eoi(&jpeg).expect("sos jpeg");
+        assert_eq!(slice, jpeg.as_slice());
+
+        // A bare stuffed byte in segment space must not end the scan early.
+        let stuffed = [0xFF, 0xD8, 0xFF, 0x00, 0xFF, 0xD9];
+        assert_eq!(extract_jpeg_until_eoi(&stuffed).unwrap(), &stuffed);
+    }
+
+    #[test]
+    fn extract_jpeg_until_eoi_rejects_truncated_or_non_jpeg_buffers() {
+        assert_eq!(extract_jpeg_until_eoi(&[]), None);
+        assert_eq!(extract_jpeg_until_eoi(&[0xFF, 0xD8, 0xFF]), None);
+        assert_eq!(extract_jpeg_until_eoi(b"not a jpeg at all"), None);
+        // APP0 segment length running past the buffer end.
+        let truncated = [0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x00, 0xAA];
+        assert_eq!(extract_jpeg_until_eoi(&truncated), None);
+        // Segment without any EOI before the buffer ends.
+        let no_eoi = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0xAA, 0xBB];
+        assert_eq!(extract_jpeg_until_eoi(&no_eoi), None);
+        // Fill bytes (FF FF ...) before a marker are skipped.
+        let padded = [0xFF, 0xD8, 0xFF, 0xFF, 0xFF, 0xD9];
+        assert_eq!(extract_jpeg_until_eoi(&padded).unwrap(), &padded);
+    }
+
+    #[test]
+    fn find_largest_embedded_jpeg_scan_returns_none_without_large_valid_jpeg() {
+        assert_eq!(find_largest_embedded_jpeg_scan(&[]), None);
+        assert_eq!(find_largest_embedded_jpeg_scan(b"no markers here"), None);
+        // Structurally valid but far below the 24 KB acceptance threshold.
+        let mut small = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        small.extend_from_slice(&[0u8; 14]);
+        small.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(find_largest_embedded_jpeg_scan(&small), None);
+        // Fake SOI markers with junk segment lengths cannot produce a slice.
+        let mut junk = vec![0u8; 4096];
+        for i in (0..junk.len()).step_by(64) {
+            junk[i] = 0xFF;
+            junk[i + 1] = 0xD8;
+            junk[i + 2] = 0xFF;
+            junk[i + 3] = 0xE0;
+        }
+        assert_eq!(find_largest_embedded_jpeg_scan(&junk), None);
+    }
+
+    fn write_u16(buf: &mut [u8], off: usize, val: u16, le: bool) {
+        let bytes = if le { val.to_le_bytes() } else { val.to_be_bytes() };
+        buf[off..off + 2].copy_from_slice(&bytes);
+    }
+
+    fn write_u32(buf: &mut [u8], off: usize, val: u32, le: bool) {
+        let bytes = if le { val.to_le_bytes() } else { val.to_be_bytes() };
+        buf[off..off + 4].copy_from_slice(&bytes);
+    }
+
+    /// Builds a single-IFD TIFF header at offset 8 with the given entries.
+    fn make_tiff_header(
+        le: bool,
+        entries: &[(u16, u16, u32, u32)],
+        next_ifd: u32,
+        total_len: usize,
+    ) -> Vec<u8> {
+        let mut buf = vec![0u8; total_len];
+        if le {
+            buf[0..4].copy_from_slice(&[0x49, 0x49, 0x2A, 0x00]);
+        } else {
+            buf[0..4].copy_from_slice(&[0x4D, 0x4D, 0x00, 0x2A]);
+        }
+        write_u32(&mut buf, 4, 8, le);
+        write_u16(&mut buf, 8, entries.len() as u16, le);
+        for (i, &(tag, ty, count, val)) in entries.iter().enumerate() {
+            let off = 10 + i * 12;
+            write_u16(&mut buf, off, tag, le);
+            write_u16(&mut buf, off + 2, ty, le);
+            write_u32(&mut buf, off + 4, count, le);
+            write_u32(&mut buf, off + 8, val, le);
+        }
+        write_u32(&mut buf, 10 + entries.len() * 12, next_ifd, le);
+        buf
+    }
+
+    #[test]
+    fn collect_tiff_candidates_reads_le_jpeg_interchange_tags() {
+        let header = make_tiff_header(
+            true,
+            &[(0x0201, 4, 1, 1000), (0x0202, 4, 1, 4096)],
+            0,
+            8192,
+        );
+        assert_eq!(collect_tiff_jpeg_candidates(&header, 8192), [(1000, 4096)]);
+    }
+
+    #[test]
+    fn collect_tiff_candidates_reads_be_and_strip_tags() {
+        let header = make_tiff_header(
+            false,
+            &[(0x0111, 4, 1, 2048), (0x0117, 4, 1, 8192)],
+            0,
+            16384,
+        );
+        assert_eq!(collect_tiff_jpeg_candidates(&header, 16384), [(2048, 8192)]);
+    }
+
+    #[test]
+    fn collect_tiff_candidates_rejects_out_of_range_and_wrong_counts() {
+        // Length below the 2048-byte floor.
+        let too_small = make_tiff_header(
+            true,
+            &[(0x0201, 4, 1, 1000), (0x0202, 4, 1, 1024)],
+            0,
+            8192,
+        );
+        assert!(collect_tiff_jpeg_candidates(&too_small, 8192).is_empty());
+
+        // Offset + length beyond EOF.
+        let beyond = make_tiff_header(
+            true,
+            &[(0x0201, 4, 1, 7000), (0x0202, 4, 1, 4096)],
+            0,
+            8192,
+        );
+        assert!(collect_tiff_jpeg_candidates(&beyond, 8192).is_empty());
+
+        // StripOffsets with count != 1 is not a single-strip candidate.
+        let multi_strip = make_tiff_header(
+            true,
+            &[(0x0111, 4, 3, 2048), (0x0117, 4, 3, 8192)],
+            0,
+            16384,
+        );
+        assert!(collect_tiff_jpeg_candidates(&multi_strip, 16384).is_empty());
+
+        // Missing the length tag -> no pair, no candidate.
+        let unpaired = make_tiff_header(true, &[(0x0201, 4, 1, 1000)], 0, 8192);
+        assert!(collect_tiff_jpeg_candidates(&unpaired, 8192).is_empty());
+    }
+
+    #[test]
+    fn collect_tiff_candidates_rejects_bad_magic_and_short_headers() {
+        assert!(collect_tiff_jpeg_candidates(&[], 8192).is_empty());
+        assert!(collect_tiff_jpeg_candidates(&[0x49, 0x49], 8192).is_empty());
+        let not_tiff = vec![0x55u8; 64];
+        assert!(collect_tiff_jpeg_candidates(&not_tiff, 8192).is_empty());
+        // Valid magic but the IFD offset points outside the header.
+        let mut dangling = make_tiff_header(true, &[], 0, 64);
+        write_u32(&mut dangling, 4, 10_000, true);
+        assert!(collect_tiff_jpeg_candidates(&dangling, 8192).is_empty());
+    }
+
+    #[test]
+    fn collect_tiff_candidates_follows_next_ifd_and_subifd_and_survives_loops() {
+        // IFD0 (at 8) has no entries and chains to IFD1 at 14.
+        let mut buf = make_tiff_header(true, &[], 14, 8192);
+        // IFD1 at 14: JPEG interchange pair pointing at 1000/4096.
+        write_u16(&mut buf, 14, 2, true);
+        write_u16(&mut buf, 16, 0x0201, true);
+        write_u16(&mut buf, 18, 4, true);
+        write_u32(&mut buf, 20, 1, true);
+        write_u32(&mut buf, 24, 1000, true);
+        write_u16(&mut buf, 28, 0x0202, true);
+        write_u16(&mut buf, 30, 4, true);
+        write_u32(&mut buf, 32, 1, true);
+        write_u32(&mut buf, 36, 4096, true);
+        write_u32(&mut buf, 40, 0, true);
+        assert_eq!(collect_tiff_jpeg_candidates(&buf, 8192), [(1000, 4096)]);
+
+        // Self-looping next-IFD pointer must terminate via the visited set.
+        let looping = make_tiff_header(true, &[], 8, 128);
+        assert!(collect_tiff_jpeg_candidates(&looping, 8192).is_empty());
+
+        // Exif SubIFD pointer (0x8769) is followed like a chained IFD.
+        let mut sub = make_tiff_header(true, &[(0x8769, 4, 1, 100)], 0, 8192);
+        write_u16(&mut sub, 100, 2, true);
+        write_u16(&mut sub, 102, 0x0201, true);
+        write_u16(&mut sub, 104, 4, true);
+        write_u32(&mut sub, 106, 1, true);
+        write_u32(&mut sub, 110, 2000, true);
+        write_u16(&mut sub, 114, 0x0202, true);
+        write_u16(&mut sub, 116, 4, true);
+        write_u32(&mut sub, 118, 1, true);
+        write_u32(&mut sub, 122, 3000, true);
+        assert_eq!(collect_tiff_jpeg_candidates(&sub, 8192), [(2000, 3000)]);
+    }
+
+    #[test]
+    fn detect_orientation_from_synthetic_exif_blob() {
+        let make_blob = |orientation: u16| {
+            let mut writer = exif::experimental::Writer::new();
+            let field = exif::Field {
+                tag: exif::Tag::Orientation,
+                ifd_num: exif::In::PRIMARY,
+                value: exif::Value::Short(vec![orientation]),
+            };
+            writer.push_field(&field);
+            let mut cursor = std::io::Cursor::new(Vec::new());
+            writer.write(&mut cursor, false).unwrap();
+            cursor.into_inner()
+        };
+        assert_eq!(
+            detect_raw_orientation_from_bytes(&make_blob(6)),
+            Orientation::Rotate90
+        );
+        assert_eq!(
+            detect_raw_orientation_from_bytes(&make_blob(3)),
+            Orientation::Rotate180
+        );
+        assert_eq!(detect_raw_orientation_from_bytes(&[]), Orientation::Normal);
+        assert_eq!(
+            detect_raw_orientation_from_bytes(b"garbage garbage garbage"),
+            Orientation::Normal
+        );
+    }
+
+    #[test]
+    fn read_exact_jpeg_at_enforces_bounds_and_magic() {
+        let path = unique_temp_file("exact", "arw");
+        let mut contents = vec![0u8; 8192];
+        contents[100..103].copy_from_slice(&[0xFF, 0xD8, 0xFF]);
+        contents[5000..5002].copy_from_slice(&[0xFF, 0xD8]);
+        std::fs::write(&path, &contents).unwrap();
+        let mut file = File::open(&path).unwrap();
+
+        // Happy path: in-range length at a real JPEG SOI.
+        let got = read_exact_jpeg_at(&mut file, 8192, 100, 2048).expect("valid slice");
+        assert_eq!(got.len(), 2048);
+        assert!(got.starts_with(&[0xFF, 0xD8, 0xFF]));
+
+        // Length floor and ceiling.
+        assert!(read_exact_jpeg_at(&mut file, 8192, 100, 2047).is_none());
+        assert!(read_exact_jpeg_at(&mut file, 8192, 100, MAX_EMBEDDED_JPEG_BYTES + 1).is_none());
+        // Offset+len beyond EOF.
+        assert!(read_exact_jpeg_at(&mut file, 8192, 7000, 2048).is_none());
+        // No SOI at the offset.
+        assert!(read_exact_jpeg_at(&mut file, 8192, 200, 2048).is_none());
+
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn extract_embedded_jpeg_raf_container_and_failure_modes() {
+        // Missing file and tiny file both yield None.
+        let missing = unique_temp_file("raf_missing", "raf");
+        assert!(extract_embedded_jpeg(&missing, EmbeddedJpegTarget::Largest).is_none());
+        let tiny = unique_temp_file("raf_tiny", "raf");
+        std::fs::write(&tiny, b"FUJIFILM").unwrap();
+        assert!(extract_embedded_jpeg(&tiny, EmbeddedJpegTarget::Largest).is_none());
+        let _ = std::fs::remove_file(&tiny);
+
+        // Synthetic RAF: header + BE offset/length at 84/88 + JPEG payload.
+        let path = unique_temp_file("raf_ok", "raf");
+        let mut contents = vec![0u8; 200 + 3000];
+        contents[0..16].copy_from_slice(b"FUJIFILMCCD-RAW ");
+        contents[84..88].copy_from_slice(&200u32.to_be_bytes());
+        contents[88..92].copy_from_slice(&3000u32.to_be_bytes());
+        contents[200..203].copy_from_slice(&[0xFF, 0xD8, 0xFF]);
+        contents[200 + 2998..200 + 3000].copy_from_slice(&[0xFF, 0xD9]);
+        std::fs::write(&path, &contents).unwrap();
+
+        let extracted = extract_embedded_jpeg(&path, EmbeddedJpegTarget::FastThumb)
+            .expect("RAF embedded jpeg");
+        assert_eq!(extracted.jpeg_bytes.len(), 3000);
+        assert_eq!(&extracted.jpeg_bytes[..3], &[0xFF, 0xD8, 0xFF]);
+        assert_eq!(extracted.source_note, "RAF Embedded JPEG");
+        assert_eq!(extracted.orientation, Orientation::Normal);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn extract_embedded_jpeg_raf_with_out_of_range_offset_falls_through_to_none() {
+        let path = unique_temp_file("raf_oob", "raf");
+        let mut contents = vec![0u8; 512];
+        contents[0..16].copy_from_slice(b"FUJIFILMCCD-RAW ");
+        contents[84..88].copy_from_slice(&6000u32.to_be_bytes());
+        contents[88..92].copy_from_slice(&3000u32.to_be_bytes());
+        std::fs::write(&path, &contents).unwrap();
+        assert!(extract_embedded_jpeg(&path, EmbeddedJpegTarget::Largest).is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn read_raw_exif_summary_missing_file_is_default() {
+        let missing = unique_temp_file("exif_missing", "arw");
+        let summary = read_raw_exif_summary(&missing);
+        assert_eq!(summary.camera_model, None);
+        assert_eq!(summary.orientation_tag, 0);
+        assert!(summary.exif_fields.is_empty());
+        assert_eq!(summary.focus_point, None);
+    }
+
+    #[test]
+    fn is_jpeg_at_checks_seek_and_magic() {
+        let path = unique_temp_file("isjpg", "arw");
+        let mut contents = vec![0u8; 64];
+        contents[10..13].copy_from_slice(&[0xFF, 0xD8, 0xFF]);
+        std::fs::write(&path, &contents).unwrap();
+        let mut file = File::open(&path).unwrap();
+        assert!(is_jpeg_at(&mut file, 10));
+        assert!(!is_jpeg_at(&mut file, 11));
+        assert!(!is_jpeg_at(&mut file, 62));
+        assert!(!is_jpeg_at(&mut file, 10_000));
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+    }
 }

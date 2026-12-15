@@ -671,4 +671,267 @@ mod tests {
         let p4 = compute_sharpness_breakdown(&sharp_eye_img, 180, 120, &[], &[], None, 0.0);
         assert_eq!(p4.priority, SharpnessPriority::GlobalOnly);
     }
+
+    fn solid_rgba(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..(w * h) {
+            out.extend_from_slice(&px);
+        }
+        out
+    }
+
+    fn gradient_rgba(w: u32, h: u32, decreasing: bool) -> Vec<u8> {
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for _y in 0..h {
+            for x in 0..w {
+                let frac = x as f32 / (w - 1) as f32;
+                let v = if decreasing {
+                    (255.0 * (1.0 - frac)) as u8
+                } else {
+                    (255.0 * frac) as u8
+                };
+                out.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn dhash_guards_and_extreme_gradients() {
+        // Undersized dimensions and short buffers hash to 0.
+        assert_eq!(compute_dhash(&solid_rgba(8, 64, [9, 9, 9, 255]), 8, 64), 0);
+        assert_eq!(compute_dhash(&solid_rgba(64, 7, [9, 9, 9, 255]), 64, 7), 0);
+        assert_eq!(compute_dhash(&[0u8; 16], 64, 64), 0);
+        assert_eq!(compute_dhash(&[], 0, 0), 0);
+
+        // Flat images have no decreasing neighbor pairs.
+        assert_eq!(compute_dhash(&solid_rgba(72, 64, [128, 128, 128, 255]), 72, 64), 0);
+
+        // Strictly decreasing left->right sets every comparison bit;
+        // strictly increasing sets none.
+        assert_eq!(
+            compute_dhash(&gradient_rgba(72, 64, true), 72, 64),
+            u64::MAX
+        );
+        assert_eq!(compute_dhash(&gradient_rgba(72, 64, false), 72, 64), 0);
+    }
+
+    #[test]
+    fn dhash_hamming_counts_differing_bits() {
+        assert_eq!(dhash_hamming(0, 0), 0);
+        assert_eq!(dhash_hamming(0xDEAD_BEEF, 0xDEAD_BEEF), 0);
+        assert_eq!(dhash_hamming(0, u64::MAX), 64);
+        assert_eq!(dhash_hamming(0b1010, 0b0101), 4);
+        assert_eq!(dhash_hamming(1 << 63, 0), 1);
+        // Symmetric.
+        assert_eq!(dhash_hamming(0xF0F0, 0x0FF0), dhash_hamming(0x0FF0, 0xF0F0));
+    }
+
+    #[test]
+    fn visual_embedding_guards_and_unit_norm() {
+        // Too small / short buffer -> 384 all-zero dims (never normalized).
+        let tiny = compute_visual_embedding(&solid_rgba(7, 8, [1, 2, 3, 255]), 7, 8);
+        assert_eq!(tiny.len(), 384);
+        assert!(tiny.iter().all(|v| *v == 0.0));
+        let short = compute_visual_embedding(&[0u8; 32], 64, 64);
+        assert!(short.iter().all(|v| *v == 0.0));
+
+        // Non-trivial images are L2-normalized to unit length.
+        let checker = make_checker_rgba(160, 120, 4, true);
+        let norm = compute_visual_embedding(&checker, 160, 120)
+            .iter()
+            .map(|v| v * v)
+            .sum::<f32>()
+            .sqrt();
+        assert!((norm - 1.0).abs() < 1e-4, "norm={norm}");
+
+        let black = compute_visual_embedding(&solid_rgba(64, 64, [0, 0, 0, 255]), 64, 64);
+        let black_norm = black.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!((black_norm - 1.0).abs() < 1e-4, "black norm={black_norm}");
+
+        // Solid red vs solid blue are far apart; an image matches itself.
+        let red = compute_visual_embedding(&solid_rgba(64, 64, [255, 0, 0, 255]), 64, 64);
+        let blue = compute_visual_embedding(&solid_rgba(64, 64, [0, 0, 255, 255]), 64, 64);
+        assert!(cosine_similarity(&red, &red) > 0.999);
+        assert!(cosine_similarity(&red, &blue) < 0.9);
+    }
+
+    #[test]
+    fn cosine_similarity_edge_cases() {
+        assert_eq!(cosine_similarity(&[], &[]), 0.0);
+        assert_eq!(cosine_similarity(&[1.0], &[1.0, 0.0]), 0.0, "length mismatch");
+        assert_eq!(cosine_similarity(&[1.0, 0.0], &[0.0, 1.0]), 0.0, "orthogonal");
+        assert!((cosine_similarity(&[1.0, 0.0], &[-1.0, 0.0]) + 1.0).abs() < 1e-6);
+        // Unnormalized inputs can exceed 1 before clamping.
+        assert_eq!(cosine_similarity(&[2.0, 0.0], &[2.0, 0.0]), 1.0);
+        assert!((cosine_similarity(&[0.6, 0.8], &[0.6, 0.8]) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn roi_sharpness_guards_flat_and_edge_rois() {
+        let flat = solid_rgba(64, 64, [128, 128, 128, 255]);
+        let full = NormalizedRect::new(0.0, 0.0, 1.0, 1.0);
+        assert_eq!(compute_roi_sharpness(&flat, 64, 64, full), 0.0);
+        assert_eq!(compute_roi_sharpness(&flat, 15, 15, full), 0.0, "below 16px guard");
+        assert_eq!(compute_roi_sharpness(&[0u8; 8], 64, 64, full), 0.0, "short buffer");
+
+        let checker = make_checker_rgba(64, 64, 2, false);
+        assert!(compute_roi_sharpness(&checker, 64, 64, full) > 5.0);
+        // Degenerate point ROI still computes a finite, in-range score.
+        let point = NormalizedRect::new(0.5, 0.5, 0.5, 0.5);
+        let score = compute_roi_sharpness(&checker, 64, 64, point);
+        assert!(score.is_finite() && (0.0..=100.0).contains(&score));
+        // A known flat corner region of the sharp-center image scores ~0.
+        let sharp_center = make_checker_rgba(180, 120, 2, true);
+        let corner = NormalizedRect::new(0.0, 0.0, 0.2, 0.2);
+        assert_eq!(compute_roi_sharpness(&sharp_center, 180, 120, corner), 0.0);
+    }
+
+    #[test]
+    fn sharpness_breakdown_subject_only_and_eye_only_formulas() {
+        let img = make_checker_rgba(180, 120, 2, true);
+        let subject = SubjectDetection {
+            class: SubjectClass::Object,
+            confidence: 0.8,
+            bbox: NormalizedRect::new(0.3, 0.3, 0.7, 0.7),
+        };
+
+        // Subject without AF point: 0.75*subject + 0.25*global, no bonus.
+        let p = compute_sharpness_breakdown(&img, 180, 120, &[subject], &[], None, 0.0);
+        assert_eq!(p.priority, SharpnessPriority::SubjectAndAf);
+        assert!(!p.af_inside_subject);
+        let expected = 0.75 * p.subject_sharpness.unwrap() + 0.25 * p.global_sharpness;
+        assert!((p.composite_score - expected).abs() < 1e-3);
+
+        // Eye/head alone (no subject, no AF): subj and af both fall back to
+        // the eye/head score, so the blend is exactly the eye/head sharpness.
+        let eye = EyeHeadRoi {
+            kind: EyeHeadKind::Eye,
+            confidence: 0.9,
+            bbox: NormalizedRect::new(0.42, 0.42, 0.58, 0.58),
+        };
+        let p = compute_sharpness_breakdown(&img, 180, 120, &[], &[eye], None, 0.0);
+        assert_eq!(p.priority, SharpnessPriority::EyeHead);
+        let eh = p.eye_head_sharpness.unwrap();
+        assert!((p.composite_score - eh).abs() < 1e-3, "composite {} vs eh {eh}", p.composite_score);
+        assert_eq!(p.subject_sharpness, None);
+        assert_eq!(p.af_point_sharpness, None);
+    }
+
+    #[test]
+    fn sharpness_breakdown_clip_penalty_caps_and_ignores_negative_clip() {
+        let img = make_checker_rgba(180, 120, 2, false);
+        let clean = compute_sharpness_breakdown(&img, 180, 120, &[], &[], None, 0.0);
+        assert!(clean.global_sharpness > 15.0, "need headroom: {}", clean.global_sharpness);
+
+        // Penalty = min(clip * 0.25, 10): a huge clip value caps at -10.
+        let clipped = compute_sharpness_breakdown(&img, 180, 120, &[], &[], None, 1000.0);
+        assert!((clipped.composite_score - (clean.global_sharpness - 10.0)).abs() < 1e-3);
+        assert_eq!(clipped.highlight_clip_pct, 1000.0, "raw clip value is preserved");
+
+        // Negative clip percentages contribute no penalty.
+        let negative = compute_sharpness_breakdown(&img, 180, 120, &[], &[], None, -50.0);
+        assert_eq!(negative.composite_score, clean.composite_score);
+    }
+
+    #[test]
+    fn sharpness_breakdown_af_bonus_only_when_inside_subject_or_eye() {
+        let img = make_checker_rgba(180, 120, 2, true);
+        let subject = SubjectDetection {
+            class: SubjectClass::Bird,
+            confidence: 0.9,
+            bbox: NormalizedRect::new(0.3, 0.3, 0.7, 0.7),
+        };
+        let eye = EyeHeadRoi {
+            kind: EyeHeadKind::Eye,
+            confidence: 0.9,
+            bbox: NormalizedRect::new(0.42, 0.42, 0.58, 0.58),
+        };
+        let outside = FocusPoint {
+            norm_x: 0.05,
+            norm_y: 0.05,
+            box_w: Some(0.1),
+            box_h: Some(0.1),
+        };
+        let p = compute_sharpness_breakdown(&img, 180, 120, &[subject], &[eye], Some(outside), 0.0);
+        assert!(!p.af_inside_subject);
+        assert_eq!(p.priority, SharpnessPriority::EyeHead);
+        assert!(p.af_point_sharpness.is_some());
+        // Without the +1.5 bonus the composite is the plain weighted blend.
+        let expected = 0.70 * p.eye_head_sharpness.unwrap()
+            + 0.20 * p.subject_sharpness.unwrap()
+            + 0.10 * p.af_point_sharpness.unwrap();
+        assert!((p.composite_score - expected).abs() < 1e-3);
+
+        // AF point inside the eye ROI (but outside any subject) still counts.
+        let in_eye = FocusPoint {
+            norm_x: 0.5,
+            norm_y: 0.5,
+            box_w: Some(0.1),
+            box_h: Some(0.1),
+        };
+        let p2 = compute_sharpness_breakdown(&img, 180, 120, &[], &[
+            EyeHeadRoi {
+                kind: EyeHeadKind::Head,
+                confidence: 0.9,
+                bbox: NormalizedRect::new(0.42, 0.42, 0.58, 0.58),
+            },
+        ], Some(in_eye), 0.0);
+        assert!(p2.af_inside_subject);
+    }
+
+    #[test]
+    fn sharpness_breakdown_takes_max_over_subjects_and_defaults_af_box() {
+        let img = make_checker_rgba(180, 120, 2, true);
+        let flat_corner = SubjectDetection {
+            class: SubjectClass::Object,
+            confidence: 0.5,
+            bbox: NormalizedRect::new(0.0, 0.0, 0.2, 0.2),
+        };
+        let sharp_center = SubjectDetection {
+            class: SubjectClass::Object,
+            confidence: 0.9,
+            bbox: NormalizedRect::new(0.3, 0.3, 0.7, 0.7),
+        };
+        let both = compute_sharpness_breakdown(
+            &img,
+            180,
+            120,
+            &[flat_corner, sharp_center],
+            &[],
+            None,
+            0.0,
+        );
+        let only_sharp = compute_sharpness_breakdown(&img, 180, 120, &[sharp_center], &[], None, 0.0);
+        assert_eq!(both.subject_sharpness, only_sharp.subject_sharpness);
+        assert!(both.subject_sharpness.unwrap() > 0.0);
+
+        // No explicit AF box size: a 0.10 default box is used.
+        let fp_no_box = FocusPoint {
+            norm_x: 0.5,
+            norm_y: 0.5,
+            box_w: None,
+            box_h: None,
+        };
+        let p = compute_sharpness_breakdown(&img, 180, 120, &[], &[], Some(fp_no_box), 0.0);
+        assert!(p.af_point_sharpness.unwrap() > 0.0);
+        assert_eq!(p.priority, SharpnessPriority::AfPointOnly);
+    }
+
+    #[test]
+    fn native_backend_flat_and_tiny_images_propose_no_rois() {
+        let backend = NativeVisionBackend;
+        let flat = solid_rgba(160, 120, [128, 128, 128, 255]);
+        let analysis = backend.analyze(&flat, 160, 120, None);
+        assert!(analysis.subjects.is_empty());
+        assert!(analysis.eye_heads.is_empty());
+        assert_eq!(analysis.embedding.len(), 384);
+        assert_eq!(analysis.dhash, compute_dhash(&flat, 160, 120));
+
+        // Below the 32px ROI-proposal guard, but embedding/dhash still run.
+        let tiny = make_checker_rgba(20, 20, 2, false);
+        let analysis = backend.analyze(&tiny, 20, 20, None);
+        assert!(analysis.subjects.is_empty() && analysis.eye_heads.is_empty());
+        assert_eq!(analysis.embedding.len(), 384);
+    }
 }

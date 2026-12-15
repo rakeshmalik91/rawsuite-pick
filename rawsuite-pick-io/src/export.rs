@@ -541,4 +541,349 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rawsuite_pick_export_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn exif_with(capture_time: Option<&str>, model: Option<&str>, iso: Option<u32>) -> ExifSummary {
+        ExifSummary {
+            capture_time: capture_time.map(str::to_string),
+            camera_model: model.map(str::to_string),
+            iso,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn crc32_ieee_matches_known_check_value() {
+        // Standard CRC-32/ISO-HDLC check value for "123456789".
+        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32_ieee(b""), 0);
+        assert_eq!(
+            crc32_ieee(b"The quick brown fox jumps over the lazy dog"),
+            0x414F_A339
+        );
+    }
+
+    #[test]
+    fn export_format_defaults_extensions_and_labels() {
+        assert_eq!(ExportFormat::default(), ExportFormat::Jpeg { quality: 92 });
+        assert_eq!(ExportFormat::Jpeg { quality: 1 }.extension(), "jpg");
+        assert_eq!(ExportFormat::Png.extension(), "png");
+        assert_eq!(ExportFormat::Tiff16.extension(), "tiff");
+        assert_eq!(ExportFormat::Jpeg { quality: 50 }.label(), "JPEG");
+        assert_eq!(ExportFormat::Png.label(), "PNG");
+        assert_eq!(ExportFormat::Tiff16.label(), "TIFF (16-bit)");
+        assert_eq!(ExportFormatKind::default(), ExportFormatKind::Jpeg);
+        assert_eq!(ExportTargetDirMode::default(), ExportTargetDirMode::Subfolder);
+    }
+
+    #[test]
+    fn export_settings_legacy_and_partial_json_use_defaults() {
+        let empty: ExportSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, ExportSettings::default());
+
+        let partial: ExportSettings =
+            serde_json::from_str(r#"{"format_kind":"Png","jpeg_quality":55}"#).unwrap();
+        assert_eq!(partial.format_kind, ExportFormatKind::Png);
+        assert_eq!(partial.jpeg_quality, 55);
+        assert_eq!(partial.target_mode, ExportTargetDirMode::Subfolder);
+        assert_eq!(partial.subfolder_template, "Exports");
+        assert_eq!(partial.filename_template, "{name}");
+        assert!(partial.specific_dir.is_empty());
+    }
+
+    #[test]
+    fn active_format_clamps_jpeg_quality_into_1_to_100() {
+        let with_quality = |quality: u8| ExportSettings {
+            jpeg_quality: quality,
+            ..Default::default()
+        };
+        assert_eq!(
+            with_quality(0).active_format(),
+            ExportFormat::Jpeg { quality: 1 }
+        );
+        assert_eq!(
+            with_quality(255).active_format(),
+            ExportFormat::Jpeg { quality: 100 }
+        );
+        assert_eq!(
+            with_quality(42).active_format(),
+            ExportFormat::Jpeg { quality: 42 }
+        );
+        let tiff = ExportSettings {
+            format_kind: ExportFormatKind::Tiff16,
+            ..Default::default()
+        };
+        assert_eq!(tiff.active_format(), ExportFormat::Tiff16);
+    }
+
+    #[test]
+    fn resolve_export_path_target_modes_and_empty_templates() {
+        let src = PathBuf::from("C:/photos/Gulmarg/DSC0001.ARW");
+        let exif = exif_with(Some("2026-10-17 08:54:14"), Some("ILCE-7RM5"), Some(400));
+
+        let source_folder = ExportSettings {
+            target_mode: ExportTargetDirMode::SourceFolder,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_export_path(&src, &exif, &source_folder),
+            PathBuf::from("C:/photos/Gulmarg/DSC0001.jpg")
+        );
+
+        // Blank subfolder template falls back to the source folder.
+        let blank_sub = ExportSettings {
+            subfolder_template: "   ".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_export_path(&src, &exif, &blank_sub),
+            PathBuf::from("C:/photos/Gulmarg/DSC0001.jpg")
+        );
+
+        // Blank specific dir also falls back to the source folder.
+        let blank_specific = ExportSettings {
+            target_mode: ExportTargetDirMode::SpecificFolder,
+            specific_dir: String::new(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_export_path(&src, &exif, &blank_specific),
+            PathBuf::from("C:/photos/Gulmarg/DSC0001.jpg")
+        );
+
+        // Blank filename template falls back to the source stem.
+        let blank_name = ExportSettings {
+            target_mode: ExportTargetDirMode::SourceFolder,
+            filename_template: "  ".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_export_path(&src, &exif, &blank_name),
+            PathBuf::from("C:/photos/Gulmarg/DSC0001.jpg")
+        );
+    }
+
+    #[test]
+    fn resolve_export_path_expands_all_variables_and_sanitizes_camera() {
+        let src = PathBuf::from("C:/photos/Gulmarg/DSC0002.ARW");
+        let exif = exif_with(
+            Some("2026:01:05 08:54:14"), // colon-separated EXIF datetime
+            Some("  Canon EOS R5/C:MK II*  "),
+            Some(800),
+        );
+        let settings = ExportSettings {
+            target_mode: ExportTargetDirMode::SourceFolder,
+            filename_template: "{folder}_{year}-{month}-{day}_{date}_{ext}_{camera}_ISO{iso}".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_export_path(&src, &exif, &settings),
+            PathBuf::from(
+                "C:/photos/Gulmarg/Gulmarg_2026-01-05_2026-01-05_jpg_Canon EOS R5_C_MK II__ISO800.jpg"
+            )
+        );
+    }
+
+    #[test]
+    fn resolve_export_path_missing_or_malformed_exif_uses_fallbacks() {
+        let src = PathBuf::from("C:/photos/Gulmarg/DSC0003.ARW");
+        let settings = ExportSettings {
+            target_mode: ExportTargetDirMode::SourceFolder,
+            filename_template: "{date} {camera} ISO{iso}".to_string(),
+            ..Default::default()
+        };
+
+        let missing = resolve_export_path(&src, &ExifSummary::default(), &settings);
+        assert_eq!(
+            missing,
+            PathBuf::from("C:/photos/Gulmarg/0000-00-00 Camera ISO100.jpg")
+        );
+
+        for malformed in ["2026-1-5 08:00:00", "not-a-date", "2026/10/17"] {
+            let out = resolve_export_path(
+                &src,
+                &exif_with(Some(malformed), None, None),
+                &settings,
+            );
+            assert!(
+                out.to_string_lossy().contains("0000-00-00"),
+                "malformed {malformed:?} must fall back, got {}",
+                out.display()
+            );
+        }
+
+        // Whitespace-only camera model trims to empty and falls back to "Camera".
+        let blank_camera = resolve_export_path(
+            &src,
+            &exif_with(Some("2026-10-17 08:54:14"), Some("   "), Some(200)),
+            &settings,
+        );
+        assert_eq!(
+            blank_camera,
+            PathBuf::from("C:/photos/Gulmarg/2026-10-17 Camera ISO200.jpg")
+        );
+    }
+
+    #[test]
+    fn resolve_export_path_avoids_existing_files_with_numeric_suffix() {
+        let dir = unique_temp_dir("collision");
+        let src = dir.join("DSC0004.ARW");
+        let settings = ExportSettings {
+            target_mode: ExportTargetDirMode::SourceFolder,
+            ..Default::default()
+        };
+        // Occupy the first two candidate names on disk.
+        std::fs::write(dir.join("DSC0004.jpg"), b"taken").unwrap();
+        std::fs::write(dir.join("DSC0004_1.jpg"), b"taken").unwrap();
+
+        let out = resolve_export_path(&src, &ExifSummary::default(), &settings);
+        assert_eq!(out, dir.join("DSC0004_2.jpg"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_image_rejects_buffer_size_mismatch_without_creating_file() {
+        let dir = unique_temp_dir("mismatch");
+        let out_path = dir.join("bad.jpg");
+        let err = export_image(&[0u8; 4], 2, 2, ExportFormat::Png, &out_path)
+            .expect_err("short buffer must be rejected");
+        assert!(err.contains("Buffer mismatch"), "unexpected error: {err}");
+        assert!(!out_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn embed_exif_bytes_no_ops_leave_files_unchanged() {
+        let dir = unique_temp_dir("embed_noop");
+        let rgba = vec![200u8; 2 * 2 * 4];
+        let jpg = dir.join("plain.jpg");
+        export_image(&rgba, 2, 2, ExportFormat::Jpeg { quality: 90 }, &jpg).unwrap();
+        let png = dir.join("plain.png");
+        export_image(&rgba, 2, 2, ExportFormat::Png, &png).unwrap();
+        let tiff = dir.join("plain.tiff");
+        export_image(&rgba, 2, 2, ExportFormat::Tiff16, &tiff).unwrap();
+        let fake_jpg = dir.join("fake.jpg");
+        std::fs::write(&fake_jpg, b"this is not a jpeg").unwrap();
+        let fake_png = dir.join("fake.png");
+        std::fs::write(&fake_png, vec![0u8; 64]).unwrap();
+
+        let some_exif = vec![0xAAu8; 32];
+        let jpg_before = std::fs::read(&jpg).unwrap();
+        let png_before = std::fs::read(&png).unwrap();
+        let tiff_before = std::fs::read(&tiff).unwrap();
+        let fake_jpg_before = std::fs::read(&fake_jpg).unwrap();
+        let fake_png_before = std::fs::read(&fake_png).unwrap();
+
+        // Empty EXIF payload is a no-op for every format.
+        embed_exif_bytes(&jpg, &[]).unwrap();
+        embed_exif_bytes(&png, &[]).unwrap();
+        // Unsupported extension (TIFF) is a no-op.
+        embed_exif_bytes(&tiff, &some_exif).unwrap();
+        // Oversized EXIF for JPEG (> u16 segment) is silently skipped.
+        embed_exif_bytes(&jpg, &vec![0u8; 70_000]).unwrap();
+        // Non-JPEG / non-PNG file contents are silently skipped.
+        embed_exif_bytes(&fake_jpg, &some_exif).unwrap();
+        embed_exif_bytes(&fake_png, &some_exif).unwrap();
+
+        assert_eq!(std::fs::read(&jpg).unwrap(), jpg_before);
+        assert_eq!(std::fs::read(&png).unwrap(), png_before);
+        assert_eq!(std::fs::read(&tiff).unwrap(), tiff_before);
+        assert_eq!(std::fs::read(&fake_jpg).unwrap(), fake_jpg_before);
+        assert_eq!(std::fs::read(&fake_png).unwrap(), fake_png_before);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn should_copy_exif_field_filters_structural_and_oversized_fields() {
+        let field = |tag: Tag, ifd_num: In, value: Value| Field {
+            tag,
+            ifd_num,
+            value,
+        };
+        let short = |v: u16| Value::Short(vec![v]);
+
+        // Copied: ordinary descriptive PRIMARY tags.
+        assert!(should_copy_exif_field(&field(
+            Tag::Make,
+            In::PRIMARY,
+            Value::Ascii(vec![b"SONY".to_vec()])
+        )));
+        assert!(should_copy_exif_field(&field(
+            Tag::DateTime,
+            In::PRIMARY,
+            Value::Ascii(vec![b"2026:10:17 08:54:14".to_vec()])
+        )));
+
+        // Rejected: non-PRIMARY IFDs.
+        assert!(!should_copy_exif_field(&field(
+            Tag::Make,
+            In::THUMBNAIL,
+            Value::Ascii(vec![b"SONY".to_vec()])
+        )));
+
+        // Rejected: geometry/compression/orientation/resolution tags that would
+        // corrupt the re-encoded export.
+        for tag in [
+            Tag::ImageWidth,
+            Tag::ImageLength,
+            Tag::BitsPerSample,
+            Tag::Compression,
+            Tag::PhotometricInterpretation,
+            Tag::StripOffsets,
+            Tag::SamplesPerPixel,
+            Tag::RowsPerStrip,
+            Tag::StripByteCounts,
+            Tag::PlanarConfiguration,
+            Tag::TileOffsets,
+            Tag::TileByteCounts,
+            Tag::JPEGInterchangeFormat,
+            Tag::JPEGInterchangeFormatLength,
+            Tag::MakerNote,
+            Tag::Orientation,
+            Tag::XResolution,
+            Tag::YResolution,
+            Tag::ResolutionUnit,
+        ] {
+            assert!(
+                !should_copy_exif_field(&field(tag, In::PRIMARY, short(1))),
+                "{tag:?} must be filtered out"
+            );
+        }
+
+        // Rejected: oversized Undefined blobs; accepted at exactly 256 bytes.
+        assert!(!should_copy_exif_field(&field(
+            Tag::Make,
+            In::PRIMARY,
+            Value::Undefined(vec![0u8; 257], 0)
+        )));
+        assert!(should_copy_exif_field(&field(
+            Tag::Make,
+            In::PRIMARY,
+            Value::Undefined(vec![0u8; 256], 0)
+        )));
+    }
+
+    #[test]
+    fn extract_clean_exif_bytes_returns_none_for_missing_or_non_image_files() {
+        let dir = unique_temp_dir("extract_none");
+        assert!(extract_clean_exif_bytes(&dir.join("missing.jpg")).is_none());
+        let text = dir.join("notes.txt");
+        std::fs::write(&text, b"plain text, definitely not an image").unwrap();
+        assert!(extract_clean_exif_bytes(&text).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

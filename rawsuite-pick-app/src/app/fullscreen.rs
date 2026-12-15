@@ -550,4 +550,31 @@ mod tests {
         assert!(state.collapsed);
         assert_eq!(state.size, Some([310.0, 500.0]));
     }
+
+    #[test]
+    fn with_alpha_replaces_only_the_alpha_channel() {
+        // egui stores premultiplied alpha, so use from_rgba_unmultiplied
+        // values on both sides of every assertion.
+        let color = Color32::from_rgba_unmultiplied(18, 21, 30, 255);
+        assert_eq!(with_alpha(color, 255), color);
+        assert_eq!(
+            with_alpha(color, 128),
+            Color32::from_rgba_unmultiplied(18, 21, 30, 128)
+        );
+        assert_eq!(with_alpha(color, 128).a(), 128);
+        assert_eq!(with_alpha(egui::Color32::TRANSPARENT, 64).a(), 64);
+        // Zero alpha premultiplies every channel away.
+        assert_eq!(with_alpha(color, 0), Color32::from_rgba_unmultiplied(18, 21, 30, 0));
+    }
+
+    #[test]
+    fn clamp_window_pos_preserves_in_range_positions() {
+        let screen = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1920.0, 1080.0));
+        assert_eq!(clamp_window_pos([400.0, 300.0], screen), Pos2::new(400.0, 300.0));
+        // Exactly on the reachable boundary stays put.
+        assert_eq!(clamp_window_pos([1840.0, 1040.0], screen), Pos2::new(1840.0, 1040.0));
+        // Offset screens clamp against their own origin, not (0,0).
+        let offset = Rect::from_min_max(Pos2::new(1920.0, 0.0), Pos2::new(3840.0, 1080.0));
+        assert_eq!(clamp_window_pos([0.0, -10.0], offset), Pos2::new(1920.0, 0.0));
+    }
 }

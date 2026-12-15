@@ -1663,4 +1663,85 @@ mod tests {
         assert!(big.contains_rect(card));
         assert!(card.contains_rect(inner));
     }
+
+    #[test]
+    fn multi_compare_split_defaults_and_clamp_edges() {
+        assert!(default_multi_compare_splits(0).is_empty());
+        assert_eq!(default_multi_compare_splits(2), vec![0.5]);
+        assert_eq!(default_multi_compare_splits(3), vec![1.0 / 3.0, 2.0 / 3.0]);
+
+        let mut splits = default_multi_compare_splits(3);
+        // Out-of-range slider index is a no-op.
+        clamp_multi_compare_split(&mut splits, 99, 0.9, 0.04);
+        assert_eq!(splits, vec![1.0 / 3.0, 2.0 / 3.0]);
+
+        // First slider cannot cross the left min-gap edge.
+        clamp_multi_compare_split(&mut splits, 0, -1.0, 0.04);
+        assert!((splits[0] - 0.04).abs() < 1e-6);
+        assert!((splits[1] - 2.0 / 3.0).abs() < 1e-6, "neighbor untouched");
+
+        // Last slider cannot cross the right min-gap edge.
+        clamp_multi_compare_split(&mut splits, 1, 2.0, 0.04);
+        assert!((splits[1] - 0.96).abs() < 1e-6);
+    }
+
+    #[test]
+    fn multi_compare_slices_partition_pixel_bounds() {
+        let bounds = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(900.0, 600.0));
+        let slices = multi_compare_slices(bounds, &[0.25, 0.5, 0.75]);
+        assert_eq!(slices.len(), 4);
+        assert!((slices[0].0.left() - bounds.left()).abs() < 1e-4);
+        assert!((slices[3].0.right() - bounds.right()).abs() < 1e-4);
+        for slice in &slices {
+            assert!((slice.0.top() - bounds.top()).abs() < 1e-4);
+            assert!((slice.0.bottom() - bounds.bottom()).abs() < 1e-4);
+            assert!((slice.0.width() - 900.0 * (slice.1.1 - slice.1.0)).abs() < 1e-3);
+        }
+        let total_width: f32 = slices.iter().map(|(rect, _)| rect.width()).sum();
+        assert!((total_width - 900.0).abs() < 1e-3);
+
+        // No splits -> a single full-bounds slice.
+        let single = multi_compare_slices(bounds, &[]);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].1, (0.0, 1.0));
+    }
+
+    #[test]
+    fn minimap_uv_bounds_stay_ordered_and_clamped_under_extreme_pan() {
+        let vp = Vec2::new(1200.0, 800.0);
+        for zoom in [1.0f32, 2.0, 4.0, 16.0] {
+            for pan in [Vec2::ZERO, Vec2::new(10.0, -10.0), Vec2::new(-3.0, 7.0)] {
+                let (min, max) = pick_minimap_uv_bounds(vp, 6000, 4000, zoom, pan);
+                assert!(min.x <= max.x && min.y <= max.y, "zoom={zoom} pan={pan:?}");
+                assert!((0.0..=1.0).contains(&min.x) && (0.0..=1.0).contains(&max.x));
+                assert!((0.0..=1.0).contains(&min.y) && (0.0..=1.0).contains(&max.y));
+            }
+        }
+        // At fit zoom with no pan the whole frame is visible.
+        let (min, max) = pick_minimap_uv_bounds(vp, 6000, 4000, 1.0, Vec2::ZERO);
+        assert!(min.x.abs() < 1e-4 && min.y.abs() < 1e-4);
+        assert!((max.x - 1.0).abs() < 1e-4 && (max.y - 1.0).abs() < 1e-4);
+
+        // Zooming in shrinks the visible span on both axes.
+        let (z2min, z2max) = pick_minimap_uv_bounds(vp, 6000, 4000, 2.0, Vec2::ZERO);
+        assert!(z2max.x - z2min.x < max.x - min.x);
+        assert!(z2max.y - z2min.y < max.y - min.y);
+    }
+
+    #[test]
+    fn minimap_geometry_anchors_bottom_right_with_padding() {
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        assert!(compute_minimap_geometry(bounds, 6000, 0, 14.0).is_none());
+        let short = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 159.0));
+        assert!(compute_minimap_geometry(short, 6000, 4000, 14.0).is_none());
+
+        let (card, inner) = compute_minimap_geometry(bounds, 6000, 4000, 64.0).unwrap();
+        assert!((card.right() - (bounds.right() - 14.0)).abs() < 1e-4);
+        assert!((card.bottom() - (bounds.bottom() - 64.0)).abs() < 1e-4);
+        // Inner rect is the card shrunk by the 5px padding on every side.
+        assert!((inner.width() - (card.width() - 10.0)).abs() < 1e-4);
+        assert!((inner.height() - (card.height() - 10.0)).abs() < 1e-4);
+        // Landscape image -> landscape minimap (aspect preserved by fit).
+        assert!(inner.width() > inner.height());
+    }
 }

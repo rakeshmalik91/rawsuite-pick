@@ -977,4 +977,356 @@ mod tests {
         assert!(thumbnail.source_kind.starts_with("Video thumbnail"));
         assert!(thumbnail.rgba[0] > thumbnail.rgba[1]);
     }
+
+    fn solid_rgba(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..(w * h) {
+            out.extend_from_slice(&px);
+        }
+        out
+    }
+
+    fn rgba_image(w: u32, h: u32, pixels: &[[u8; 4]]) -> RgbaImage {
+        assert_eq!(pixels.len(), (w * h) as usize);
+        let mut raw = Vec::with_capacity(pixels.len() * 4);
+        for px in pixels {
+            raw.extend_from_slice(px);
+        }
+        RgbaImage::from_raw(w, h, raw).expect("valid test image")
+    }
+
+    #[test]
+    fn compute_stats_zero_and_short_buffers_return_zeroed_stats() {
+        for (w, h, len) in [(0, 0, 0), (0, 10, 0), (10, 0, 0), (4, 4, 10)] {
+            let stats = compute_stats(&vec![255u8; len], w, h);
+            assert_eq!(stats.max_bin, 1, "({w},{h},{len})");
+            assert_eq!(stats.r.iter().sum::<u32>(), 0);
+            assert_eq!(stats.luma.iter().sum::<u32>(), 0);
+            assert_eq!(stats.sharpness_score, 0.0);
+            assert_eq!(stats.highlight_clip_pct, 0.0);
+            assert_eq!(stats.shadow_clip_pct, 0.0);
+        }
+    }
+
+    #[test]
+    fn compute_stats_histograms_luma_weights_and_clip_thresholds() {
+        // 5 pixels exercising the >=253 highlight and <=2 shadow thresholds.
+        // Alpha is ignored by the stats (first pixel alpha=0 still counts).
+        let rgba = [
+            255, 255, 255, 0, // highlight clip
+            253, 10, 10, 255, // highlight clip (r == 253)
+            252, 252, 252, 255, // just below the highlight threshold
+            0, 0, 0, 255, // shadow clip
+            2, 2, 2, 255, // shadow clip (all channels <= 2)
+        ];
+        let stats = compute_stats(&rgba, 5, 1);
+        assert_eq!(stats.r[255], 1);
+        assert_eq!(stats.r[253], 1);
+        assert_eq!(stats.r[252], 1);
+        assert_eq!(stats.r[0], 1);
+        assert_eq!(stats.r[2], 1);
+        assert_eq!(stats.g[10], 1);
+        // Luma = (77R + 150G + 29B) >> 8: pure green 255 -> 149, blue -> 28.
+        assert_eq!(stats.luma[255], 1); // white
+        assert_eq!(stats.luma[252], 1); // 252 gray -> 252
+        assert_eq!(stats.luma[0], 1); // black
+        assert_eq!(stats.luma[2], 1); // 2 gray -> 2
+        assert!((stats.highlight_clip_pct - 40.0).abs() < 1e-4);
+        assert!((stats.shadow_clip_pct - 40.0).abs() < 1e-4);
+        assert_eq!(stats.max_bin, 1, "every occupied bin has exactly one sample");
+
+        // Pure primaries pin the exact integer luma weights.
+        let red = compute_stats(&[255, 0, 0, 255], 1, 1);
+        assert_eq!(red.luma[76], 1);
+        let green = compute_stats(&[0, 255, 0, 255], 1, 1);
+        assert_eq!(green.luma[149], 1);
+        let blue = compute_stats(&[0, 0, 255, 255], 1, 1);
+        assert_eq!(blue.luma[28], 1);
+        // Single-channel extremes: red 255 alone is a highlight clip but not
+        // a shadow clip; black is the opposite.
+        assert_eq!(red.highlight_clip_pct, 100.0);
+        assert_eq!(red.shadow_clip_pct, 0.0);
+        assert_eq!(blue.shadow_clip_pct, 0.0);
+    }
+
+    #[test]
+    fn laplacian_sharpness_is_zero_for_flat_and_tiny_and_positive_for_edges() {
+        let flat_small = solid_rgba(8, 8, [128, 128, 128, 255]);
+        assert_eq!(compute_stats(&flat_small, 8, 8).sharpness_score, 0.0);
+
+        let flat = solid_rgba(64, 64, [128, 128, 128, 255]);
+        assert_eq!(compute_stats(&flat, 64, 64).sharpness_score, 0.0);
+
+        // 1px checkerboard maximizes Laplacian energy.
+        let mut checker = Vec::with_capacity(64 * 64 * 4);
+        for y in 0..64 {
+            for x in 0..64 {
+                let v = if (x + y) % 2 == 0 { 0u8 } else { 255u8 };
+                checker.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let stats = compute_stats(&checker, 64, 64);
+        assert!(stats.sharpness_score > 50.0, "got {}", stats.sharpness_score);
+        assert!(stats.sharpness_score <= 100.0);
+        assert_eq!(compute_laplacian_sharpness(&checker, 8, 64), 0.0);
+        assert_eq!(compute_laplacian_sharpness(&checker, 64, 8), 0.0);
+    }
+
+    #[test]
+    fn apply_orientation_rgba_maps_every_orientation() {
+        // Distinct reds: A B / C D in row-major order.
+        let (a, b, c, d) = (
+            [10u8, 0, 0, 255],
+            [20, 0, 0, 255],
+            [30, 0, 0, 255],
+            [40, 0, 0, 255],
+        );
+        let src = || rgba_image(2, 2, &[a, b, c, d]);
+        let red = |img: &RgbaImage, x: u32, y: u32| img.get_pixel(x, y)[0];
+
+        let out = apply_orientation_rgba(src(), Orientation::Normal);
+        assert_eq!([red(&out, 0, 0), red(&out, 1, 0), red(&out, 0, 1), red(&out, 1, 1)], [10, 20, 30, 40]);
+
+        let out = apply_orientation_rgba(src(), Orientation::FlipHorizontal);
+        assert_eq!([red(&out, 0, 0), red(&out, 1, 0), red(&out, 0, 1), red(&out, 1, 1)], [20, 10, 40, 30]);
+
+        let out = apply_orientation_rgba(src(), Orientation::Rotate180);
+        assert_eq!([red(&out, 0, 0), red(&out, 1, 0), red(&out, 0, 1), red(&out, 1, 1)], [40, 30, 20, 10]);
+
+        let out = apply_orientation_rgba(src(), Orientation::FlipVertical);
+        assert_eq!([red(&out, 0, 0), red(&out, 1, 0), red(&out, 0, 1), red(&out, 1, 1)], [30, 40, 10, 20]);
+
+        let out = apply_orientation_rgba(src(), Orientation::Transpose);
+        assert_eq!([red(&out, 0, 0), red(&out, 1, 0), red(&out, 0, 1), red(&out, 1, 1)], [10, 30, 20, 40]);
+
+        let out = apply_orientation_rgba(src(), Orientation::Rotate90);
+        assert_eq!([red(&out, 0, 0), red(&out, 1, 0), red(&out, 0, 1), red(&out, 1, 1)], [30, 10, 40, 20]);
+
+        let out = apply_orientation_rgba(src(), Orientation::Transverse);
+        assert_eq!([red(&out, 0, 0), red(&out, 1, 0), red(&out, 0, 1), red(&out, 1, 1)], [40, 20, 30, 10]);
+
+        let out = apply_orientation_rgba(src(), Orientation::Rotate270);
+        assert_eq!([red(&out, 0, 0), red(&out, 1, 0), red(&out, 0, 1), red(&out, 1, 1)], [20, 40, 10, 30]);
+    }
+
+    #[test]
+    fn apply_orientation_rgba_swaps_dimensions_for_transpose_family() {
+        let wide = || rgba_image(3, 2, &[[1, 0, 0, 255]; 6]);
+        for orientation in [
+            Orientation::Transpose,
+            Orientation::Rotate90,
+            Orientation::Transverse,
+            Orientation::Rotate270,
+        ] {
+            let out = apply_orientation_rgba(wide(), orientation);
+            assert_eq!((out.width(), out.height()), (2, 3), "{orientation:?}");
+            assert_eq!(rotated_dims(3, 2, orientation), (2, 3));
+        }
+        for orientation in [
+            Orientation::Normal,
+            Orientation::FlipHorizontal,
+            Orientation::Rotate180,
+            Orientation::FlipVertical,
+        ] {
+            let out = apply_orientation_rgba(wide(), orientation);
+            assert_eq!((out.width(), out.height()), (3, 2), "{orientation:?}");
+            assert_eq!(rotated_dims(3, 2, orientation), (3, 2));
+        }
+        assert_eq!(rotated_dims(0, 0, Orientation::Rotate90), (0, 0));
+    }
+
+    #[test]
+    fn channel_expansion_helpers_are_exact_and_drop_partials() {
+        assert_eq!(rgb_to_rgba(&[]), Vec::<u8>::new());
+        assert_eq!(rgb_to_rgba(&[1, 2, 3]), vec![1, 2, 3, 255]);
+        assert_eq!(
+            rgb_to_rgba(&[1, 2, 3, 4, 5, 6, 7]),
+            vec![1, 2, 3, 255, 4, 5, 6, 255],
+            "trailing partial pixel is dropped"
+        );
+
+        assert_eq!(luma_to_rgba(&[]), Vec::<u8>::new());
+        assert_eq!(luma_to_rgba(&[9, 200]), vec![9, 9, 9, 255, 200, 200, 200, 255]);
+
+        assert_eq!(lumaa_to_rgba(&[]), Vec::<u8>::new());
+        assert_eq!(lumaa_to_rgba(&[9, 128, 200, 64]), vec![9, 9, 9, 128, 200, 200, 200, 64]);
+        assert_eq!(lumaa_to_rgba(&[9]), Vec::<u8>::new(), "partial pixel dropped");
+    }
+
+    #[test]
+    fn fast_thumb_downsample_preserves_solid_color_and_minimum_size() {
+        let src = rgba_image(8, 8, &[[10, 20, 30, 255]; 64]);
+        let small = fast_thumb_downsample_rgba(&src, 4, 2);
+        assert_eq!((small.width(), small.height()), (4, 2));
+        assert!(small.as_raw().as_chunks::<4>().0.iter().all(|px| px == &[10, 20, 30, 255]));
+
+        // Zero destination dims clamp to 1x1 rather than panicking.
+        let tiny = fast_thumb_downsample_rgba(&src, 0, 0);
+        assert_eq!((tiny.width(), tiny.height()), (1, 1));
+        assert_eq!(tiny.get_pixel(0, 0).0, [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn simd_resize_rgba_produces_requested_dims_and_solid_color() {
+        let src = rgba_image(4, 4, &[[200, 100, 50, 255]; 16]);
+        let grown = simd_resize_rgba(src.clone(), 8, 3, true).expect("resize");
+        assert_eq!((grown.width(), grown.height()), (8, 3));
+        assert!(grown.as_raw().as_chunks::<4>().0.iter().all(|px| px == &[200, 100, 50, 255]));
+
+        let shrunk = simd_resize_rgba(src, 1, 1, false).expect("resize to 1x1");
+        assert_eq!((shrunk.width(), shrunk.height()), (1, 1));
+        assert_eq!(shrunk.get_pixel(0, 0).0, [200, 100, 50, 255]);
+    }
+
+    fn encode_jpeg(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut encoder = JpegEncoder::new_with_quality(&mut buf, 92);
+        encoder
+            .encode(rgb, w, h, ExtendedColorType::Rgb8)
+            .expect("encode test jpeg");
+        buf.into_inner()
+    }
+
+    #[test]
+    fn decode_jpeg_bytes_rgba_cancel_flag_short_circuits_before_parsing() {
+        let cancelled = Arc::new(AtomicBool::new(true));
+        let err = decode_jpeg_bytes_rgba(b"garbage, not a jpeg", Some(&cancelled))
+            .expect_err("preset cancel flag must abort");
+        assert_eq!(err, "Cancelled");
+
+        let clear = Arc::new(AtomicBool::new(false));
+        assert!(decode_jpeg_bytes_rgba(b"garbage, not a jpeg", Some(&clear)).is_err());
+    }
+
+    #[test]
+    fn decode_jpeg_bytes_rgba_decodes_color_jpeg_and_rejects_garbage() {
+        let rgb = solid_rgba(4, 3, [220, 10, 10, 255])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|px| [px[0], px[1], px[2]])
+            .collect::<Vec<u8>>();
+        let jpeg = encode_jpeg(4, 3, &rgb);
+        let (img, w, h) = decode_jpeg_bytes_rgba(&jpeg, None).expect("decode color jpeg");
+        assert_eq!((w, h), (4, 3));
+        assert_eq!(img.as_raw().len(), 4 * 3 * 4);
+        let px = img.get_pixel(0, 0).0;
+        assert!(px[0] > 150 && px[1] < 100 && px[2] < 100, "red px: {px:?}");
+        assert_eq!(px[3], 255);
+
+        assert!(decode_jpeg_bytes_rgba(&[], None).is_err());
+        assert!(decode_jpeg_bytes_rgba(b"\xFF\xD8\xFF truncated", None).is_err());
+    }
+
+    #[test]
+    fn decode_jpeg_bytes_rgba_decodes_grayscale_jpeg() {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut encoder = JpegEncoder::new_with_quality(&mut buf, 92);
+        encoder
+            .encode(&[128u8; 16], 4, 4, ExtendedColorType::L8)
+            .expect("encode luma jpeg");
+        let jpeg = buf.into_inner();
+        let (img, w, h) = decode_jpeg_bytes_rgba(&jpeg, None).expect("decode luma jpeg");
+        assert_eq!((w, h), (4, 4));
+        let px = img.get_pixel(0, 0).0;
+        assert_eq!(px[0], px[1]);
+        assert_eq!(px[1], px[2]);
+        assert!((128i32 - px[0] as i32).abs() <= 4, "gray px: {px:?}");
+    }
+
+    #[test]
+    fn detect_jpeg_orientation_reads_embedded_exif_orientation() {
+        let dir = std::env::temp_dir().join(format!(
+            "rawsuite_pick_detect_orient_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("oriented.jpg");
+        let rgba = solid_rgba(4, 4, [90, 90, 90, 255]);
+        crate::export::export_image(&rgba, 4, 4, crate::export::ExportFormat::Jpeg { quality: 90 }, &path)
+            .unwrap();
+
+        let plain_bytes = std::fs::read(&path).unwrap();
+        assert_eq!(detect_jpeg_orientation(&plain_bytes), Orientation::Normal);
+
+        // Embed Orientation=6 (Rotate90) and re-read.
+        let mut writer = exif::experimental::Writer::new();
+        let field = exif::Field {
+            tag: exif::Tag::Orientation,
+            ifd_num: exif::In::PRIMARY,
+            value: exif::Value::Short(vec![6]),
+        };
+        writer.push_field(&field);
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        writer.write(&mut cursor, false).unwrap();
+        crate::export::embed_exif_bytes(&path, &cursor.into_inner()).unwrap();
+
+        let oriented_bytes = std::fs::read(&path).unwrap();
+        assert_eq!(detect_jpeg_orientation(&oriented_bytes), Orientation::Rotate90);
+        assert_eq!(detect_jpeg_orientation(b"garbage"), Orientation::Normal);
+        assert_eq!(detect_jpeg_orientation(&[]), Orientation::Normal);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_thumb_roundtrip_and_corrupt_cache_rejection() {
+        let dir = std::env::temp_dir().join(format!(
+            "rawsuite_pick_diskthumb_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src_path = dir.join("photo.jpg");
+        let rgba = solid_rgba(4, 4, [190, 40, 40, 255]);
+
+        assert_eq!(
+            thumb_cache_path(&dir, "fp1"),
+            dir.join("fp1.scj")
+        );
+
+        write_disk_thumb(&dir, "fp1", 4, 4, 8, 8, &rgba).expect("write disk thumb");
+        let frame = try_read_disk_thumb(&dir, "fp1", &src_path, Instant::now())
+            .expect("disk thumb roundtrip");
+        assert_eq!((frame.width, frame.height), (4, 4));
+        assert_eq!((frame.source_width, frame.source_height), (8, 8));
+        assert_eq!(frame.tier, DecodeTier::Thumbnail);
+        assert_eq!(frame.source_kind, "Disk Thumb Cache");
+        assert_eq!(frame.path, src_path);
+        let px = &frame.rgba[0..4];
+        assert!(px[0] > 120 && px[1] < 110, "approx red preserved: {px:?}");
+
+        // Cache miss returns None.
+        assert!(try_read_disk_thumb(&dir, "nope", &src_path, Instant::now()).is_none());
+
+        // Corrupt magic is rejected.
+        let mut corrupt = THUMB_JPEG_MAGIC;
+        corrupt[0] = b'X';
+        let mut bytes = corrupt.to_vec();
+        bytes.extend_from_slice(&4u32.to_le_bytes());
+        bytes.extend_from_slice(&4u32.to_le_bytes());
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        std::fs::write(dir.join("bad.scj"), &bytes).unwrap();
+        assert!(try_read_disk_thumb(&dir, "bad", &src_path, Instant::now()).is_none());
+
+        // Oversized declared dimensions (>1024) are rejected before decoding.
+        let mut big = THUMB_JPEG_MAGIC.to_vec();
+        big.extend_from_slice(&2000u32.to_le_bytes());
+        big.extend_from_slice(&4u32.to_le_bytes());
+        big.extend_from_slice(&8u32.to_le_bytes());
+        big.extend_from_slice(&8u32.to_le_bytes());
+        std::fs::write(dir.join("big.scj"), &big).unwrap();
+        assert!(try_read_disk_thumb(&dir, "big", &src_path, Instant::now()).is_none());
+
+        // Truncated header (< 20 bytes) is rejected.
+        std::fs::write(dir.join("tiny.scj"), b"SCJ1\x04").unwrap();
+        assert!(try_read_disk_thumb(&dir, "tiny", &src_path, Instant::now()).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -46,9 +46,10 @@ fn scan_test_images_finds_raw_and_standard() {
 #[test]
 fn raw_embedded_jpeg_seek_extraction_fast_thumb_and_largest() {
     let dir = test_images_dir();
-    if !dir.is_dir() {
-        return;
-    }
+    assert!(
+        dir.is_dir(),
+        "expected resources/test-images directory to exist (run git lfs pull)"
+    );
     let entries = scan_folder_fast(&dir, false);
     let mut embedded_checked = 0usize;
     for entry in entries.iter().filter(|e| e.is_raw) {
@@ -152,9 +153,10 @@ fn decode_raw_jpeg_pano_and_png_successfully() {
 #[test]
 fn session_last_selected_file_roundtrip_persists_across_reloads() {
     let dir = test_images_dir();
-    if !dir.is_dir() {
-        return;
-    }
+    assert!(
+        dir.is_dir(),
+        "expected resources/test-images directory to exist (run git lfs pull)"
+    );
     let tmp_root = std::env::temp_dir().join(format!("rawsuite_pick_sess_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_root);
     let paths = AppPaths {
@@ -198,9 +200,10 @@ fn session_last_selected_file_roundtrip_persists_across_reloads() {
 #[test]
 fn trash_target_collection_and_empty_move_are_safe() {
     let dir = test_images_dir();
-    if !dir.is_dir() {
-        return;
-    }
+    assert!(
+        dir.is_dir(),
+        "expected resources/test-images directory to exist (run git lfs pull)"
+    );
     let mut entries = scan_folder_fast(&dir, false);
     entries[0].flag = CullFlag::Picked;
     entries[1].flag = CullFlag::Rejected;
@@ -365,9 +368,10 @@ fn compute_stats_detects_sharp_edges_and_clipping() {
 #[test]
 fn decode_all_test_images_preview_and_one_full_raw() {
     let dir = test_images_dir();
-    if !dir.is_dir() {
-        return;
-    }
+    assert!(
+        dir.is_dir(),
+        "expected resources/test-images directory to exist (run git lfs pull)"
+    );
     let t0 = std::time::Instant::now();
     let entries = scan_folder_fast(&dir, false);
     let scan_ms = t0.elapsed().as_secs_f32() * 1000.0;

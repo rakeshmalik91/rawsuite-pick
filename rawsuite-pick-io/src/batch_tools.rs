@@ -346,4 +346,320 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    fn unique_batch_dir(tag: &str) -> PathBuf {
+        let tmp = std::env::temp_dir().join(format!(
+            "rawsuite_pick_batch_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        tmp
+    }
+
+    #[test]
+    fn strip_seq_prefix_only_strips_four_plus_digit_prefixes() {
+        assert_eq!(strip_seq_prefix("0001_DSC0001"), "DSC0001");
+        assert_eq!(strip_seq_prefix("00001_DSC"), "DSC");
+        assert_eq!(strip_seq_prefix("12345_X"), "X");
+        // Too short, non-numeric, missing underscore, or empty rest: unchanged.
+        assert_eq!(strip_seq_prefix("123_DSC"), "123_DSC");
+        assert_eq!(strip_seq_prefix("abcd_DSC"), "abcd_DSC");
+        assert_eq!(strip_seq_prefix("0001DSC"), "0001DSC");
+        assert_eq!(strip_seq_prefix("0001_"), "0001_");
+        assert_eq!(strip_seq_prefix("DSC0001"), "DSC0001");
+        assert_eq!(strip_seq_prefix(""), "");
+        // Only the first underscore delimits the sequence prefix.
+        assert_eq!(strip_seq_prefix("0002_A_B_C"), "A_B_C");
+    }
+
+    #[test]
+    fn keep_priority_orders_flag_then_rating_then_copy_penalty() {
+        let dir = Path::new("D:/photos");
+        let sized = |name: &str, flag, rating| {
+            let mut e = entry_with_capture(0, dir, name, None, 0, 1);
+            e.flag = flag;
+            e.rating = rating;
+            e
+        };
+        let picked = sized("a.arw", CullFlag::Picked, 0);
+        let unmarked5 = sized("a.arw", CullFlag::Unmarked, 5);
+        let unmarked9 = sized("a.arw", CullFlag::Unmarked, 9);
+        let rejected5_copy = sized("a copy.arw", CullFlag::Rejected, 5);
+
+        assert!(keep_priority(&picked) < keep_priority(&unmarked5));
+        assert!(keep_priority(&unmarked5) < keep_priority(&rejected5_copy));
+        // Ratings above 5 saturate at the 5-star rank.
+        assert_eq!(keep_priority(&unmarked5), keep_priority(&unmarked9));
+
+        // Copy penalty: " (n)" suffix or a case-insensitive "copy" substring.
+        let plain = sized("DSC1.arw", CullFlag::Unmarked, 0);
+        let paren = sized("DSC1 (2).arw", CullFlag::Unmarked, 0);
+        let copy = sized("DSC1 COPY.arw", CullFlag::Unmarked, 0);
+        assert_eq!(keep_priority(&plain).2, 0);
+        assert_eq!(keep_priority(&paren).2, 1);
+        assert_eq!(keep_priority(&copy).2, 1);
+    }
+
+    #[test]
+    fn plan_renames_empty_input_and_already_sequenced_names() {
+        assert!(plan_date_taken_renames(&[]).is_empty());
+
+        let dir = Path::new("D:/photos");
+        // Already correctly sequenced as the first capture: no plan entry.
+        let already = vec![entry_with_capture(
+            1,
+            dir,
+            "0001_DSC0001.ARW",
+            Some("2026-11-20 10:00:00"),
+            100,
+            5,
+        )];
+        assert!(plan_date_taken_renames(&already).is_empty());
+
+        // Re-running over previously renamed files strips the old prefix.
+        let rerun = vec![
+            entry_with_capture(
+                1,
+                dir,
+                "0002_DSC0001.ARW",
+                Some("2026-11-20 10:00:00"),
+                100,
+                5,
+            ),
+            entry_with_capture(
+                2,
+                dir,
+                "0001_DSC0002.ARW",
+                Some("2026-11-20 11:00:00"),
+                100,
+                5,
+            ),
+        ];
+        let plan = plan_date_taken_renames(&rerun);
+        assert_eq!(plan.len(), 2);
+        assert_eq!(
+            plan[0],
+            (
+                dir.join("0002_DSC0001.ARW"),
+                dir.join("0001_DSC0001.ARW")
+            )
+        );
+        assert_eq!(
+            plan[1],
+            (
+                dir.join("0001_DSC0002.ARW"),
+                dir.join("0002_DSC0002.ARW")
+            )
+        );
+    }
+
+    #[test]
+    fn plan_renames_orders_dated_before_undated_then_mtime_then_name() {
+        let dir = Path::new("D:/photos");
+        let entries = vec![
+            // No EXIF capture time: sorts after every dated entry ("~" prefix).
+            entry_with_capture(1, dir, "undated_late.arw", None, 900, 5),
+            entry_with_capture(2, dir, "undated_early.arw", None, 100, 5),
+            entry_with_capture(
+                3,
+                dir,
+                "b_dated.arw",
+                Some("2026-11-20 10:00:00"),
+                500,
+                5,
+            ),
+            entry_with_capture(
+                4,
+                dir,
+                "a_dated.arw",
+                Some("2026-11-20 10:00:00"),
+                500,
+                5,
+            ),
+        ];
+        let plan = plan_date_taken_renames(&entries);
+        let targets: Vec<String> = plan
+            .iter()
+            .map(|(_, dst)| dst.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        // Same capture second -> mtime tie -> undated by mtime; a_dated before
+        // b_dated on the filename tiebreak at equal mtime.
+        assert_eq!(
+            targets,
+            [
+                "0001_a_dated.arw",
+                "0002_b_dated.arw",
+                "0003_undated_early.arw",
+                "0004_undated_late.arw"
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_renames_handles_extensionless_and_widens_sequence_past_9999() {
+        let dir = Path::new("D:/photos");
+        let no_ext = vec![entry_with_capture(
+            1,
+            dir,
+            "IMG_0001",
+            Some("2026-11-20 10:00:00"),
+            100,
+            5,
+        )];
+        let plan = plan_date_taken_renames(&no_ext);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].1, dir.join("0001_IMG_0001"));
+
+        // 10,000 entries widen the zero-pad width to 5 digits.
+        let many: Vec<ImageEntry> = (0..10_000)
+            .map(|i| {
+                entry_with_capture(
+                    i as u64,
+                    dir,
+                    &format!("IMG_{i:04}.ARW"),
+                    Some(&format!("2026-11-20 10:{:02}:{:02}", (i / 60) % 60, i % 60)),
+                    i as u64,
+                    5,
+                )
+            })
+            .collect();
+        let plan = plan_date_taken_renames(&many);
+        assert_eq!(plan.len(), 10_000);
+        assert!(plan[0].1.to_string_lossy().contains("00001_IMG_"));
+        assert!(plan[9999].1.to_string_lossy().contains("10000_IMG_"));
+    }
+
+    #[test]
+    fn execute_rename_plan_empty_missing_and_existing_destination() {
+        assert_eq!(execute_rename_plan(&[]).unwrap(), Vec::new());
+
+        let tmp = unique_batch_dir("exec");
+        let src = tmp.join("DSC0001.ARW");
+        fs::write(&src, b"data").unwrap();
+
+        // Missing sources are skipped silently, not an error.
+        let plan = vec![(tmp.join("gone.ARW"), tmp.join("0001_gone.ARW"))];
+        let done = execute_rename_plan(&plan).expect("missing src skipped");
+        assert!(done.is_empty());
+
+        // Destination already exists on disk: Err, and the staged source is
+        // rolled back to its original name.
+        let blocker = tmp.join("0001_DSC0001.ARW");
+        fs::write(&blocker, b"blocker").unwrap();
+        let err = execute_rename_plan(&[(src.clone(), blocker.clone())])
+            .expect_err("existing destination must fail");
+        assert!(err.contains("Destination already exists"), "{err}");
+        assert!(src.is_file(), "source must be rolled back");
+        assert_eq!(fs::read(&src).unwrap(), b"data");
+        assert_eq!(fs::read(&blocker).unwrap(), b"blocker");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn execute_rename_plan_moves_xmp_sidecar_and_supports_cycles() {
+        let tmp = unique_batch_dir("exec_xmp");
+        let a = tmp.join("A.ARW");
+        let b = tmp.join("B.ARW");
+        fs::write(&a, b"aaaa").unwrap();
+        fs::write(&b, b"bbbb").unwrap();
+        fs::write(tmp.join("A.xmp"), b"<xmp/>").unwrap();
+
+        // Swap A<->B through the two-pass staging (impossible naive rename).
+        let plan = vec![(a.clone(), b.clone()), (b.clone(), a.clone())];
+        let done = execute_rename_plan(&plan).expect("swap renames");
+        assert_eq!(done.len(), 2);
+        assert_eq!(fs::read(&a).unwrap(), b"bbbb");
+        assert_eq!(fs::read(&b).unwrap(), b"aaaa");
+        // The sidecar followed A to its new name B.xmp.
+        assert!(tmp.join("B.xmp").is_file());
+        assert!(!tmp.join("A.xmp").exists());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn find_exact_duplicates_picks_keeper_by_flag_rating_and_name() {
+        let tmp = unique_batch_dir("dup_priority");
+        for name in ["zzz_copy.arw", "aaa.arw", "mmm.arw"] {
+            fs::write(tmp.join(name), b"identical-bytes-123456").unwrap();
+        }
+        let mut picked = entry_with_capture(1, &tmp, "zzz_copy.arw", None, 0, 22);
+        picked.flag = CullFlag::Picked;
+        let rated = entry_with_capture(2, &tmp, "aaa.arw", None, 0, 22);
+        let mut rated_e = rated.clone();
+        rated_e.rating = 4;
+        let plain = entry_with_capture(3, &tmp, "mmm.arw", None, 0, 22);
+
+        let res = find_exact_duplicates(&[rated, rated_e, plain, picked]);
+        assert_eq!(res.group_count, 1);
+        assert_eq!(res.kept_originals, 1);
+        assert_eq!(res.duplicate_paths.len(), 3);
+        // Flag priority beats both the rating and the "copy" filename penalty.
+        assert!(!res.duplicate_paths.contains(&tmp.join("zzz_copy.arw")));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn find_exact_duplicates_ignores_zero_size_missing_and_unique_files() {
+        let tmp = unique_batch_dir("dup_edge");
+        fs::write(tmp.join("empty1.arw"), b"").unwrap();
+        fs::write(tmp.join("empty2.arw"), b"").unwrap();
+        fs::write(tmp.join("unique.arw"), b"one-of-a-kind-content").unwrap();
+        // ghost.arw shares the size bucket but does not exist on disk.
+        let entries = vec![
+            entry_with_capture(1, &tmp, "empty1.arw", None, 0, 0),
+            entry_with_capture(2, &tmp, "empty2.arw", None, 0, 0),
+            entry_with_capture(3, &tmp, "unique.arw", None, 0, 21),
+            entry_with_capture(4, &tmp, "ghost.arw", None, 0, 21),
+        ];
+        let res = find_exact_duplicates(&entries);
+        assert_eq!(res.group_count, 0);
+        assert_eq!(res.kept_originals, 0);
+        assert!(res.duplicate_paths.is_empty());
+
+        assert!(find_exact_duplicates(&[]).group_count == 0);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn find_exact_duplicates_counts_multiple_groups() {
+        let tmp = unique_batch_dir("dup_groups");
+        fs::write(tmp.join("a1.arw"), b"group-a-bytes").unwrap();
+        fs::write(tmp.join("a2.arw"), b"group-a-bytes").unwrap();
+        fs::write(tmp.join("b1.arw"), b"group-b-bytes-xxxx").unwrap();
+        fs::write(tmp.join("b2.arw"), b"group-b-bytes-xxxx").unwrap();
+        let entries = vec![
+            entry_with_capture(1, &tmp, "a1.arw", None, 0, 13),
+            entry_with_capture(2, &tmp, "a2.arw", None, 0, 13),
+            entry_with_capture(3, &tmp, "b1.arw", None, 0, 18),
+            entry_with_capture(4, &tmp, "b2.arw", None, 0, 18),
+        ];
+        let res = find_exact_duplicates(&entries);
+        assert_eq!(res.group_count, 2);
+        assert_eq!(res.kept_originals, 2);
+        assert_eq!(res.duplicate_paths.len(), 2);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn hash_file_streaming_matches_blake3_and_handles_missing() {
+        let tmp = unique_batch_dir("hash");
+        let path = tmp.join("data.bin");
+        let content = vec![0xABu8; 200_000]; // > 64 KiB streaming buffer
+        fs::write(&path, &content).unwrap();
+        let expected = blake3::hash(&content);
+        assert_eq!(hash_file_streaming(&path), Some(expected));
+        assert_eq!(hash_file_streaming(&tmp.join("missing.bin")), None);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

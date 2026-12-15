@@ -283,6 +283,39 @@ fn flag_rank(flag: rawsuite_pick_core::model::CullFlag) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rawsuite_pick_core::model::CullFlag;
+
+    fn sort_entry(
+        name: &str,
+        flag: CullFlag,
+        rating: u8,
+        file_size: u64,
+        capture_time: Option<&str>,
+        subsec_ms: Option<u16>,
+    ) -> ImageEntry {
+        ImageEntry {
+            id: 0,
+            path: PathBuf::from(format!("D:/photos/{name}")),
+            file_name: name.to_string(),
+            extension_lower: "arw".to_string(),
+            is_raw: true,
+            is_video: false,
+            file_size,
+            modified_epoch_secs: 0,
+            exif: ExifSummary {
+                capture_time: capture_time.map(str::to_string),
+                capture_subsec_ms: subsec_ms,
+                ..Default::default()
+            },
+            exif_loaded: true,
+            flag,
+            rating,
+        }
+    }
+
+    fn names(entries: &[ImageEntry]) -> Vec<&str> {
+        entries.iter().map(|e| e.file_name.as_str()).collect()
+    }
 
     #[test]
     fn video_extensions_are_included_in_folder_navigation() {
@@ -295,5 +328,235 @@ mod tests {
             assert!(!is_raw_extension(extension));
         }
         assert!(!is_video_extension("jpg"));
+    }
+
+    #[test]
+    fn raw_and_standard_extensions_are_classified() {
+        for extension in [
+            "arw", "cr2", "cr3", "crw", "nef", "nrw", "raf", "orf", "ori", "rw2", "dng", "pef",
+            "srw", "erf", "rwl", "3fr", "fff", "iiq", "kdc", "mef", "mos", "mrw", "x3f",
+        ] {
+            assert!(is_raw_extension(extension), "{extension} must be RAW");
+            assert!(is_supported_extension(extension));
+            assert!(!is_video_extension(extension));
+        }
+        for extension in [
+            "jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif", "ico", "heic", "heif",
+        ] {
+            assert!(is_supported_extension(extension), "{extension} must be supported");
+            assert!(!is_raw_extension(extension));
+            assert!(!is_video_extension(extension));
+        }
+        for extension in ["", "txt", "xmp", "json", "cr2x", "jpg2"] {
+            assert!(!is_supported_extension(extension), "{extension:?} unsupported");
+            assert!(!is_raw_extension(extension));
+            assert!(!is_video_extension(extension));
+        }
+        // The helpers take already-lowercased extensions (scan lowercases);
+        // mixed case is intentionally not matched.
+        assert!(!is_supported_extension("JPG"));
+        assert!(!is_raw_extension("ARW"));
+    }
+
+    #[test]
+    fn parse_subsec_ms_scales_fraction_digits() {
+        assert_eq!(parse_subsec_ms("4"), Some(400));
+        assert_eq!(parse_subsec_ms("45"), Some(450));
+        assert_eq!(parse_subsec_ms("456"), Some(456));
+        assert_eq!(parse_subsec_ms("4567"), Some(456), "extra digits ignored");
+        assert_eq!(parse_subsec_ms("0"), Some(0));
+        assert_eq!(parse_subsec_ms("999"), Some(999));
+        assert_eq!(parse_subsec_ms(""), None);
+        assert_eq!(parse_subsec_ms("abc"), None);
+        assert_eq!(parse_subsec_ms(" 7 "), Some(700));
+        // Non-digit characters are skipped before taking up to 3 digits.
+        assert_eq!(parse_subsec_ms("1a2"), Some(120));
+    }
+
+    #[test]
+    fn clean_exif_string_trims_whitespace_and_quotes() {
+        assert_eq!(clean_exif_string("  SONY  "), "SONY");
+        assert_eq!(clean_exif_string("\"ILCE-7RM5\""), "ILCE-7RM5");
+        assert_eq!(clean_exif_string(" \" 85mm \" "), "85mm");
+        assert_eq!(clean_exif_string(""), "");
+        assert_eq!(clean_exif_string("\"\""), "");
+    }
+
+    #[test]
+    fn sort_by_filename_is_case_insensitive_with_path_tiebreak() {
+        let mut entries = vec![
+            sort_entry("b.ARW", CullFlag::Unmarked, 0, 0, None, None),
+            sort_entry("A.arw", CullFlag::Unmarked, 0, 0, None, None),
+            sort_entry("a.ARW", CullFlag::Unmarked, 0, 0, None, None),
+            sort_entry("C.arw", CullFlag::Unmarked, 0, 0, None, None),
+        ];
+        sort_entries(&mut entries, SortMode::FileName);
+        // "A.arw"/"a.ARW" fold equal; the path tiebreak orders uppercase first.
+        assert_eq!(names(&entries), ["A.arw", "a.ARW", "b.ARW", "C.arw"]);
+    }
+
+    #[test]
+    fn sort_by_capture_time_puts_missing_first_then_subsec_then_name() {
+        let mut entries = vec![
+            sort_entry(
+                "late.arw",
+                CullFlag::Unmarked,
+                0,
+                0,
+                Some("2026-10-17 09:00:00"),
+                Some(0),
+            ),
+            sort_entry("missing.arw", CullFlag::Unmarked, 0, 0, None, Some(500)),
+            sort_entry(
+                "early_sub.arw",
+                CullFlag::Unmarked,
+                0,
+                0,
+                Some("2026-10-17 08:00:00"),
+                Some(750),
+            ),
+            sort_entry(
+                "early.arw",
+                CullFlag::Unmarked,
+                0,
+                0,
+                Some("2026-10-17 08:00:00"),
+                Some(250),
+            ),
+            sort_entry(
+                "early_b.arw",
+                CullFlag::Unmarked,
+                0,
+                0,
+                Some("2026-10-17 08:00:00"),
+                Some(250),
+            ),
+        ];
+        sort_entries(&mut entries, SortMode::CaptureTime);
+        assert_eq!(
+            names(&entries),
+            ["missing.arw", "early.arw", "early_b.arw", "early_sub.arw", "late.arw"]
+        );
+    }
+
+    #[test]
+    fn sort_by_size_rating_and_flag_use_documented_tiebreaks() {
+        let mut by_size = vec![
+            sort_entry("small.arw", CullFlag::Unmarked, 0, 10, None, None),
+            sort_entry("big_b.arw", CullFlag::Unmarked, 0, 900, None, None),
+            sort_entry("big_a.arw", CullFlag::Unmarked, 0, 900, None, None),
+            sort_entry("mid.arw", CullFlag::Unmarked, 0, 100, None, None),
+        ];
+        sort_entries(&mut by_size, SortMode::FileSizeDesc);
+        assert_eq!(names(&by_size), ["big_a.arw", "big_b.arw", "mid.arw", "small.arw"]);
+
+        let mut by_rating = vec![
+            sort_entry("r1.arw", CullFlag::Unmarked, 1, 0, None, None),
+            sort_entry("r5_b.arw", CullFlag::Unmarked, 5, 0, None, None),
+            sort_entry("r5_a.arw", CullFlag::Unmarked, 5, 0, None, None),
+            sort_entry("r0.arw", CullFlag::Unmarked, 0, 0, None, None),
+        ];
+        sort_entries(&mut by_rating, SortMode::RatingDesc);
+        assert_eq!(names(&by_rating), ["r5_a.arw", "r5_b.arw", "r1.arw", "r0.arw"]);
+
+        // FlagStatus: Picked first, then Unmarked, then Rejected; within a
+        // flag, higher rating first, then filename.
+        let mut by_flag = vec![
+            sort_entry("rej5.arw", CullFlag::Rejected, 5, 0, None, None),
+            sort_entry("unm0.arw", CullFlag::Unmarked, 0, 0, None, None),
+            sort_entry("pick0.arw", CullFlag::Picked, 0, 0, None, None),
+            sort_entry("pick3.arw", CullFlag::Picked, 3, 0, None, None),
+            sort_entry("rej0.arw", CullFlag::Rejected, 0, 0, None, None),
+        ];
+        sort_entries(&mut by_flag, SortMode::FlagStatus);
+        assert_eq!(
+            names(&by_flag),
+            ["pick3.arw", "pick0.arw", "unm0.arw", "rej5.arw", "rej0.arw"]
+        );
+    }
+
+    fn unique_scan_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rawsuite_pick_scan_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn scan_folder_fast_filters_extensions_flags_kinds_and_recursion() {
+        let dir = unique_scan_dir("fast");
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(dir.join("B.ARW"), b"raw-bytes").unwrap();
+        std::fs::write(dir.join("a.jpg"), b"jpeg").unwrap();
+        std::fs::write(dir.join("clip.MP4"), b"movie").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"ignored").unwrap();
+        std::fs::write(dir.join("noext"), b"ignored").unwrap();
+        std::fs::write(sub.join("nested.cr2"), b"raw").unwrap();
+
+        // Non-recursive: only top-level supported files, filename-sorted
+        // (case-insensitive), ids reassigned sequentially after sorting.
+        let flat = scan_folder_fast(&dir, false);
+        assert_eq!(names(&flat), ["a.jpg", "B.ARW", "clip.MP4"]);
+        assert_eq!(flat.iter().map(|e| e.id).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(!flat[0].is_raw && !flat[0].is_video);
+        assert!(flat[1].is_raw && !flat[1].is_video);
+        assert_eq!(flat[1].extension_lower, "arw");
+        assert_eq!(flat[1].file_size, 9);
+        assert!(flat[2].is_video && !flat[2].is_raw);
+        assert!(flat.iter().all(|e| !e.exif_loaded && e.rating == 0));
+        assert!(flat.iter().all(|e| e.flag == CullFlag::Unmarked));
+
+        // Recursive: nested RAW file included in sorted position.
+        let recursive = scan_folder_fast(&dir, true);
+        assert_eq!(
+            names(&recursive),
+            ["a.jpg", "B.ARW", "clip.MP4", "nested.cr2"]
+        );
+        assert!(recursive[3].is_raw);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_folder_fast_on_missing_or_empty_dir_returns_no_entries() {
+        let missing = std::env::temp_dir().join(format!(
+            "rawsuite_pick_scan_missing_{}",
+            std::process::id()
+        ));
+        assert!(scan_folder_fast(&missing, false).is_empty());
+
+        let dir = unique_scan_dir("empty");
+        assert!(scan_folder_fast(&dir, true).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_exif_summary_for_video_and_missing_files_is_default() {
+        // Videos never get EXIF extraction, even when the file exists.
+        let dir = unique_scan_dir("exif");
+        let video = dir.join("clip.mp4");
+        std::fs::write(&video, b"not really a video").unwrap();
+        let summary = extract_exif_summary(&video, false);
+        assert_eq!(summary.capture_time, None);
+        assert_eq!(summary.camera_model, None);
+        assert_eq!(summary.orientation_tag, 0);
+
+        // Missing standard/RAW files yield an all-default summary.
+        for is_raw in [false, true] {
+            let summary = extract_exif_summary(&dir.join("gone.arw"), is_raw);
+            assert_eq!(summary.capture_time, None);
+            assert_eq!(summary.camera_model, None);
+            assert_eq!(summary.iso, None);
+            assert_eq!(summary.orientation_tag, 0);
+            assert!(summary.exif_fields.is_empty());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

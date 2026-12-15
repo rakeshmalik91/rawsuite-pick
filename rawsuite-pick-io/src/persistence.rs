@@ -229,6 +229,43 @@ impl Default for UserProfile {
     }
 }
 
+/// Searches explicit roots (each root's direct exe, then sibling
+/// `target/release` and `target/debug` builds) followed by PATH directories
+/// for the repository executable. Split out of `autodetect_rawsuite_app_path`
+/// so the search itself can be tested against temporary directories.
+fn find_rawsuite_executable(
+    repository: &str,
+    roots: &[PathBuf],
+    path_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        format!("{repository}.exe")
+    } else {
+        repository.to_string()
+    };
+
+    for root in roots {
+        for candidate in [
+            root.join(&exe_name),
+            root.join(repository).join("target/release").join(&exe_name),
+            root.join(repository).join("target/debug").join(&exe_name),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    for dir in path_dirs {
+        let candidate = dir.join(&exe_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
 /// Searches sibling project folders, executable directory, PATH, and standard install locations
 /// for a RawSuite executable.
 fn autodetect_rawsuite_app_path(repository: &str, _install_directory: &str) -> Option<PathBuf> {
@@ -255,25 +292,11 @@ fn autodetect_rawsuite_app_path(repository: &str, _install_directory: &str) -> O
         }
     }
 
-    for root in &roots {
-        for candidate in [
-            root.join(&exe_name),
-            root.join(repository).join("target/release").join(&exe_name),
-            root.join(repository).join("target/debug").join(&exe_name),
-        ] {
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(&exe_name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
+    let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path_var| std::env::split_paths(&path_var).collect())
+        .unwrap_or_default();
+    if let Some(found) = find_rawsuite_executable(repository, &roots, &path_dirs) {
+        return Some(found);
     }
 
     #[cfg(target_os = "windows")]
@@ -326,6 +349,15 @@ pub fn autodetect_rawsuite_starstacker_path() -> Option<PathBuf> {
     autodetect_rawsuite_app_path("rawsuite-starstacker", "RawSuiteStarStacker")
 }
 
+#[cfg(target_os = "windows")]
+fn lightroom_windows_candidates(root: &Path) -> Vec<PathBuf> {
+    vec![
+        root.join("Adobe/Adobe Lightroom Classic/Lightroom.exe"),
+        root.join("Adobe/Adobe Lightroom/lightroom.exe"),
+        root.join("Adobe/Adobe Lightroom CC/lightroom.exe"),
+    ]
+}
+
 /// Searches standard Adobe Lightroom Classic / Lightroom install locations.
 pub fn autodetect_lightroom_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
@@ -333,11 +365,7 @@ pub fn autodetect_lightroom_path() -> Option<PathBuf> {
         for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
             if let Some(base) = std::env::var_os(env_key) {
                 let root = PathBuf::from(base);
-                for candidate in [
-                    root.join("Adobe/Adobe Lightroom Classic/Lightroom.exe"),
-                    root.join("Adobe/Adobe Lightroom/lightroom.exe"),
-                    root.join("Adobe/Adobe Lightroom CC/lightroom.exe"),
-                ] {
+                for candidate in lightroom_windows_candidates(&root) {
                     if candidate.is_file() {
                         return Some(candidate);
                     }
@@ -363,6 +391,20 @@ pub fn autodetect_lightroom_path() -> Option<PathBuf> {
     None
 }
 
+#[cfg(target_os = "windows")]
+fn gimp_windows_candidates(root: &Path) -> Vec<PathBuf> {
+    vec![
+        root.join("GIMP 3/bin/gimp-3.exe"),
+        root.join("GIMP 3/bin/gimp.exe"),
+        root.join("GIMP 2/bin/gimp-2.10.exe"),
+        root.join("GIMP 2/bin/gimp-2.12.exe"),
+        root.join("Programs/GIMP 3/bin/gimp-3.exe"),
+        root.join("Programs/GIMP 2/bin/gimp-2.10.exe"),
+        root.join("Microsoft/WindowsApps/gimp-3.exe"),
+        root.join("Microsoft/WindowsApps/gimp.exe"),
+    ]
+}
+
 /// Searches standard GIMP install locations and PATH.
 pub fn autodetect_gimp_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
@@ -370,16 +412,7 @@ pub fn autodetect_gimp_path() -> Option<PathBuf> {
         for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
             if let Some(base) = std::env::var_os(env_key) {
                 let root = PathBuf::from(base);
-                for candidate in [
-                    root.join("GIMP 3/bin/gimp-3.exe"),
-                    root.join("GIMP 3/bin/gimp.exe"),
-                    root.join("GIMP 2/bin/gimp-2.10.exe"),
-                    root.join("GIMP 2/bin/gimp-2.12.exe"),
-                    root.join("Programs/GIMP 3/bin/gimp-3.exe"),
-                    root.join("Programs/GIMP 2/bin/gimp-2.10.exe"),
-                    root.join("Microsoft/WindowsApps/gimp-3.exe"),
-                    root.join("Microsoft/WindowsApps/gimp.exe"),
-                ] {
+                for candidate in gimp_windows_candidates(&root) {
                     if candidate.is_file() {
                         return Some(candidate);
                     }
@@ -1006,47 +1039,161 @@ mod tests {
         );
     }
 
-    #[test]
-    fn autodetect_rawsuite_develop_finds_sibling_release_if_present() {
-        let bin = if cfg!(windows) {
-            "rawsuite-develop.exe"
+    fn exe_name_for(repository: &str) -> String {
+        if cfg!(windows) {
+            format!("{repository}.exe")
         } else {
-            "rawsuite-develop"
-        };
-        let sibling = Path::new("../rawsuite-develop/target/release").join(bin);
-        if sibling.is_file() {
-            let detected = autodetect_rawsuite_develop_path();
-            assert!(
-                detected.is_some(),
-                "expected RawSuite: Develop to be auto-detected"
-            );
-            assert!(detected.unwrap().is_file());
+            repository.to_string()
         }
     }
 
-    #[test]
-    fn autodetect_rawsuite_starstacker_finds_sibling_release_if_present() {
-        let bin = if cfg!(windows) {
-            "rawsuite-starstacker.exe"
-        } else {
-            "rawsuite-starstacker"
-        };
-        let sibling = Path::new("../rawsuite-starstacker/target/release").join(bin);
-        if sibling.is_file() {
-            let detected = autodetect_rawsuite_starstacker_path();
-            assert!(
-                detected.is_some(),
-                "expected RawSuite - StarStacker to be auto-detected"
-            );
-            assert!(detected.unwrap().is_file());
-        }
+    fn unique_persistence_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rawsuite_pick_persist_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     #[test]
-    fn autodetect_gimp_path_returns_existing_file_when_present() {
+    fn find_rawsuite_executable_checks_direct_release_debug_then_path() {
+        let base = unique_persistence_dir("find_exe");
+        let exe = exe_name_for("rawsuite-develop");
+
+        // Nothing exists anywhere yet.
+        assert_eq!(
+            find_rawsuite_executable("rawsuite-develop", std::slice::from_ref(&base), &[]),
+            None
+        );
+
+        // Debug build only -> found as the debug candidate.
+        let debug_exe = base
+            .join("rawsuite-develop/target/debug")
+            .join(&exe);
+        fs::create_dir_all(debug_exe.parent().unwrap()).unwrap();
+        fs::write(&debug_exe, b"").unwrap();
+        assert_eq!(
+            find_rawsuite_executable("rawsuite-develop", std::slice::from_ref(&base), &[]),
+            Some(debug_exe.clone())
+        );
+
+        // Release build appears -> preferred over debug within the same root.
+        let release_exe = base
+            .join("rawsuite-develop/target/release")
+            .join(&exe);
+        fs::create_dir_all(release_exe.parent().unwrap()).unwrap();
+        fs::write(&release_exe, b"").unwrap();
+        assert_eq!(
+            find_rawsuite_executable("rawsuite-develop", std::slice::from_ref(&base), &[]),
+            Some(release_exe)
+        );
+
+        // A direct exe beside the root beats the sibling target builds.
+        // On Windows `rawsuite-develop.exe` and `rawsuite-develop/` can share `base`;
+        // on Unix they share the same path name, so place the direct exe in an earlier root.
+        let (direct_roots, direct_exe, direct_cleanup) = if cfg!(windows) {
+            (vec![base.clone()], base.join(&exe), None)
+        } else {
+            let dir = unique_persistence_dir("find_exe_direct");
+            let p = dir.join(&exe);
+            (vec![dir.clone(), base.clone()], p, Some(dir))
+        };
+        fs::write(&direct_exe, b"").unwrap();
+        assert_eq!(
+            find_rawsuite_executable("rawsuite-develop", &direct_roots, &[]),
+            Some(direct_exe)
+        );
+        if let Some(dir) = direct_cleanup {
+            let _ = fs::remove_dir_all(dir);
+        }
+
+        // PATH directories are only consulted after all roots miss.
+        let path_dir = unique_persistence_dir("find_exe_path");
+        let path_exe = path_dir.join(&exe);
+        fs::write(&path_exe, b"").unwrap();
+        let empty_root = unique_persistence_dir("find_exe_empty");
+        assert_eq!(
+            find_rawsuite_executable(
+                "rawsuite-develop",
+                std::slice::from_ref(&empty_root),
+                std::slice::from_ref(&path_dir),
+            ),
+            Some(path_exe)
+        );
+
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&path_dir);
+        let _ = fs::remove_dir_all(&empty_root);
+    }
+
+    #[test]
+    fn find_rawsuite_executable_respects_root_order() {
+        let first = unique_persistence_dir("find_order_first");
+        let second = unique_persistence_dir("find_order_second");
+        let exe = exe_name_for("rawsuite-starstacker");
+        fs::write(first.join(&exe), b"").unwrap();
+        fs::write(second.join(&exe), b"").unwrap();
+
+        assert_eq!(
+            find_rawsuite_executable(
+                "rawsuite-starstacker",
+                &[first.clone(), second.clone()],
+                &[]
+            ),
+            Some(first.join(&exe))
+        );
+        assert_eq!(
+            find_rawsuite_executable("rawsuite-starstacker", &[second.clone(), first.clone()], &[]),
+            Some(second.join(&exe))
+        );
+
+        let _ = fs::remove_dir_all(&first);
+        let _ = fs::remove_dir_all(&second);
+    }
+
+    #[test]
+    fn autodetect_results_point_at_existing_files_when_found() {
+        // Machine-dependent smoke invariant: detection may legitimately find
+        // nothing on a bare CI runner, but anything it returns must exist.
+        if let Some(path) = autodetect_rawsuite_develop_path() {
+            assert!(path.is_file(), "detected path must exist: {}", path.display());
+            assert!(path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy() == exe_name_for("rawsuite-develop")));
+        }
+        if let Some(path) = autodetect_rawsuite_starstacker_path() {
+            assert!(path.is_file(), "detected path must exist: {}", path.display());
+        }
         if let Some(path) = autodetect_gimp_path() {
             assert!(path.is_file(), "detected GIMP path should exist: {}", path.display());
         }
+        if let Some(path) = autodetect_lightroom_path() {
+            assert!(path.is_file(), "detected Lightroom path should exist: {}", path.display());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_editor_candidate_lists_cover_all_install_roots() {
+        let root = Path::new("C:/Program Files");
+        let gimp = gimp_windows_candidates(root);
+        assert_eq!(gimp.len(), 8);
+        assert_eq!(gimp[0], root.join("GIMP 3/bin/gimp-3.exe"));
+        assert_eq!(gimp[7], root.join("Microsoft/WindowsApps/gimp.exe"));
+        assert!(gimp.iter().all(|p| p.extension().is_some_and(|e| e == "exe")));
+
+        let lightroom = lightroom_windows_candidates(root);
+        assert_eq!(lightroom.len(), 3);
+        assert_eq!(
+            lightroom[0],
+            root.join("Adobe/Adobe Lightroom Classic/Lightroom.exe")
+        );
+        assert_eq!(lightroom[2], root.join("Adobe/Adobe Lightroom CC/lightroom.exe"));
     }
 
     #[test]
@@ -1208,5 +1355,280 @@ mod tests {
         assert_eq!(loaded_ai.last_grouping.unwrap().total_analyzed, 5);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    fn persistence_entry(dir: &Path, name: &str, flag: CullFlag, rating: u8) -> ImageEntry {
+        ImageEntry {
+            id: 0,
+            path: dir.join(name),
+            file_name: name.to_string(),
+            extension_lower: "arw".to_string(),
+            is_raw: true,
+            is_video: false,
+            file_size: 10,
+            modified_epoch_secs: 0,
+            exif: Default::default(),
+            exif_loaded: false,
+            flag,
+            rating,
+        }
+    }
+
+    #[test]
+    fn folder_session_empty_json_uses_all_defaults() {
+        let parsed: FolderSession = serde_json::from_str("{}").expect("empty session JSON");
+        assert!(parsed.folder.is_empty());
+        assert!(parsed.items.is_empty());
+        assert!(parsed.trash_history.is_empty());
+        assert!(parsed.auto_advance, "auto_advance must default to true");
+        assert_eq!(parsed.last_selected_file, None);
+    }
+
+    #[test]
+    fn apply_session_to_entries_applies_flags_and_clamps_rating() {
+        let mut session = FolderSession::default();
+        session.items.insert(
+            "picked.arw".to_string(),
+            SavedItemState {
+                flag: CullFlag::Picked,
+                rating: 9, // out-of-range legacy value must clamp to 5 stars
+            },
+        );
+        session.items.insert(
+            "rejected.arw".to_string(),
+            SavedItemState {
+                flag: CullFlag::Rejected,
+                rating: 0,
+            },
+        );
+
+        let dir = Path::new("D:/photos");
+        let mut entries = vec![
+            persistence_entry(dir, "picked.arw", CullFlag::Unmarked, 0),
+            persistence_entry(dir, "rejected.arw", CullFlag::Unmarked, 4),
+            persistence_entry(dir, "untouched.arw", CullFlag::Unmarked, 2),
+        ];
+        apply_session_to_entries(&session, &mut entries);
+
+        assert_eq!(entries[0].flag, CullFlag::Picked);
+        assert_eq!(entries[0].rating, 5, "rating 9 must clamp to the 5-star max");
+        assert_eq!(entries[1].flag, CullFlag::Rejected);
+        assert_eq!(entries[1].rating, 0);
+        // Entries absent from the session keep their scanned state.
+        assert_eq!(entries[2].flag, CullFlag::Unmarked);
+        assert_eq!(entries[2].rating, 2);
+
+        // An empty session changes nothing.
+        let mut plain = vec![persistence_entry(dir, "x.arw", CullFlag::Unmarked, 1)];
+        apply_session_to_entries(&FolderSession::default(), &mut plain);
+        assert_eq!(plain[0].rating, 1);
+    }
+
+    #[test]
+    fn export_xmp_sidecars_writes_only_marked_entries_with_expected_values() {
+        let dir = unique_persistence_dir("xmp_export");
+        let entries = vec![
+            persistence_entry(&dir, "picked.arw", CullFlag::Picked, 3),
+            persistence_entry(&dir, "rejected.arw", CullFlag::Rejected, 0),
+            persistence_entry(&dir, "rated.arw", CullFlag::Unmarked, 2),
+            persistence_entry(&dir, "plain.arw", CullFlag::Unmarked, 0),
+        ];
+        for entry in &entries {
+            fs::write(&entry.path, b"img").unwrap();
+        }
+
+        let written = export_xmp_sidecars(&entries).expect("xmp export");
+        assert_eq!(written, 3, "unmarked + unrated entries are skipped");
+
+        let picked_xmp = fs::read_to_string(dir.join("picked.xmp")).unwrap();
+        assert!(picked_xmp.contains("xmp:Rating=\"3\""), "{picked_xmp}");
+        assert!(picked_xmp.contains("xmp:Label=\"Green\""), "{picked_xmp}");
+        assert!(picked_xmp.contains("lr:pick=\"1\""), "{picked_xmp}");
+
+        let rejected_xmp = fs::read_to_string(dir.join("rejected.xmp")).unwrap();
+        assert!(rejected_xmp.contains("xmp:Rating=\"0\""), "{rejected_xmp}");
+        assert!(rejected_xmp.contains("xmp:Label=\"Red\""), "{rejected_xmp}");
+        assert!(rejected_xmp.contains("lr:pick=\"-1\""), "{rejected_xmp}");
+
+        let rated_xmp = fs::read_to_string(dir.join("rated.xmp")).unwrap();
+        assert!(rated_xmp.contains("xmp:Rating=\"2\""), "{rated_xmp}");
+        assert!(rated_xmp.contains("xmp:Label=\"\""), "{rated_xmp}");
+        assert!(rated_xmp.contains("lr:pick=\"0\""), "{rated_xmp}");
+
+        assert!(!dir.join("plain.xmp").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ai_cache_load_rejects_stale_version_and_corrupt_json() {
+        let base = unique_persistence_dir("ai_cache_gate");
+        let paths = AppPaths {
+            sessions_dir: base.join("sessions"),
+            thumb_cache_dir: base.join("thumbs"),
+        };
+        let folder = base.join("photos");
+        fs::create_dir_all(&folder).unwrap();
+        let cache_file = paths.ai_cache_file_for(&folder);
+
+        // Stale-version cache (with data) falls back to a fresh current cache.
+        fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
+        let mut stale = FolderAiCache {
+            version: AI_CACHE_VERSION - 1,
+            folder: folder.to_string_lossy().to_string(),
+            features: HashMap::new(),
+            last_grouping: None,
+        };
+        stale.features.insert(
+            "fp1".to_string(),
+            AiImageFeatures {
+                fingerprint: "fp1".to_string(),
+                dhash: 7,
+                embedding: vec![1.0],
+                subjects: Vec::new(),
+                eye_heads: Vec::new(),
+                breakdown: SharpnessBreakdown {
+                    eye_head_sharpness: None,
+                    subject_sharpness: None,
+                    af_point_sharpness: None,
+                    global_sharpness: 10.0,
+                    highlight_clip_pct: 0.0,
+                    af_inside_subject: false,
+                    priority: rawsuite_pick_core::SharpnessPriority::GlobalOnly,
+                    composite_score: 10.0,
+                },
+            },
+        );
+        fs::write(&cache_file, serde_json::to_string(&stale).unwrap()).unwrap();
+        let loaded = load_folder_ai_cache(&paths, &folder);
+        assert_eq!(loaded.version, AI_CACHE_VERSION);
+        assert!(loaded.features.is_empty(), "stale cache data must be discarded");
+        assert_eq!(loaded.folder, folder.to_string_lossy());
+
+        // Corrupt JSON also falls back to a fresh default cache.
+        fs::write(&cache_file, "{ not json !!").unwrap();
+        let loaded = load_folder_ai_cache(&paths, &folder);
+        assert_eq!(loaded.version, AI_CACHE_VERSION);
+        assert!(loaded.features.is_empty());
+
+        // Current-version cache round-trips through the sessions directory.
+        let fresh = FolderAiCache {
+            version: AI_CACHE_VERSION,
+            folder: folder.to_string_lossy().to_string(),
+            features: HashMap::new(),
+            last_grouping: Some(GroupingResult {
+                total_analyzed: 9,
+                grouped_images: 4,
+                ..Default::default()
+            }),
+        };
+        save_folder_ai_cache(&paths, &folder, &fresh).unwrap();
+        let loaded = load_folder_ai_cache(&paths, &folder);
+        assert_eq!(loaded.last_grouping.unwrap().total_analyzed, 9);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn session_and_ai_cache_file_names_are_deterministic_and_distinct() {
+        let paths = AppPaths {
+            sessions_dir: PathBuf::from("C:/sessions"),
+            thumb_cache_dir: PathBuf::from("C:/thumbs"),
+        };
+        let folder_a = Path::new("C:/photos/shoot-a");
+        let folder_b = Path::new("C:/photos/shoot-b");
+
+        let session_a = paths.session_file_for(folder_a);
+        let session_a_again = paths.session_file_for(folder_a);
+        let session_b = paths.session_file_for(folder_b);
+        let ai_a = paths.ai_cache_file_for(folder_a);
+
+        assert_eq!(session_a, session_a_again, "same folder -> same session file");
+        assert_ne!(session_a, session_b, "different folders -> different files");
+        assert_ne!(session_a, ai_a, "session and AI cache must not collide");
+        assert_eq!(session_a.parent(), Some(Path::new("C:/sessions")));
+        assert!(session_a.to_string_lossy().ends_with(".json"));
+        assert!(ai_a.to_string_lossy().ends_with(".ai.json"));
+
+        // The hashed stem is a 64-char blake3 hex digest.
+        let stem = session_a.file_stem().unwrap().to_string_lossy();
+        assert_eq!(stem.len(), 64);
+        assert!(stem.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn session_roundtrip_in_sessions_dir_preserves_trash_and_selection() {
+        let base = unique_persistence_dir("session_roundtrip");
+        let work_dir = base.join("photos");
+        fs::create_dir_all(&work_dir).unwrap();
+        let paths = AppPaths {
+            sessions_dir: base.join("sessions"),
+            thumb_cache_dir: base.join("thumbs"),
+        };
+
+        let entries = vec![
+            persistence_entry(&work_dir, "keep.arw", CullFlag::Picked, 4),
+            persistence_entry(&work_dir, "plain.arw", CullFlag::Unmarked, 0),
+        ];
+        let trash = vec![TrashLogEntry {
+            timestamp_utc_secs: 1_700_000_000,
+            reason: "test batch".to_string(),
+            moved_count: 2,
+            failed_count: 1,
+            sample_names: vec!["gone1.arw".to_string(), "gone2.arw".to_string()],
+        }];
+        save_folder_session(
+            &paths,
+            &work_dir,
+            &entries,
+            &trash,
+            false,
+            Some("keep.arw".to_string()),
+        )
+        .unwrap();
+
+        let loaded = load_folder_session(&paths, &work_dir);
+        assert_eq!(loaded.folder, work_dir.to_string_lossy());
+        assert!(!loaded.auto_advance);
+        assert_eq!(loaded.last_selected_file.as_deref(), Some("keep.arw"));
+        // Only the flagged entry is persisted; the plain one is omitted.
+        assert_eq!(loaded.items.len(), 1);
+        assert_eq!(loaded.items["keep.arw"].flag, CullFlag::Picked);
+        assert_eq!(loaded.items["keep.arw"].rating, 4);
+        assert_eq!(loaded.trash_history.len(), 1);
+        assert_eq!(loaded.trash_history[0].reason, "test batch");
+        assert_eq!(loaded.trash_history[0].moved_count, 2);
+        assert_eq!(loaded.trash_history[0].failed_count, 1);
+        assert_eq!(loaded.trash_history[0].sample_names.len(), 2);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn user_profile_empty_json_defaults_cover_grouping_and_editor_fields() {
+        let profile: UserProfile = serde_json::from_str("{}").expect("empty profile");
+        assert_eq!(profile.window_size, [1440.0, 920.0]);
+        assert!(profile.maximized);
+        assert!(profile.show_tab_bar && profile.show_inspector && profile.show_filmstrip);
+        assert_eq!(profile.folder_tree_width, 220.0);
+        assert_eq!(profile.inspector_width, 275.0);
+        assert_eq!(profile.view_mode, ViewMode::Loupe);
+        assert_eq!(profile.sort_mode, SortMode::FileName);
+        assert_eq!(
+            profile.grouping_mode,
+            GroupingMode::BurstAndVisualSimilarity
+        );
+        assert_eq!(profile.grouping_burst_gap_ms, 4000);
+        assert!(profile.grouping_pick_sharpest);
+        assert_eq!(profile.grouping_pick_count, 1);
+        assert_eq!(profile.grouping_sensitivity, SimilaritySensitivity::Balanced);
+        assert!((profile.grouping_custom_thresh - 0.90).abs() < 1e-6);
+        assert!(profile.grouping_include_ungrouped);
+        assert!(profile.auto_check_updates);
+        assert_eq!(profile.last_update_check_unix, 0);
+        assert_eq!(profile.associated_extensions, None);
+        assert_eq!(profile.export_settings, crate::export::ExportSettings::default());
+        // And the fully-defaulted profile equals Default::default().
+        assert_eq!(profile, UserProfile::default());
     }
 }

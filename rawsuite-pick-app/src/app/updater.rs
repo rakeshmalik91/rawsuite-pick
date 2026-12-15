@@ -529,6 +529,108 @@ mod tests {
     }
 
     #[test]
+    fn version_parts_ignores_suffixes_and_handles_degenerate_inputs() {
+        assert_eq!(version_parts("1.2.3-beta"), vec![1, 2, 3]);
+        assert_eq!(version_parts("v2"), vec![2]);
+        assert_eq!(version_parts("  v1.2  "), vec![1, 2]);
+        assert_eq!(version_parts("1..2"), vec![1, 0, 2]);
+        assert_eq!(version_parts(""), vec![0]);
+        assert_eq!(version_parts("v"), vec![0]);
+        assert_eq!(version_parts("2026.12.09.1"), vec![2026, 12, 9, 1]);
+    }
+
+    #[test]
+    fn is_newer_handles_missing_components_and_suffixes() {
+        assert!(!is_newer("1.0", "1.0.0"));
+        assert!(!is_newer("1.0.0", "1.0"));
+        assert!(is_newer("1.0.1", "1.0"));
+        assert!(!is_newer("", ""));
+        // Non-digit suffixes are ignored entirely: "-beta" does not order.
+        assert!(!is_newer("2026.12.09", "2026.12.09-beta"));
+        assert!(!is_newer("2026.12.09-beta", "2026.12.09"));
+    }
+
+    #[test]
+    fn now_unix_and_current_version_are_sane() {
+        assert!(now_unix() > 1_700_000_000, "system clock must be post-2023");
+        let current = current_version();
+        assert!(!current.is_empty());
+        assert!(
+            !is_newer(CURRENT_VERSION, &current),
+            "current_version must be >= the package version"
+        );
+        assert!(!version_parts(&current).is_empty());
+    }
+
+    fn release_json(releases: &[(&str, Option<&str>, bool)]) -> String {
+        let entries: Vec<serde_json::Value> = releases
+            .iter()
+            .map(|(tag, name, draft)| {
+                serde_json::json!({
+                    "tag_name": tag,
+                    "name": name,
+                    "html_url": format!("https://example.com/releases/{tag}"),
+                    "draft": draft,
+                    "assets": [
+                        {"name": "rawsuite-pick.msi", "browser_download_url": "https://example.com/a.msi"},
+                        {"name": "rawsuite-pick-win64.zip", "browser_download_url": "https://example.com/a.zip"},
+                    ],
+                })
+            })
+            .collect();
+        serde_json::to_string(&entries).unwrap()
+    }
+
+    #[test]
+    fn parse_latest_release_skips_drafts_and_strips_v_prefix() {
+        let body = release_json(&[
+            ("v2099.1.1", Some("Draft Future"), true),
+            ("v2026.12.09", Some("December Release"), false),
+            ("v2026.11.01", Some("Older"), false),
+        ]);
+        let release = parse_latest_release(&body).expect("parse releases");
+        assert_eq!(release.version, "2026.12.09");
+        assert_eq!(release.name, "December Release");
+        assert_eq!(release.page_url, "https://example.com/releases/v2026.12.09");
+        #[cfg(target_os = "windows")]
+        assert_eq!(release.msi_url.as_deref(), Some("https://example.com/a.msi"));
+        #[cfg(target_os = "windows")]
+        assert_eq!(release.zip_url.as_deref(), Some("https://example.com/a.zip"));
+    }
+
+    #[test]
+    fn parse_latest_release_name_fallback_and_tag_without_v() {
+        // Missing name falls back to the raw tag.
+        let body = release_json(&[("2026.12.09", None, false)]);
+        let release = parse_latest_release(&body).unwrap();
+        assert_eq!(release.version, "2026.12.09");
+        assert_eq!(release.name, "2026.12.09");
+
+        // Blank/whitespace name also falls back to the raw tag.
+        let body = release_json(&[("v1.2.3", Some("   "), false)]);
+        let release = parse_latest_release(&body).unwrap();
+        assert_eq!(release.version, "1.2.3");
+        assert_eq!(release.name, "v1.2.3");
+    }
+
+    #[test]
+    fn parse_latest_release_rejects_empty_draft_only_and_malformed_bodies() {
+        let err = parse_latest_release("[]").expect_err("empty list must fail");
+        assert!(err.contains("No published releases"), "{err}");
+
+        let drafts = release_json(&[("v1", None, true), ("v2", None, true)]);
+        let err = parse_latest_release(&drafts).expect_err("all drafts must fail");
+        assert!(err.contains("No published releases"), "{err}");
+
+        let err = parse_latest_release("this is not json").expect_err("malformed must fail");
+        assert!(err.contains("Could not parse releases"), "{err}");
+
+        // Missing required fields (assets) is a parse failure, not a panic.
+        let incomplete = r#"[{"tag_name":"v1","html_url":"https://example.com","draft":false}]"#;
+        assert!(parse_latest_release(incomplete).is_err());
+    }
+
+    #[test]
     #[ignore = "hits the network (and needs `gh auth` for private repos)"]
     fn fetch_latest_live() {
         let release = fetch_latest().expect("fetch_latest should find a published release");

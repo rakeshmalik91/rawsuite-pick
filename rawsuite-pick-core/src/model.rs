@@ -372,4 +372,244 @@ mod tests {
         assert_eq!(SortMode::FileName.label(), "Name");
         assert!(!TrashBatchKind::Duplicates.title().is_empty());
     }
+
+    #[test]
+    fn labels_cover_every_variant() {
+        assert_eq!(FilterMode::All.label(), "All");
+        assert_eq!(FilterMode::Picked.label(), "Flagged / Picks");
+        assert_eq!(FilterMode::Unmarked.label(), "Unmarked");
+        assert_eq!(FilterMode::Rejected.label(), "Rejected");
+        for min in 1..=4 {
+            assert_eq!(FilterMode::MinStars(min).label(), format!("{min}+ Stars"));
+        }
+        assert_eq!(FilterMode::MinStars(0).label(), "Rated");
+        assert_eq!(FilterMode::Grouped.label(), "Grouped");
+        assert_eq!(FilterMode::BestPerGroup.label(), "Best per Group");
+
+        assert_eq!(SortMode::CaptureTime.label(), "Capture Time");
+        assert_eq!(SortMode::FileSizeDesc.label(), "Size (Largest)");
+        assert_eq!(SortMode::RatingDesc.label(), "Rating (High -> Low)");
+        assert_eq!(SortMode::FlagStatus.label(), "Flag Status");
+
+        assert_eq!(DecodeTier::Thumbnail.label(), "Thumb");
+        assert_eq!(DecodeTier::Preview.label(), "Fast Preview");
+        assert_eq!(DecodeTier::FullRes.label(), "Full Res (1:1)");
+        assert_eq!(DecodeTier::FullRaw.label(), "Full RAW Demosaic");
+
+        assert_eq!(
+            TrashBatchKind::Rejected.title(),
+            "Move Rejected Images to Trash"
+        );
+        assert_eq!(
+            TrashBatchKind::PickedFlagged.title(),
+            "Move Flagged (Picked) Images to Trash"
+        );
+        assert_eq!(
+            TrashBatchKind::Unmarked.title(),
+            "Move Unmarked Images to Trash"
+        );
+        assert_eq!(
+            TrashBatchKind::CurrentOnly.title(),
+            "Move Current Image to Trash"
+        );
+        assert_eq!(TrashBatchKind::LowRated(2).title(), "Move Low-Rated Images to Trash");
+    }
+
+    #[test]
+    fn filter_mode_group_modes_match_everything_and_min_stars_zero_is_permissive() {
+        for flag in [CullFlag::Picked, CullFlag::Unmarked, CullFlag::Rejected] {
+            assert!(FilterMode::Grouped.matches(flag, 0));
+            assert!(FilterMode::BestPerGroup.matches(flag, 0));
+            assert!(FilterMode::MinStars(0).matches(flag, 0));
+        }
+        assert!(FilterMode::MinStars(1).matches(CullFlag::Unmarked, 1));
+        assert!(!FilterMode::MinStars(1).matches(CullFlag::Unmarked, 0));
+        assert!(!FilterMode::Picked.matches(CullFlag::Rejected, 5));
+        assert!(!FilterMode::Rejected.matches(CullFlag::Picked, 5));
+        assert!(!FilterMode::Unmarked.matches(CullFlag::Rejected, 5));
+    }
+
+    #[test]
+    fn orientation_from_u16_covers_all_tags_and_defaults_unknown_to_normal() {
+        assert_eq!(Orientation::from_u16(1), Orientation::Normal);
+        assert_eq!(Orientation::from_u16(2), Orientation::FlipHorizontal);
+        assert_eq!(Orientation::from_u16(3), Orientation::Rotate180);
+        assert_eq!(Orientation::from_u16(4), Orientation::FlipVertical);
+        assert_eq!(Orientation::from_u16(5), Orientation::Transpose);
+        assert_eq!(Orientation::from_u16(6), Orientation::Rotate90);
+        assert_eq!(Orientation::from_u16(7), Orientation::Transverse);
+        assert_eq!(Orientation::from_u16(8), Orientation::Rotate270);
+        for invalid in [0u16, 9, 255, u16::MAX] {
+            assert_eq!(Orientation::from_u16(invalid), Orientation::Normal);
+        }
+        assert_eq!(Orientation::default(), Orientation::Normal);
+    }
+
+    #[test]
+    fn decode_tier_ordering_is_thumbnail_preview_fullres_fullraw() {
+        assert!(DecodeTier::Thumbnail < DecodeTier::Preview);
+        assert!(DecodeTier::Preview < DecodeTier::FullRes);
+        assert!(DecodeTier::FullRes < DecodeTier::FullRaw);
+        let mut tiers = [
+            DecodeTier::FullRaw,
+            DecodeTier::Thumbnail,
+            DecodeTier::FullRes,
+            DecodeTier::Preview,
+        ];
+        tiers.sort();
+        assert_eq!(
+            tiers,
+            [
+                DecodeTier::Thumbnail,
+                DecodeTier::Preview,
+                DecodeTier::FullRes,
+                DecodeTier::FullRaw
+            ]
+        );
+    }
+
+    #[test]
+    fn enum_serde_roundtrips_and_view_mode_legacy_alias() {
+        for flag in [CullFlag::Picked, CullFlag::Unmarked, CullFlag::Rejected] {
+            let json = serde_json::to_string(&flag).unwrap();
+            assert_eq!(serde_json::from_str::<CullFlag>(&json).unwrap(), flag);
+        }
+        assert_eq!(CullFlag::default(), CullFlag::Unmarked);
+
+        for mode in [
+            ViewMode::Loupe,
+            ViewMode::Grid,
+            ViewMode::Compare,
+            ViewMode::MultiCompare,
+        ] {
+            let json = serde_json::to_string(&mode).unwrap();
+            assert_eq!(serde_json::from_str::<ViewMode>(&json).unwrap(), mode);
+        }
+        // Legacy serialized name must keep deserializing as MultiCompare.
+        assert_eq!(
+            serde_json::from_str::<ViewMode>(r#""SplitCompare""#).unwrap(),
+            ViewMode::MultiCompare
+        );
+        assert_eq!(ViewMode::default(), ViewMode::Loupe);
+
+        for filter in [
+            FilterMode::All,
+            FilterMode::MinStars(3),
+            FilterMode::MinStars(0),
+            FilterMode::BestPerGroup,
+        ] {
+            let json = serde_json::to_string(&filter).unwrap();
+            assert_eq!(serde_json::from_str::<FilterMode>(&json).unwrap(), filter);
+        }
+        assert_eq!(FilterMode::default(), FilterMode::All);
+
+        for sort in [
+            SortMode::FileName,
+            SortMode::CaptureTime,
+            SortMode::FileSizeDesc,
+            SortMode::RatingDesc,
+            SortMode::FlagStatus,
+        ] {
+            let json = serde_json::to_string(&sort).unwrap();
+            assert_eq!(serde_json::from_str::<SortMode>(&json).unwrap(), sort);
+        }
+        assert_eq!(SortMode::default(), SortMode::FileName);
+    }
+
+    #[test]
+    fn exif_summary_legacy_json_without_newer_fields_deserializes_with_defaults() {
+        // JSON persisted before capture_subsec_ms / focus_point / exif_fields existed.
+        let legacy = r#"{
+            "camera_make": "SONY",
+            "camera_model": "ILCE-7RM5",
+            "lens_model": null,
+            "focal_length_mm": 85.0,
+            "aperture_f": 1.4,
+            "shutter_speed": "1/250s",
+            "iso": 400,
+            "capture_time": "2026-10-17 08:54:14",
+            "orientation_tag": 6,
+            "raw_dimensions": [9504, 6336]
+        }"#;
+        let parsed: ExifSummary = serde_json::from_str(legacy).expect("legacy exif parse");
+        assert_eq!(parsed.camera_make.as_deref(), Some("SONY"));
+        assert_eq!(parsed.orientation_tag, 6);
+        assert_eq!(parsed.capture_subsec_ms, None);
+        assert_eq!(parsed.focus_point, None);
+        assert!(parsed.exif_fields.is_empty());
+
+        let full = ExifSummary {
+            capture_subsec_ms: Some(250),
+            focus_point: Some(FocusPoint {
+                norm_x: 0.5,
+                norm_y: 0.25,
+                box_w: Some(0.1),
+                box_h: None,
+            }),
+            exif_fields: vec![("ISO".to_string(), "400".to_string())],
+            ..ExifSummary::default()
+        };
+        let json = serde_json::to_string(&full).unwrap();
+        let back: ExifSummary = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.capture_subsec_ms, Some(250));
+        assert_eq!(back.focus_point, full.focus_point);
+        assert_eq!(back.exif_fields, full.exif_fields);
+    }
+
+    #[test]
+    fn fingerprint_ignores_flag_rating_and_id() {
+        let base = sample_entry("D:/photos/IMG_0001.ARW", 1024, 1_700_000_000);
+        let mut decorated = base.clone();
+        decorated.id = 99;
+        decorated.flag = CullFlag::Picked;
+        decorated.rating = 5;
+        decorated.exif_loaded = true;
+        assert_eq!(base.fingerprint(), decorated.fingerprint());
+        // blake3 hex digest is exactly 64 lowercase hex chars.
+        let fp = base.fingerprint();
+        assert_eq!(fp.len(), 64);
+        assert!(fp.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    }
+
+    #[test]
+    fn decoded_frame_byte_size_matches_rgba_len() {
+        let frame = DecodedFrame {
+            path: PathBuf::from("x.jpg"),
+            width: 2,
+            height: 2,
+            source_width: 2,
+            source_height: 2,
+            tier: DecodeTier::Thumbnail,
+            rgba: Arc::new(vec![0u8; 16]),
+            decode_ms: 0.0,
+            source_kind: String::new(),
+            stats: None,
+            exif: None,
+        };
+        assert_eq!(frame.byte_size(), 16);
+    }
+
+    #[test]
+    fn modified_secs_reads_real_file_mtime() {
+        let path = std::env::temp_dir().join(format!(
+            "rawsuite_pick_model_mtime_{}_{}.tmp",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::write(&path, b"x").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let secs = ImageEntry::modified_secs(&meta);
+        assert!(secs > 0, "fresh file mtime must be post-epoch");
+        let expected = meta
+            .modified()
+            .unwrap()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert_eq!(secs, expected);
+        let _ = std::fs::remove_file(&path);
+    }
 }
