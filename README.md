@@ -35,6 +35,19 @@ cargo build --release --workspace
 
 Release binary: `target/release/rawsuite-pick.exe`.
 
+## Releases
+
+Versions use `YYYY.MM.DD`. Releases are built and published by GitHub Actions:
+dispatch the **Release** workflow manually (**Actions → Release → Run
+workflow**; `version` defaults to today's UTC date) or run
+`gh workflow run release.yml [-f version=2026.12.15]`. It builds
+Windows/Linux/macOS and publishes one release with zip + MSI + tarball + deb +
+AppImage + dmg plus a combined `checksums.txt`, creating/moving the version tag
+at the latest `main` commit.
+
+Windows-only local packaging via `.\package-release.bat` is documented in
+[docs/releasing.md](docs/releasing.md).
+
 ## Quick Start
 
 ```powershell
