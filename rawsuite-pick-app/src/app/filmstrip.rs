@@ -219,6 +219,8 @@ impl RawSuitePickApp {
                                 1
                             }
                         };
+                        let recent_move_folders = self.profile.recent_move_folders.clone();
+                        let recent_copy_folders = self.profile.recent_copy_folders.clone();
                         resp.context_menu(|ui| {
                             render_thumb_context_menu(
                                 ui,
@@ -230,6 +232,8 @@ impl RawSuitePickApp {
                                 has_lightroom,
                                 has_gimp,
                                 move_target_count,
+                                &recent_move_folders,
+                                &recent_copy_folders,
                                 &mut context_action,
                             );
                         });

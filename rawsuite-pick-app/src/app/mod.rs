@@ -28,12 +28,12 @@ use rawsuite_pick_io::export::{
     export_image, resolve_export_path,
 };
 use rawsuite_pick_io::persistence::{
-    AppPaths, FullscreenPanelGeometry, FullscreenPanelsState, ThumbDoubleClickTarget, UserProfile,
-    apply_session_to_entries, autodetect_gimp_path, autodetect_lightroom_path,
-    autodetect_rawsuite_develop_path,
+    AppPaths, FullscreenPanelGeometry, FullscreenPanelsState, MAX_RECENT_FOLDERS,
+    ThumbDoubleClickTarget, UserProfile, apply_session_to_entries, autodetect_gimp_path,
+    autodetect_lightroom_path, autodetect_rawsuite_develop_path,
     autodetect_rawsuite_starstacker_path, export_xmp_sidecars, load_folder_ai_cache_with_mode,
-    load_folder_session_with_mode, save_folder_ai_cache_with_mode, save_folder_session_with_mode,
-    save_user_profile,
+    load_folder_session_with_mode, push_recent_folder, same_folder_path,
+    save_folder_ai_cache_with_mode, save_folder_session_with_mode, save_user_profile,
 };
 use rawsuite_pick_io::pipeline::{
     ImagePipeline, MAX_MAIN_RAM_BYTES, MAX_THUMB_RAM_BYTES, PipelineEvent,
@@ -90,11 +90,138 @@ enum ThumbContextAction {
     MoveSelectedToFolder(PathBuf, PathBuf),
     /// Move the selection to a folder chosen in the OS file browser.
     MoveSelectedToFolderBrowse(PathBuf),
+    /// Copy the selection (resolved from the right-clicked path) to an
+    /// existing or to-be-created destination folder.
+    CopySelectedToFolder(PathBuf, PathBuf),
+    /// Copy the selection to a folder chosen in the OS file browser.
+    CopySelectedToFolderBrowse(PathBuf),
     TrashSingle(usize, PathBuf),
 }
 
 fn open_containing_folder(path: &Path) {
     win_shell::reveal_file_in_explorer(path);
+}
+
+/// Renders one "Move/Copy selected to folder" submenu and returns `true`
+/// when a destination was picked. Move lists the current folder's
+/// `PICKED`/`REJECTED` shortcuts; Copy does not list them at all (nor in
+/// its Recent section). Both list recent destinations (full path), sibling
+/// folders, and **Browse…**.
+#[allow(clippy::too_many_arguments)]
+fn render_selected_transfer_menu(
+    ui: &mut egui::Ui,
+    entry_path: &Path,
+    source_dir: &Path,
+    target_count: usize,
+    is_copy: bool,
+    recent_folders: &[PathBuf],
+    out: &mut Option<ThumbContextAction>,
+) -> bool {
+    let verb = if is_copy { "Copy" } else { "Move" };
+    let label = if target_count > 1 {
+        format!("📁 {verb} selected to folder ({target_count})")
+    } else {
+        format!("📁 {verb} selected to folder")
+    };
+    let action_for = |dest: PathBuf| {
+        if is_copy {
+            ThumbContextAction::CopySelectedToFolder(entry_path.to_path_buf(), dest)
+        } else {
+            ThumbContextAction::MoveSelectedToFolder(entry_path.to_path_buf(), dest)
+        }
+    };
+    let mut picked = false;
+    ui.menu_button(label, |ui| {
+        let siblings = folder_tree::top_sibling_folders_of_image(entry_path, 10);
+        let specials: Vec<PathBuf> = ["PICKED", "REJECTED"]
+            .iter()
+            .map(|special| source_dir.join(special))
+            .collect();
+        // Recent destinations (last 5 Browse-picked for this action): full
+        // path as the label, unlike siblings which show only the name.
+        // Folders already listed below (a sibling, or this folder's
+        // PICKED/REJECTED) and folders that no longer exist are skipped
+        // so the same destination never appears twice in this menu — for
+        // Copy that also keeps PICKED/REJECTED out of Recent entirely.
+        let recents: Vec<&PathBuf> = recent_folders
+            .iter()
+            .filter(|dest| {
+                dest.is_dir()
+                    && !siblings
+                        .iter()
+                        .chain(specials.iter())
+                        .any(|listed| same_folder_path(listed, dest))
+            })
+            .take(MAX_RECENT_FOLDERS)
+            .collect();
+        if !recents.is_empty() {
+            ui.label(RichText::new("Recent folders").strong().size(11.0));
+            for dest in recents {
+                if ui
+                    .button(RichText::new(format!("📁 {}", dest.display())).size(11.0))
+                    .clicked()
+                {
+                    *out = Some(action_for(dest.clone()));
+                    picked = true;
+                }
+            }
+            ui.separator();
+        }
+        ui.label(RichText::new("Sibling folders").strong().size(11.0));
+        if siblings.is_empty() {
+            ui.label(RichText::new("(none)").italics().size(11.0));
+        } else {
+            for sibling in &siblings {
+                let name = sibling
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("folder");
+                if ui
+                    .button(format!("📁 {name}"))
+                    .on_hover_text(sibling.display().to_string())
+                    .clicked()
+                {
+                    *out = Some(action_for(sibling.clone()));
+                    picked = true;
+                }
+            }
+        }
+        if !is_copy {
+            ui.separator();
+            for (special, dest) in ["PICKED", "REJECTED"].iter().zip(specials.iter()) {
+                let label = if dest.is_dir() {
+                    format!("📁 {special}")
+                } else {
+                    format!("📁 {special} (create if needed)")
+                };
+                if ui
+                    .button(label)
+                    .on_hover_text(dest.display().to_string())
+                    .clicked()
+                {
+                    *out = Some(action_for(dest.clone()));
+                    picked = true;
+                }
+            }
+        }
+        ui.separator();
+        if ui
+            .button("📂 Browse for folder…")
+            .on_hover_text(format!(
+                "Open file browser to choose the destination folder to {verb_lower} to",
+                verb_lower = verb.to_ascii_lowercase()
+            ))
+            .clicked()
+        {
+            *out = Some(if is_copy {
+                ThumbContextAction::CopySelectedToFolderBrowse(entry_path.to_path_buf())
+            } else {
+                ThumbContextAction::MoveSelectedToFolderBrowse(entry_path.to_path_buf())
+            });
+            picked = true;
+        }
+    });
+    picked
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -108,6 +235,8 @@ fn render_thumb_context_menu(
     has_lightroom: bool,
     has_gimp: bool,
     move_target_count: usize,
+    recent_move_folders: &[PathBuf],
+    recent_copy_folders: &[PathBuf],
     out: &mut Option<ThumbContextAction>,
 ) {
     ui.label(RichText::new(&entry.file_name).strong().size(12.0));
@@ -186,69 +315,25 @@ fn render_thumb_context_menu(
         ui.close();
     }
     if let Some(source_dir) = entry.path.parent() {
-        let move_label = if move_target_count > 1 {
-            format!("📁 Move selected to folder ({move_target_count})")
-        } else {
-            "📁 Move selected to folder".to_string()
-        };
-        let mut move_picked = false;
-        ui.menu_button(move_label, |ui| {
-            ui.label(RichText::new("Sibling folders").strong().size(11.0));
-            let siblings = folder_tree::top_sibling_folders_of_image(&entry.path, 10);
-            if siblings.is_empty() {
-                ui.label(RichText::new("(none)").italics().size(11.0));
-            } else {
-                for sibling in &siblings {
-                    let name = sibling
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("folder");
-                    if ui
-                        .button(format!("📁 {name}"))
-                        .on_hover_text(sibling.display().to_string())
-                        .clicked()
-                    {
-                        *out = Some(ThumbContextAction::MoveSelectedToFolder(
-                            entry.path.clone(),
-                            sibling.clone(),
-                        ));
-                        move_picked = true;
-                    }
-                }
-            }
-            ui.separator();
-            for special in ["PICKED", "REJECTED"] {
-                let dest = source_dir.join(special);
-                let label = if dest.is_dir() {
-                    format!("📁 {special}")
-                } else {
-                    format!("📁 {special} (create if needed)")
-                };
-                if ui
-                    .button(label)
-                    .on_hover_text(dest.display().to_string())
-                    .clicked()
-                {
-                    *out = Some(ThumbContextAction::MoveSelectedToFolder(
-                        entry.path.clone(),
-                        dest,
-                    ));
-                    move_picked = true;
-                }
-            }
-            ui.separator();
-            if ui
-                .button("📂 Browse for folder…")
-                .on_hover_text("Open file browser to choose the destination folder")
-                .clicked()
-            {
-                *out = Some(ThumbContextAction::MoveSelectedToFolderBrowse(
-                    entry.path.clone(),
-                ));
-                move_picked = true;
-            }
-        });
-        if move_picked {
+        let copy_picked = render_selected_transfer_menu(
+            ui,
+            &entry.path,
+            source_dir,
+            move_target_count,
+            true,
+            recent_copy_folders,
+            out,
+        );
+        let move_picked = render_selected_transfer_menu(
+            ui,
+            &entry.path,
+            source_dir,
+            move_target_count,
+            false,
+            recent_move_folders,
+            out,
+        );
+        if copy_picked || move_picked {
             ui.close();
         }
     }

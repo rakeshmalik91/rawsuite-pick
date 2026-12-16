@@ -25,7 +25,7 @@ pub(super) fn unique_copy_path(dest_dir: &Path, src: &Path) -> PathBuf {
     }
 }
 
-pub(super) fn unique_move_path(dest_dir: &Path, src: &Path) -> PathBuf {
+pub(super) fn unique_transfer_path(dest_dir: &Path, src: &Path) -> PathBuf {
     if let Some(name) = src.file_name() {
         let direct = dest_dir.join(name);
         if !direct.exists() {
@@ -108,21 +108,35 @@ pub(super) fn move_file_with_sidecars(src: &Path, dest: &Path) -> Result<(), Str
     Ok(())
 }
 
-/// Outcome of [`move_files_to_folder`]: files actually moved, files skipped
-/// (missing source or already in the destination), and per-file failures.
-pub(super) struct MoveFilesOutcome {
-    pub moved: usize,
+/// Whether a "selected to folder" transfer moves or copies the files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectedTransferMode {
+    Move,
+    Copy,
+}
+
+/// Outcome of [`transfer_files_to_folder`]: files actually transferred
+/// (moved or copied), files skipped (missing source or already in the
+/// destination), and per-file failures.
+pub(super) struct TransferFilesOutcome {
+    pub transferred: usize,
     pub skipped: usize,
     pub failed: usize,
     pub first_error: Option<String>,
 }
 
-/// Creates `dest_dir` if needed (e.g. `PICKED`/`REJECTED`) and moves every
-/// existing source file into it with its sidecars. Name collisions in the
-/// destination get a `" (copy)"` suffix instead of overwriting.
-pub(super) fn move_files_to_folder(sources: &[PathBuf], dest_dir: &Path) -> MoveFilesOutcome {
-    let mut outcome = MoveFilesOutcome {
-        moved: 0,
+/// Creates `dest_dir` if needed (e.g. `PICKED`/`REJECTED` for a move) and
+/// transfers every existing source file into it with its sidecars. Name
+/// collisions in the destination get a `" (copy)"` suffix instead of
+/// overwriting; a source already in `dest_dir` is skipped (never duplicated
+/// into its own folder).
+pub(super) fn transfer_files_to_folder(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    mode: SelectedTransferMode,
+) -> TransferFilesOutcome {
+    let mut outcome = TransferFilesOutcome {
+        transferred: 0,
         skipped: 0,
         failed: 0,
         first_error: None,
@@ -148,9 +162,13 @@ pub(super) fn move_files_to_folder(sources: &[PathBuf], dest_dir: &Path) -> Move
             outcome.skipped += 1;
             continue;
         }
-        let dest = unique_move_path(dest_dir, src);
-        match move_file_with_sidecars(src, &dest) {
-            Ok(()) => outcome.moved += 1,
+        let dest = unique_transfer_path(dest_dir, src);
+        let result = match mode {
+            SelectedTransferMode::Move => move_file_with_sidecars(src, &dest),
+            SelectedTransferMode::Copy => copy_file_with_sidecars(src, &dest),
+        };
+        match result {
+            Ok(()) => outcome.transferred += 1,
             Err(err) => {
                 outcome.failed += 1;
                 outcome.first_error.get_or_insert(err);
@@ -160,10 +178,11 @@ pub(super) fn move_files_to_folder(sources: &[PathBuf], dest_dir: &Path) -> Move
     outcome
 }
 
-/// Resolves the files a "Move selected to folder" action should move: the whole
-/// multi-selection when the right-clicked thumbnail is part of it, otherwise
-/// just the right-clicked file (same rule as thumbnail drag-and-drop).
-pub(super) fn resolve_move_sources(tab: &FolderTab, clicked: &Path) -> Vec<PathBuf> {
+/// Resolves the files a "Move/Copy selected to folder" action should
+/// transfer: the whole multi-selection when the right-clicked thumbnail is
+/// part of it, otherwise just the right-clicked file (same rule as
+/// thumbnail drag-and-drop).
+pub(super) fn resolve_selected_sources(tab: &FolderTab, clicked: &Path) -> Vec<PathBuf> {
     if !tab.selected_paths.is_empty() && tab.selected_paths.contains(clicked) {
         let mut sources: Vec<PathBuf> = tab.selected_paths.iter().cloned().collect();
         sources.sort();
@@ -309,7 +328,7 @@ impl RawSuitePickApp {
         if src_parent.as_deref() == Some(dest_dir) {
             return;
         }
-        let dest = unique_move_path(dest_dir, src);
+        let dest = unique_transfer_path(dest_dir, src);
         if let Err(err) = move_file_with_sidecars(src, &dest) {
             self.set_toast(err, true);
             return;
@@ -337,37 +356,106 @@ impl RawSuitePickApp {
     }
 
     /// Moves the multi-selection (or the single right-clicked file) to `dest_dir`,
-    /// creating the folder first when it does not exist yet.
+    /// creating the folder first when it does not exist yet. `record_recent`
+    /// is set only when the destination was picked via **Browse…** — sibling,
+    /// `PICKED`/`REJECTED`, and Recent picks are already listed in the menu
+    /// and never enter the Recent list.
     pub(super) fn move_selected_to_folder(
         &mut self,
         clicked: &Path,
         dest_dir: &Path,
         ctx: &egui::Context,
+        record_recent: bool,
     ) {
-        let sources = resolve_move_sources(self.tab(), clicked);
+        self.transfer_selected_to_folder(
+            clicked,
+            dest_dir,
+            ctx,
+            SelectedTransferMode::Move,
+            record_recent,
+        );
+    }
+
+    /// Copies the multi-selection (or the single right-clicked file) to
+    /// `dest_dir`, creating the folder first when it does not exist yet.
+    /// Sources stay in place; their sidecars are copied alongside.
+    /// `record_recent` follows the same Browse-only rule as the move action.
+    pub(super) fn copy_selected_to_folder(
+        &mut self,
+        clicked: &Path,
+        dest_dir: &Path,
+        ctx: &egui::Context,
+        record_recent: bool,
+    ) {
+        self.transfer_selected_to_folder(
+            clicked,
+            dest_dir,
+            ctx,
+            SelectedTransferMode::Copy,
+            record_recent,
+        );
+    }
+
+    fn transfer_selected_to_folder(
+        &mut self,
+        clicked: &Path,
+        dest_dir: &Path,
+        ctx: &egui::Context,
+        mode: SelectedTransferMode,
+        record_recent: bool,
+    ) {
+        let sources = resolve_selected_sources(self.tab(), clicked);
         if sources.is_empty() {
             return;
         }
         let total = sources.len();
-        let outcome = move_files_to_folder(&sources, dest_dir);
+        let outcome = transfer_files_to_folder(&sources, dest_dir, mode);
+        let verb = match mode {
+            SelectedTransferMode::Move => "Moved",
+            SelectedTransferMode::Copy => "Copied",
+        };
+
+        // Remember Browse-picked destinations this feature actually
+        // transferred images into (last 5, most-recent-first) for the Recent
+        // section of the matching submenu. Sibling/`PICKED`/`REJECTED`/Recent
+        // picks and no-op transfers (already there / missing / all failed)
+        // are not recorded.
+        // Persisted via the profile: `sync_user_profile` clones `profile` and
+        // saves it on the dirty timer / on exit, so no app-side mirror is needed.
+        if record_recent && outcome.transferred > 0 {
+            match mode {
+                SelectedTransferMode::Move => {
+                    push_recent_folder(&mut self.profile.recent_move_folders, dest_dir)
+                }
+                SelectedTransferMode::Copy => {
+                    push_recent_folder(&mut self.profile.recent_copy_folders, dest_dir)
+                }
+            }
+            self.profile_dirty = true;
+        }
 
         self.dir_tree_cache.remove(dest_dir);
         if let Some(parent) = dest_dir.parent() {
             self.dir_tree_cache.remove(parent);
         }
-        for src in &sources {
-            if let Some(parent) = src.parent() {
-                self.dir_tree_cache.remove(parent);
+        if mode == SelectedTransferMode::Move {
+            for src in &sources {
+                if let Some(parent) = src.parent() {
+                    self.dir_tree_cache.remove(parent);
+                }
             }
         }
 
-        if outcome.moved > 0
+        // Rescan the current tab when transferred files can be visible in it:
+        // for a move that includes files leaving a folder under the tab, for
+        // a copy only files landing under the tab (sources are untouched).
+        if outcome.transferred > 0
             && let Some(cur) = self.tab().folder.clone()
             && (dest_dir.starts_with(&cur)
-                || sources.iter().any(|s| {
-                    s.parent()
-                        .is_some_and(|p| p.starts_with(cur.as_path()))
-                }))
+                || (mode == SelectedTransferMode::Move
+                    && sources
+                        .iter()
+                        .any(|s| s.parent().is_some_and(|p| p.starts_with(cur.as_path())))))
         {
             let idx = self.active_tab_idx;
             self.flush_tab_session(idx);
@@ -378,39 +466,44 @@ impl RawSuitePickApp {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_else(|| dest_dir.to_str().unwrap_or("folder"));
-        if outcome.failed > 0 && outcome.moved == 0 {
+        let transferred = outcome.transferred;
+        if outcome.failed > 0 && transferred == 0 {
             self.set_toast(
-                outcome
-                    .first_error
-                    .unwrap_or_else(|| "Could not move the selected file(s).".to_string()),
+                outcome.first_error.unwrap_or_else(|| {
+                    format!(
+                        "Could not {} the selected file(s).",
+                        verb.to_ascii_lowercase()
+                    )
+                }),
                 true,
             );
         } else if outcome.failed > 0 {
             self.set_toast(
                 format!(
-                    "Moved {} of {} file(s) to {}; {} failed: {}",
-                    outcome.moved,
-                    total,
-                    dest_name,
+                    "{verb} {transferred} of {total} file(s) to {dest_name}; {} failed: {}",
                     outcome.failed,
                     outcome.first_error.as_deref().unwrap_or("unknown error")
                 ),
                 true,
             );
-        } else if outcome.moved > 0 && outcome.skipped > 0 {
+        } else if transferred > 0 && outcome.skipped > 0 {
             self.set_toast(
                 format!(
-                    "Moved {} file(s) to {} ({} skipped)",
-                    outcome.moved, dest_name, outcome.skipped
+                    "{verb} {transferred} file(s) to {dest_name} ({} skipped)",
+                    outcome.skipped
                 ),
                 false,
             );
-        } else if outcome.moved > 0 {
-            self.set_toast(format!("Moved {} file(s) to {}", outcome.moved, dest_name), false);
+        } else if transferred > 0 {
+            self.set_toast(
+                format!("{verb} {transferred} file(s) to {dest_name}"),
+                false,
+            );
         } else {
             self.set_toast(
                 format!(
-                    "No files moved — the selected file(s) are already in {dest_name} or missing."
+                    "No files {} — the selected file(s) are already in {dest_name} or missing.",
+                    verb.to_ascii_lowercase()
                 ),
                 false,
             );
@@ -464,7 +557,7 @@ mod tests {
         assert!(xmp_sidecar_path(&dup).is_file());
         assert!(sidecar_path_with_suffix(&dup, ".rawsuite-develop.json").is_file());
 
-        let moved = unique_move_path(&dest_dir, &dup);
+        let moved = unique_transfer_path(&dest_dir, &dup);
         move_file_with_sidecars(&dup, &moved).unwrap();
         assert!(!dup.exists());
         assert!(moved.is_file());
@@ -487,8 +580,15 @@ mod tests {
         // PICKED does not exist yet: it is created by the move, sidecars follow.
         let picked = src_dir.join("PICKED");
         assert!(!picked.exists());
-        let outcome = move_files_to_folder(&[img1.clone(), img2.clone()], &picked);
-        assert_eq!((outcome.moved, outcome.skipped, outcome.failed), (2, 0, 0));
+        let outcome = transfer_files_to_folder(
+            &[img1.clone(), img2.clone()],
+            &picked,
+            SelectedTransferMode::Move,
+        );
+        assert_eq!(
+            (outcome.transferred, outcome.skipped, outcome.failed),
+            (2, 0, 0)
+        );
         assert!(picked.join("IMG1.ARW").is_file());
         assert!(picked.join("IMG2.ARW").is_file());
         assert!(xmp_sidecar_path(&picked.join("IMG1.ARW")).is_file());
@@ -496,13 +596,27 @@ mod tests {
         assert!(!xmp_sidecar_path(&img1).exists());
 
         // Already in the destination: skipped, not moved or duplicated.
-        let outcome = move_files_to_folder(&[picked.join("IMG1.ARW")], &picked);
-        assert_eq!((outcome.moved, outcome.skipped, outcome.failed), (0, 1, 0));
+        let outcome = transfer_files_to_folder(
+            &[picked.join("IMG1.ARW")],
+            &picked,
+            SelectedTransferMode::Move,
+        );
+        assert_eq!(
+            (outcome.transferred, outcome.skipped, outcome.failed),
+            (0, 1, 0)
+        );
         assert!(picked.join("IMG1.ARW").is_file());
 
         // Missing source: skipped.
-        let outcome = move_files_to_folder(&[src_dir.join("NOPE.ARW")], &picked);
-        assert_eq!((outcome.moved, outcome.skipped, outcome.failed), (0, 1, 0));
+        let outcome = transfer_files_to_folder(
+            &[src_dir.join("NOPE.ARW")],
+            &picked,
+            SelectedTransferMode::Move,
+        );
+        assert_eq!(
+            (outcome.transferred, outcome.skipped, outcome.failed),
+            (0, 1, 0)
+        );
 
         // Name collision in the destination: existing file kept, moved file suffixed.
         let other = dir.join("Other");
@@ -510,8 +624,11 @@ mod tests {
         std::fs::write(other.join("IMG1.ARW"), b"old").unwrap();
         let incoming = src_dir.join("IMG1.ARW");
         std::fs::write(&incoming, b"new").unwrap();
-        let outcome = move_files_to_folder(&[incoming], &other);
-        assert_eq!((outcome.moved, outcome.skipped, outcome.failed), (1, 0, 0));
+        let outcome = transfer_files_to_folder(&[incoming], &other, SelectedTransferMode::Move);
+        assert_eq!(
+            (outcome.transferred, outcome.skipped, outcome.failed),
+            (1, 0, 0)
+        );
         assert_eq!(std::fs::read(other.join("IMG1.ARW")).unwrap(), b"old");
         assert_eq!(
             std::fs::read(other.join("IMG1 (copy).ARW")).unwrap(),
@@ -521,28 +638,96 @@ mod tests {
         // Destination exists as a file: everything fails with an error.
         let dest_file = dir.join("not-a-dir");
         std::fs::write(&dest_file, b"x").unwrap();
-        let outcome = move_files_to_folder(&[picked.join("IMG2.ARW")], &dest_file);
-        assert_eq!((outcome.moved, outcome.failed), (0, 1));
+        let outcome = transfer_files_to_folder(
+            &[picked.join("IMG2.ARW")],
+            &dest_file,
+            SelectedTransferMode::Move,
+        );
+        assert_eq!((outcome.transferred, outcome.failed), (0, 1));
         assert!(outcome.first_error.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn resolve_move_sources_uses_selection_only_for_participating_click() {
+    fn copy_files_keeps_sources_skips_present_and_preserves_collisions() {
+        let dir = make_temp_dir("copy_selected");
+        let src_dir = dir.join("Shoot");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let img1 = src_dir.join("IMG1.ARW");
+        let img2 = src_dir.join("IMG2.ARW");
+        std::fs::write(&img1, b"one").unwrap();
+        std::fs::write(xmp_sidecar_path(&img1), b"<xmp/>").unwrap();
+        std::fs::write(&img2, b"two").unwrap();
+
+        // Destination does not exist yet: it is created, sources stay put,
+        // names are kept as-is when free, and sidecars follow.
+        let dest_dir = dir.join("Export");
+        assert!(!dest_dir.exists());
+        let outcome = transfer_files_to_folder(
+            &[img1.clone(), img2.clone()],
+            &dest_dir,
+            SelectedTransferMode::Copy,
+        );
+        assert_eq!(
+            (outcome.transferred, outcome.skipped, outcome.failed),
+            (2, 0, 0)
+        );
+        assert!(dest_dir.join("IMG1.ARW").is_file());
+        assert!(dest_dir.join("IMG2.ARW").is_file());
+        assert!(xmp_sidecar_path(&dest_dir.join("IMG1.ARW")).is_file());
+        assert!(img1.is_file(), "copy leaves the source in place");
+        assert!(img2.is_file(), "copy leaves the source in place");
+        assert!(xmp_sidecar_path(&img1).is_file());
+
+        // Already in the destination: skipped, not duplicated as "(copy)".
+        let outcome = transfer_files_to_folder(
+            &[dest_dir.join("IMG1.ARW")],
+            &dest_dir,
+            SelectedTransferMode::Copy,
+        );
+        assert_eq!(
+            (outcome.transferred, outcome.skipped, outcome.failed),
+            (0, 1, 0)
+        );
+        assert!(!dest_dir.join("IMG1 (copy).ARW").exists());
+
+        // Name collision in the destination: existing file kept, copied
+        // file suffixed, source still kept.
+        let other = dir.join("Other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("IMG1.ARW"), b"old").unwrap();
+        let outcome = transfer_files_to_folder(
+            std::slice::from_ref(&img1),
+            &other,
+            SelectedTransferMode::Copy,
+        );
+        assert_eq!(
+            (outcome.transferred, outcome.skipped, outcome.failed),
+            (1, 0, 0)
+        );
+        assert_eq!(std::fs::read(other.join("IMG1.ARW")).unwrap(), b"old");
+        assert_eq!(std::fs::read(other.join("IMG1 (copy).ARW")).unwrap(), b"one");
+        assert!(img1.is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_selected_sources_uses_selection_only_for_participating_click() {
         let mut tab = FolderTab::new(1, None);
         let a = PathBuf::from("C:/photos/A.ARW");
         let b = PathBuf::from("C:/photos/B.ARW");
         let c = PathBuf::from("C:/photos/C.ARW");
 
-        // No selection yet: only the clicked file moves.
-        assert_eq!(resolve_move_sources(&tab, &a), vec![a.clone()]);
+        // No selection yet: only the clicked file is transferred.
+        assert_eq!(resolve_selected_sources(&tab, &a), vec![a.clone()]);
 
         tab.selected_paths.insert(b.clone());
         tab.selected_paths.insert(a.clone());
-        // Clicked file is in the selection: the whole (sorted) selection moves.
-        assert_eq!(resolve_move_sources(&tab, &a), vec![a.clone(), b.clone()]);
-        // Clicked file outside the selection: only it moves.
-        assert_eq!(resolve_move_sources(&tab, &c), vec![c.clone()]);
+        // Clicked file is in the selection: the whole (sorted) selection goes.
+        assert_eq!(resolve_selected_sources(&tab, &a), vec![a.clone(), b.clone()]);
+        // Clicked file outside the selection: only it is transferred.
+        assert_eq!(resolve_selected_sources(&tab, &c), vec![c.clone()]);
     }
 }

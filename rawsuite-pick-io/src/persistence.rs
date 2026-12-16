@@ -48,6 +48,11 @@ fn default_grouping_custom_thresh() -> f32 {
     0.90
 }
 
+/// Maximum number of destination folders kept in the "Recent folders" list
+/// of the thumbnail **Move/Copy selected to folder** menus (each action has
+/// its own most-recent-first list).
+pub const MAX_RECENT_FOLDERS: usize = 5;
+
 pub const DEFAULT_FULLSCREEN_PANEL_OPACITY: f32 = 0.50;
 
 fn default_fullscreen_panel_opacity() -> f32 {
@@ -183,6 +188,19 @@ pub struct UserProfile {
     /// `None` (never customized) means all supported extensions.
     #[serde(default)]
     pub associated_extensions: Option<Vec<String>>,
+    /// Destination folders picked via **Browse…** in the thumbnail
+    /// **Move selected to folder** action, most-recent-first and capped at
+    /// [`MAX_RECENT_FOLDERS`]. Only Browse picks are recorded (sibling,
+    /// `PICKED`/`REJECTED`, and Recent picks are already listed in the
+    /// submenu). Shown (full path) so a browsed folder can be reused
+    /// directly next time.
+    #[serde(default)]
+    pub recent_move_folders: Vec<PathBuf>,
+    /// Same Browse-only MRU list for the **Copy selected to folder** action,
+    /// kept separate from [`Self::recent_move_folders`] so each submenu's
+    /// **Recent folders** lists destinations browsed to by that action.
+    #[serde(default)]
+    pub recent_copy_folders: Vec<PathBuf>,
 }
 
 impl Default for UserProfile {
@@ -232,6 +250,8 @@ impl Default for UserProfile {
             auto_check_updates: true,
             last_update_check_unix: 0,
             associated_extensions: None,
+            recent_move_folders: Vec::new(),
+            recent_copy_folders: Vec::new(),
         }
     }
 }
@@ -613,6 +633,40 @@ pub fn save_user_profile(profile: &UserProfile) -> std::io::Result<()> {
     }
     let json = serde_json::to_string_pretty(profile)?;
     fs::write(path, json)
+}
+
+/// Comparison key for folder paths: canonicalized when the folder exists so
+/// different spellings of the same folder (`.`, trailing separator, symlinks,
+/// Windows `\\?\` verbatim prefix) compare equal, case-insensitively on
+/// Windows. Falls back to the lexical path for folders that no longer exist.
+fn folder_path_key(path: &Path) -> String {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let mut key = resolved
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    if cfg!(windows) {
+        key = key.to_ascii_lowercase();
+    }
+    key
+}
+
+/// `true` when both paths refer to the same folder (see [`folder_path_key`]).
+pub fn same_folder_path(a: &Path, b: &Path) -> bool {
+    folder_path_key(a) == folder_path_key(b)
+}
+
+/// Records `dest_dir` at the front of a recent-folders MRU list
+/// (move or copy destinations):
+/// any existing entry for the same folder is removed (so reusing a folder
+/// promotes it instead of duplicating it) and the list is capped at
+/// [`MAX_RECENT_FOLDERS`]. The destination is stored as given (not
+/// canonicalized) so the menu can show the path exactly as the user picked it.
+pub fn push_recent_folder(recent: &mut Vec<PathBuf>, dest_dir: &Path) {
+    recent.retain(|existing| !same_folder_path(existing, dest_dir));
+    recent.insert(0, dest_dir.to_path_buf());
+    recent.truncate(MAX_RECENT_FOLDERS);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1044,6 +1098,84 @@ mod tests {
             decoded_files.last_opened_files,
             vec![Some("DSC00706.ARW".to_string())]
         );
+    }
+
+    #[test]
+    fn recent_folders_mru_order_dedup_cap_and_legacy_default() {
+        // Legacy profile without the fields deserializes to empty lists.
+        let legacy: UserProfile = serde_json::from_str("{}").expect("empty profile");
+        assert!(legacy.recent_move_folders.is_empty());
+        assert!(legacy.recent_copy_folders.is_empty());
+        assert!(UserProfile::default().recent_move_folders.is_empty());
+        assert!(UserProfile::default().recent_copy_folders.is_empty());
+
+        let a = PathBuf::from("D:/photos/shoot-a/PICKED");
+        let b = PathBuf::from("D:/photos/shoot-b");
+        let c = PathBuf::from("D:/exports/2026");
+        let mut recent: Vec<PathBuf> = Vec::new();
+        push_recent_folder(&mut recent, &a);
+        push_recent_folder(&mut recent, &b);
+        push_recent_folder(&mut recent, &c);
+        assert_eq!(recent, vec![c.clone(), b.clone(), a.clone()]);
+
+        // Re-moving to an existing entry promotes it to the front, no duplicate.
+        push_recent_folder(&mut recent, &a);
+        assert_eq!(recent, vec![a.clone(), c.clone(), b.clone()]);
+
+        // The list is capped at MAX_RECENT_FOLDERS, oldest dropped.
+        for name in ["d", "e", "f", "g"] {
+            push_recent_folder(&mut recent, &PathBuf::from(format!("D:/photos/{name}")));
+        }
+        assert_eq!(recent.len(), MAX_RECENT_FOLDERS);
+        assert_eq!(recent[0], PathBuf::from("D:/photos/g"));
+        assert!(
+            !recent.contains(&b),
+            "oldest entries are evicted: {recent:?}"
+        );
+
+        // The same folder spelled differently (trailing separator) dedups.
+        push_recent_folder(&mut recent, &PathBuf::from("D:/photos/g/"));
+        assert_eq!(recent.len(), MAX_RECENT_FOLDERS);
+        assert_eq!(
+            recent
+                .iter()
+                .filter(|p| same_folder_path(p, &PathBuf::from("D:/photos/g")))
+                .count(),
+            1
+        );
+
+        // Round-trips through the profile JSON (move and copy lists are
+        // independent: recording a copy destination does not touch move).
+        let mut recent_copy: Vec<PathBuf> = Vec::new();
+        push_recent_folder(&mut recent_copy, &b);
+        let profile = UserProfile {
+            recent_move_folders: recent.clone(),
+            recent_copy_folders: recent_copy.clone(),
+            ..UserProfile::default()
+        };
+        let json = serde_json::to_string(&profile).unwrap();
+        let decoded: UserProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.recent_move_folders, recent);
+        assert_eq!(decoded.recent_copy_folders, recent_copy);
+    }
+
+    #[test]
+    fn same_folder_path_matches_equivalent_spellings() {
+        let dir = unique_persistence_dir("same_folder");
+        let folder = dir.join("sub");
+        fs::create_dir_all(&folder).unwrap();
+
+        assert!(same_folder_path(&folder, &folder));
+        assert!(same_folder_path(&folder, &dir.join("sub/")));
+        assert!(same_folder_path(&folder, &dir.join("./sub")));
+        assert!(!same_folder_path(&folder, &dir));
+        #[cfg(windows)]
+        {
+            let lowered = folder.to_string_lossy().to_ascii_lowercase();
+            assert!(same_folder_path(&folder, Path::new(&lowered)));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn exe_name_for(repository: &str) -> String {

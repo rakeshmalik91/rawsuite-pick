@@ -964,6 +964,10 @@ impl RawSuitePickApp {
                                     1
                                 }
                             };
+                            let recent_move_folders =
+                                self.profile.recent_move_folders.clone();
+                            let recent_copy_folders =
+                                self.profile.recent_copy_folders.clone();
                             resp.context_menu(|ui| {
                                 render_thumb_context_menu(
                                     ui,
@@ -975,6 +979,8 @@ impl RawSuitePickApp {
                                     has_lightroom,
                                     has_gimp,
                                     move_target_count,
+                                    &recent_move_folders,
+                                    &recent_copy_folders,
                                     &mut context_action,
                                 );
                             });
@@ -1375,8 +1381,10 @@ impl RawSuitePickApp {
             ThumbContextAction::OpenContainingFolder(path) => {
                 open_containing_folder(&path);
             }
+            // Only Browse-picked destinations are recorded in Recent folders;
+            // sibling/PICKED/REJECTED/Recent picks pass `false`.
             ThumbContextAction::MoveSelectedToFolder(clicked, dest_dir) => {
-                self.move_selected_to_folder(&clicked, &dest_dir, ctx);
+                self.move_selected_to_folder(&clicked, &dest_dir, ctx, false);
             }
             ThumbContextAction::MoveSelectedToFolderBrowse(clicked) => {
                 let mut dialog = rfd::FileDialog::new();
@@ -1384,7 +1392,19 @@ impl RawSuitePickApp {
                     dialog = dialog.set_directory(parent);
                 }
                 if let Some(dest_dir) = dialog.pick_folder() {
-                    self.move_selected_to_folder(&clicked, &dest_dir, ctx);
+                    self.move_selected_to_folder(&clicked, &dest_dir, ctx, true);
+                }
+            }
+            ThumbContextAction::CopySelectedToFolder(clicked, dest_dir) => {
+                self.copy_selected_to_folder(&clicked, &dest_dir, ctx, false);
+            }
+            ThumbContextAction::CopySelectedToFolderBrowse(clicked) => {
+                let mut dialog = rfd::FileDialog::new();
+                if let Some(parent) = clicked.parent() {
+                    dialog = dialog.set_directory(parent);
+                }
+                if let Some(dest_dir) = dialog.pick_folder() {
+                    self.copy_selected_to_folder(&clicked, &dest_dir, ctx, true);
                 }
             }
             ThumbContextAction::TrashSingle(idx, path) => {
