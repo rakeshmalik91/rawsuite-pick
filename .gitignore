@@ -28,6 +28,7 @@ resources/*
 !resources/icons/
 !resources/test-images/
 !resources/media/
+!resources/social-preview/
 
 # OS & editor junk
 .DS_Store
