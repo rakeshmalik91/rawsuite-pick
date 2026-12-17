@@ -410,13 +410,26 @@ fn decode_to_rgba_bounded(
         };
         let oriented = apply_orientation_rgba(resized, orient);
         return Ok((oriented, ow, oh, "JPEG (zune-jpeg SIMD)".to_string()));
-    } else if ext == "heic" || ext == "heif" {
+    } else if let Some((dyn_img, kind)) =
+        crate::extended_formats::decode_extended_image(path, &ext, max_edge)?
+    {
+        let orient = detect_file_orientation(path);
+        let (orig_w, orig_h) = dyn_img.dimensions();
+        let oriented = apply_orientation_rgba(dyn_img.into_rgba8(), orient);
+        let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
+        (oriented, ow, oh, kind.to_string())
+    } else if crate::extended_formats::should_try_ffmpeg_image(&ext) {
         let dyn_img = decode_heic_via_ffmpeg(path)?;
         let orient = detect_file_orientation(path);
         let (orig_w, orig_h) = dyn_img.dimensions();
         let oriented = apply_orientation_rgba(dyn_img.into_rgba8(), orient);
         let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
-        (oriented, ow, oh, "HEIC Decode (FFmpeg)".to_string())
+        (
+            oriented,
+            ow,
+            oh,
+            format!("{} Decode (FFmpeg)", ext.to_ascii_uppercase()),
+        )
     } else {
         let dyn_img = ImageReader::open(path)
             .map_err(|e| format!("Open error: {e}"))?

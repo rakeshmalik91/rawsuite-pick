@@ -4,6 +4,7 @@ pub mod ai_vision;
 pub mod batch_tools;
 pub mod decoder;
 pub mod export;
+pub mod extended_formats;
 pub mod focus_point;
 pub mod grouping;
 pub mod persistence;

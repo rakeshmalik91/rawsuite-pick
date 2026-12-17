@@ -26,20 +26,25 @@ fn scan_test_images_finds_raw_and_standard() {
     let fast_entries = scan_folder_fast(&dir, false);
     assert_eq!(
         fast_entries.len(),
-        23,
-        "expected 23 supported test images (10 RAW + 13 standard)"
+        60,
+        "expected 60 supported test files (10 RAW + 50 standard/vector/video)"
     );
     let entries = scan_folder(&dir, false);
     assert_eq!(entries.len(), fast_entries.len());
     let raw_count = entries.iter().filter(|e| e.is_raw).count();
-    let std_count = entries.iter().filter(|e| !e.is_raw).count();
+    let non_raw_count = entries.iter().filter(|e| !e.is_raw).count();
+    let video_count = entries.iter().filter(|e| e.is_video).count();
     assert_eq!(
         raw_count, 10,
         "expected 10 RAW files in test-images"
     );
     assert_eq!(
-        std_count, 13,
-        "expected 13 standard image files in test-images"
+        non_raw_count, 50,
+        "expected 50 standard/vector/video files in test-images"
+    );
+    assert_eq!(
+        video_count, 13,
+        "expected 13 video files in test-images"
     );
 }
 
@@ -109,19 +114,49 @@ fn decode_raw_jpeg_pano_and_png_successfully() {
         "DSC09830-Enhanced-NR.jpg",
         "PXL_20250924_070901136.PANO.jpg",
         "2025.06.15.perf.png",
-        "sample.webp",
-        "sample.tif",
-        "sample.tiff",
-        "sample.bmp",
-        "sample.gif",
-        "sample.ico",
-        "sample.heif",
+        "artwork.ora",
+        "bike.jxl",
+        "detail-16.avif",
+        "painting.kra",
+        "photo.bmp",
+        "photo.cur",
+        "photo.dds",
+        "photo.dpx",
+        "photo.exr",
+        "photo.fits",
+        "photo.gif",
+        "photo.hdr",
+        "photo.heif",
+        "photo.icns",
+        "photo.ico",
+        "photo.jfif",
+        "photo.jp2",
+        "photo.jpe",
+        "photo.pbm",
+        "photo.pcx",
+        "photo.pfm",
+        "photo.pgm",
+        "photo.ppm",
+        "photo.psd",
+        "photo.qoi",
+        "photo.tga",
+        "photo.tif",
+        "photo.tiff",
+        "photo.webp",
+        "vector.svg",
+        "vector.svgz",
     ] {
         let path = dir.join(name);
         let frame = decode_main_image(&path, DecodeTier::Preview, 16384, 3200, None)
             .unwrap_or_else(|e| panic!("preview decode failed for {name}: {e}"));
         assert!(frame.width > 0 && frame.height > 0);
         assert!(frame.width <= 3200 && frame.height <= 3200);
+    }
+
+    for entry in scan_folder_fast(&dir, false).into_iter().filter(|e| !e.is_raw) {
+        let thumb = decode_thumbnail(&entry.path, &entry.file_name, 256, None, None)
+            .unwrap_or_else(|e| panic!("thumbnail decode failed for {}: {e}", entry.file_name));
+        assert!(thumb.width > 0 && thumb.height > 0, "{}", entry.file_name);
     }
 
     let png = dir.join("IMG_6961.PNG");
@@ -381,6 +416,13 @@ fn decode_all_test_images_preview_and_one_full_raw() {
         let thumb = decode_thumbnail(&entry.path, &entry.fingerprint(), 320, None, None)
             .unwrap_or_else(|e| panic!("thumb failed for {}: {e}", entry.file_name));
         assert!(thumb.width > 0 && thumb.height > 0);
+        if entry.is_video {
+            println!(
+                "  {:<45} VID -> thumb {:.1} ms ({})",
+                entry.file_name, thumb.decode_ms, thumb.source_kind,
+            );
+            continue;
+        }
 
         let preview = decode_main_image(&entry.path, DecodeTier::Preview, 16384, 3200, None)
             .unwrap_or_else(|e| panic!("preview failed for {}: {e}", entry.file_name));

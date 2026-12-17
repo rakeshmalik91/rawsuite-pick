@@ -17,21 +17,30 @@ eframe = { version = "0.37.0", default-features = false, features = [
     "wgpu",
 ] }
 fast_image_resize = { version = "6.2", features = ["rayon"] }
+flate2 = "1.0"
 image = { version = "0.25.10", default-features = false, features = [
     "bmp",
+    "dds",
+    "exr",
     "gif",
+    "hdr",
     "ico",
     "jpeg",
     "png",
+    "pnm",
+    "qoi",
     "rayon",
+    "tga",
     "tiff",
     "webp",
 ] }
+jxl-oxide = "0.12"
 kamadak-exif = "0.6.2"
 lru = "0.16"
 parking_lot = "0.12"
 rawler = "0.8.0"
 rayon = "1.12"
+resvg = "0.45"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 trash = "5.4"

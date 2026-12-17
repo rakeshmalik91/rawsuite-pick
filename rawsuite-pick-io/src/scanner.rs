@@ -10,15 +10,29 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 const STANDARD_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif", "ico", "heic", "heif",
+    // Standard raster
+    "jpg", "jpeg", "jpe", "jfif", "png", "gif", "webp", "avif", "heic", "heif", "bmp", "dib",
+    "tif", "tiff", "jp2", "j2k", "jpf", "jxl", "tga", "icb", "vda", "pcx", "ppm", "pgm", "pbm",
+    "pnm",
+    // Vector (Pick only)
+    "svg", "svgz", "ai", "eps", "pdf", "cdr", "wmf", "emf", "cgm", "dxf",
+    // HDR & 3D/VFX
+    "exr", "hdr", "rgbe", "pfm", "dpx", "cin", "dds", "ktx", "ktx2",
+    // Design & layered project
+    "psd", "psb", "xcf", "afphoto", "kra", "clip", "pdn", "ora", "cpt",
+    // Specialized & scientific
+    "ico", "cur", "icns", "qoi", "fits", "fit", "dcm", "dicom",
 ];
 const RAW_EXTENSIONS: &[&str] = &[
-    "arw", "cr2", "cr3", "crw", "nef", "nrw", "raf", "orf", "ori", "rw2", "dng", "pef", "srw",
-    "erf", "rwl", "3fr", "fff", "iiq", "kdc", "mef", "mos", "mrw", "x3f",
+    "arw", "cr2", "cr3", "crw", "nef", "nrw", "raf", "orf", "ori", "rw2", "dng", "gpr", "pef",
+    "srw", "erf", "rwl", "raw", "sr2", "srf", "3fr", "fff", "iiq", "kdc", "dcr", "k25", "mef",
+    "mos", "mrw", "x3f",
 ];
 const VIDEO_EXTENSIONS: &[&str] = &[
-    "mp4", "mov", "m4v", "avi", "mkv", "webm", "mts", "m2ts", "mpg", "mpeg", "3gp", "wmv", "flv",
-    "vob", "ogv",
+    "mp4", "m4v", "mov", "mkv", "avi", "wmv", "asf", "webm", "flv", "f4v", "mpg", "mpeg",
+    "m2v", "ts", "m2ts", "mts", "vob", "3gp", "3g2", "ogv", "ogg", "rm", "rmvb", "mxf",
+    // Cinema & broadcast RAW video
+    "ari", "r3d", "braw", "crm", "nev",
 ];
 
 pub fn is_raw_extension(ext_lower: &str) -> bool {
@@ -320,8 +334,9 @@ mod tests {
     #[test]
     fn video_extensions_are_included_in_folder_navigation() {
         for extension in [
-            "mp4", "mov", "m4v", "avi", "mkv", "webm", "mts", "m2ts", "mpg", "mpeg", "3gp", "wmv",
-            "flv", "vob", "ogv",
+            "mp4", "mov", "m4v", "avi", "mkv", "webm", "mts", "m2ts", "ts", "mpg", "mpeg", "m2v",
+            "3gp", "3g2", "wmv", "asf", "flv", "f4v", "vob", "ogv", "ogg", "rm", "rmvb", "mxf",
+            "ari", "r3d", "braw", "crm", "nev",
         ] {
             assert!(is_supported_extension(extension));
             assert!(is_video_extension(extension));
@@ -333,15 +348,20 @@ mod tests {
     #[test]
     fn raw_and_standard_extensions_are_classified() {
         for extension in [
-            "arw", "cr2", "cr3", "crw", "nef", "nrw", "raf", "orf", "ori", "rw2", "dng", "pef",
-            "srw", "erf", "rwl", "3fr", "fff", "iiq", "kdc", "mef", "mos", "mrw", "x3f",
+            "arw", "cr2", "cr3", "crw", "nef", "nrw", "raf", "orf", "ori", "rw2", "dng", "gpr",
+            "pef", "srw", "erf", "rwl", "raw", "sr2", "srf", "3fr", "fff", "iiq", "kdc", "dcr",
+            "k25", "mef", "mos", "mrw", "x3f",
         ] {
             assert!(is_raw_extension(extension), "{extension} must be RAW");
             assert!(is_supported_extension(extension));
             assert!(!is_video_extension(extension));
         }
         for extension in [
-            "jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif", "ico", "heic", "heif",
+            "jpg", "jpeg", "jpe", "jfif", "png", "webp", "avif", "tif", "tiff", "bmp", "dib",
+            "gif", "ico", "cur", "icns", "heic", "heif", "jp2", "j2k", "jpf", "jxl", "tga", "icb",
+            "vda", "pcx", "ppm", "pgm", "pbm", "pnm", "svg", "svgz", "exr", "hdr", "rgbe", "pfm",
+            "dpx", "cin", "dds", "ktx", "ktx2", "psd", "ora", "kra", "qoi", "fits", "fit", "dcm",
+            "dicom",
         ] {
             assert!(is_supported_extension(extension), "{extension} must be supported");
             assert!(!is_raw_extension(extension));
