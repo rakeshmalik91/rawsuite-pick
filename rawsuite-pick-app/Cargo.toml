@@ -38,6 +38,31 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = { version = "2", features = ["rustls"] }
 tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 
+[target.'cfg(not(windows))'.dependencies]
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["std", "NSArray", "NSGeometry", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", features = [
+    "std",
+    "NSApplication",
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
+    "NSEvent",
+    "NSGraphics",
+    "NSImage",
+    "NSPasteboard",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = "0.13"
+
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.4.3"
 windows-core = "0.62.2"

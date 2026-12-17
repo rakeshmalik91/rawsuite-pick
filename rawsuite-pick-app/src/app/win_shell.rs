@@ -64,13 +64,44 @@ pub(super) fn reveal_file_in_explorer(path: &Path) {
     }
 }
 
+pub(super) fn set_window_handle(frame: &eframe::Frame) {
+    #[cfg(target_os = "macos")]
+    {
+        use raw_window_handle::HasWindowHandle;
+        if let Ok(handle) = frame.window_handle()
+            && let raw_window_handle::RawWindowHandle::AppKit(appkit) = handle.as_raw()
+        {
+            macos_dnd::NATIVE_NS_VIEW.store(
+                appkit.ns_view.as_ptr() as usize,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use raw_window_handle::HasWindowHandle;
+        if let Ok(handle) = frame.window_handle() {
+            let xid = match handle.as_raw() {
+                raw_window_handle::RawWindowHandle::Xlib(x) => x.window as u32,
+                raw_window_handle::RawWindowHandle::Xcb(x) => x.window.get(),
+                _ => 0,
+            };
+            linux_dnd::NATIVE_X11_WINDOW.store(xid, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    #[cfg(windows)]
+    let _ = frame;
+}
+
 #[cfg(windows)]
 pub(super) fn maybe_start_external_file_drag(ctx: &egui::Context, paths: &[PathBuf]) -> bool {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::PtInRect;
     use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DoDragDrop, OleInitialize};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetAsyncKeyState, VK_LBUTTON};
-    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, GetCursorPos, GetWindowRect, WindowFromPoint,
+    };
 
     if paths.is_empty() || egui::DragAndDrop::payload::<PathBuf>(ctx).is_none() {
         return false;
@@ -88,9 +119,15 @@ pub(super) fn maybe_start_external_file_drag(ctx: &egui::Context, paths: &[PathB
         } else {
             let mut rect = RECT::default();
             let mut pt = POINT::default();
-            GetWindowRect(hwnd, &mut rect).is_ok()
-                && GetCursorPos(&mut pt).is_ok()
-                && !PtInRect(&rect, pt).as_bool()
+            if GetWindowRect(hwnd, &mut rect).is_ok() && GetCursorPos(&mut pt).is_ok() {
+                let outside_rect = !PtInRect(&rect, pt).as_bool();
+                let under_pt = WindowFromPoint(pt);
+                let over_other_window =
+                    !under_pt.is_invalid() && GetAncestor(under_pt, GA_ROOT) != hwnd;
+                outside_rect || over_other_window
+            } else {
+                false
+            }
         }
     };
     if !outside_window {
@@ -122,9 +159,480 @@ pub(super) fn maybe_start_external_file_drag(ctx: &egui::Context, paths: &[PathB
     true
 }
 
-#[cfg(not(windows))]
-pub(super) fn maybe_start_external_file_drag(_ctx: &egui::Context, _paths: &[PathBuf]) -> bool {
-    false
+#[cfg(target_os = "macos")]
+pub(super) fn maybe_start_external_file_drag(ctx: &egui::Context, paths: &[PathBuf]) -> bool {
+    macos_dnd::maybe_start_external_file_drag(ctx, paths)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn maybe_start_external_file_drag(ctx: &egui::Context, paths: &[PathBuf]) -> bool {
+    linux_dnd::maybe_start_external_file_drag(ctx, paths)
+}
+
+#[cfg(target_os = "macos")]
+mod macos_dnd {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use eframe::egui;
+    use objc2::rc::Retained;
+    use objc2::runtime::ProtocolObject;
+    use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class};
+    use objc2_app_kit::{
+        NSApplication, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession,
+        NSDraggingSource, NSEvent, NSPasteboardWriting, NSView, NSWorkspace,
+    };
+    use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL};
+
+    pub(super) static NATIVE_NS_VIEW: AtomicUsize = AtomicUsize::new(0);
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "RawSuitePickFileDragSource"]
+        struct FileDragSource;
+
+        unsafe impl NSObjectProtocol for FileDragSource {}
+
+        unsafe impl NSDraggingSource for FileDragSource {
+            #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+            fn source_operation_mask(
+                &self,
+                _session: &NSDraggingSession,
+                _context: NSDraggingContext,
+            ) -> NSDragOperation {
+                NSDragOperation::Copy
+            }
+        }
+    );
+
+    impl FileDragSource {
+        fn new(mtm: MainThreadMarker) -> Retained<Self> {
+            unsafe { objc2::msg_send![Self::alloc(mtm), init] }
+        }
+    }
+
+    pub(super) fn maybe_start_external_file_drag(ctx: &egui::Context, paths: &[PathBuf]) -> bool {
+        if paths.is_empty() || egui::DragAndDrop::payload::<PathBuf>(ctx).is_none() {
+            return false;
+        }
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            return false;
+        }
+        let view_ptr = NATIVE_NS_VIEW.load(Ordering::Relaxed);
+        if view_ptr == 0 {
+            return false;
+        }
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        let view: &NSView = unsafe { &*(view_ptr as *const NSView) };
+        let Some(window) = view.window() else {
+            return false;
+        };
+        let win_frame = window.frame();
+        let mouse_loc = NSEvent::mouseLocation();
+        let outside_rect = mouse_loc.x < win_frame.origin.x
+            || mouse_loc.x > win_frame.origin.x + win_frame.size.width
+            || mouse_loc.y < win_frame.origin.y
+            || mouse_loc.y > win_frame.origin.y + win_frame.size.height;
+        let pointer_outside = ctx.input(|i| i.pointer.latest_pos().is_none());
+        if !outside_rect && !pointer_outside {
+            return false;
+        }
+
+        let app = NSApplication::sharedApplication(mtm);
+        let Some(event) = app.currentEvent() else {
+            return false;
+        };
+
+        let pt_in_win = window.convertPointFromScreen(mouse_loc);
+        let pt_in_view = view.convertPoint_fromView(pt_in_win, None);
+        let workspace = NSWorkspace::sharedWorkspace();
+
+        let mut dragging_items: Vec<Retained<NSDraggingItem>> = Vec::new();
+        for path in paths.iter().filter(|p| p.is_file()) {
+            let abs = path.canonicalize().unwrap_or_else(|_| path.clone());
+            let ns_path = NSString::from_str(&abs.to_string_lossy());
+            let url = NSURL::fileURLWithPath(&ns_path);
+            let writer: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*url);
+            let item =
+                NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), writer);
+            let icon = workspace.iconForFile(&ns_path);
+            let frame_rect = NSRect::new(
+                NSPoint::new(pt_in_view.x - 24.0, pt_in_view.y - 24.0),
+                NSSize::new(48.0, 48.0),
+            );
+            item.setDraggingFrame_contents(frame_rect, Some(&icon));
+            dragging_items.push(item);
+        }
+        if dragging_items.is_empty() {
+            return false;
+        }
+
+        let items = NSArray::from_retained_slice(&dragging_items);
+        let source = FileDragSource::new(mtm);
+        let _session = view.beginDraggingSessionWithItems_event_source(
+            &items,
+            &event,
+            ProtocolObject::from_ref(&*source),
+        );
+        egui::DragAndDrop::clear_payload(ctx);
+        ctx.request_repaint();
+        true
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod linux_dnd {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+
+    use eframe::egui;
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{
+        Atom, AtomEnum, ClientMessageEvent, ConnectionExt, CreateWindowAux, EventMask, GrabMode,
+        KeyButMask, PropMode, SelectionNotifyEvent, Window, WindowClass,
+    };
+    use x11rb::wrapper::ConnectionExt as _;
+
+    pub(super) static NATIVE_X11_WINDOW: AtomicU32 = AtomicU32::new(0);
+
+    fn intern(conn: &impl Connection, name: &[u8]) -> Option<Atom> {
+        conn.intern_atom(false, name).ok()?.reply().ok().map(|r| r.atom)
+    }
+
+    fn file_uri(path: &Path) -> Option<String> {
+        let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let bytes = abs.to_string_lossy();
+        let mut out = String::from("file://");
+        for b in bytes.as_bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
+                out.push(*b as char);
+            } else {
+                use std::fmt::Write;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+        Some(out)
+    }
+
+    fn build_payloads(paths: &[PathBuf]) -> Option<(Vec<u8>, Vec<u8>)> {
+        let uris: Vec<String> = paths
+            .iter()
+            .filter(|p| p.is_file())
+            .filter_map(|p| file_uri(p))
+            .collect();
+        if uris.is_empty() {
+            return None;
+        }
+        let uri_list = format!("{}\r\n", uris.join("\r\n")).into_bytes();
+        let gnome_copied = format!("copy\n{}", uris.join("\n")).into_bytes();
+        Some((uri_list, gnome_copied))
+    }
+
+    fn send_xdnd_message(
+        conn: &impl Connection,
+        target: Window,
+        msg_type: Atom,
+        data: [u32; 5],
+    ) {
+        let ev = ClientMessageEvent::new(32, target, msg_type, data);
+        let _ = conn.send_event(false, target, EventMask::NO_EVENT, ev);
+        let _ = conn.flush();
+    }
+
+    fn xdnd_aware_version(conn: &impl Connection, win: Window, xdnd_aware: Atom) -> Option<u32> {
+        let reply = conn
+            .get_property(false, win, xdnd_aware, AtomEnum::ATOM, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        reply.value32()?.next()
+    }
+
+    fn find_xdnd_target(
+        conn: &impl Connection,
+        root: Window,
+        xdnd_aware: Atom,
+        ignore_win: Window,
+    ) -> Window {
+        let mut parent = root;
+        for _ in 0..16 {
+            let Ok(cookie) = conn.query_pointer(parent) else {
+                break;
+            };
+            let Ok(reply) = cookie.reply() else {
+                break;
+            };
+            let child = reply.child;
+            if child == x11rb::NONE || child == ignore_win {
+                break;
+            }
+            if xdnd_aware_version(conn, child, xdnd_aware).is_some() {
+                return child;
+            }
+            parent = child;
+        }
+        0
+    }
+
+    pub(super) fn maybe_start_external_file_drag(ctx: &egui::Context, paths: &[PathBuf]) -> bool {
+        if paths.is_empty() || egui::DragAndDrop::payload::<PathBuf>(ctx).is_none() {
+            return false;
+        }
+        let x11_win = NATIVE_X11_WINDOW.load(Ordering::Relaxed);
+        if x11_win == 0 {
+            return false;
+        }
+        let Some((uri_list, gnome_copied)) = build_payloads(paths) else {
+            return false;
+        };
+        let Ok((conn, screen_num)) = x11rb::connect(None) else {
+            return false;
+        };
+        let root = conn.setup().roots[screen_num].root;
+
+        let Some(qp) = conn.query_pointer(root).ok().and_then(|c| c.reply().ok()) else {
+            return false;
+        };
+        if (qp.mask & KeyButMask::BUTTON1) == KeyButMask::from(0u16) {
+            return false;
+        }
+        let outside = (|| -> Option<bool> {
+            let geom = conn.get_geometry(x11_win).ok()?.reply().ok()?;
+            let tr = conn
+                .translate_coordinates(x11_win, root, 0, 0)
+                .ok()?
+                .reply()
+                .ok()?;
+            let outside_rect = qp.root_x < tr.dst_x
+                || qp.root_y < tr.dst_y
+                || qp.root_x >= tr.dst_x + geom.width as i16
+                || qp.root_y >= tr.dst_y + geom.height as i16;
+            Some(outside_rect || (qp.child != x11rb::NONE && qp.child != x11_win))
+        })()
+        .unwrap_or(false);
+        if !outside {
+            return false;
+        }
+
+        let (
+            Some(xdnd_selection),
+            Some(xdnd_aware),
+            Some(xdnd_enter),
+            Some(xdnd_position),
+            Some(xdnd_status),
+            Some(xdnd_leave),
+            Some(xdnd_drop),
+            Some(xdnd_finished),
+            Some(xdnd_action_copy),
+            Some(atom_uri_list),
+            Some(atom_gnome_copied),
+            Some(atom_utf8),
+        ) = (
+            intern(&conn, b"XdndSelection"),
+            intern(&conn, b"XdndAware"),
+            intern(&conn, b"XdndEnter"),
+            intern(&conn, b"XdndPosition"),
+            intern(&conn, b"XdndStatus"),
+            intern(&conn, b"XdndLeave"),
+            intern(&conn, b"XdndDrop"),
+            intern(&conn, b"XdndFinished"),
+            intern(&conn, b"XdndActionCopy"),
+            intern(&conn, b"text/uri-list"),
+            intern(&conn, b"x-special/gnome-copied-files"),
+            intern(&conn, b"UTF8_STRING"),
+        )
+        else {
+            return false;
+        };
+
+        let Ok(helper_win) = conn.generate_id() else {
+            return false;
+        };
+        let aux = CreateWindowAux::new()
+            .override_redirect(1)
+            .event_mask(EventMask::PROPERTY_CHANGE);
+        if conn
+            .create_window(0, helper_win, root, -10, -10, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &aux)
+            .is_err()
+        {
+            return false;
+        }
+        let Some(grab) = conn
+            .grab_pointer(
+                true,
+                root,
+                EventMask::BUTTON_MOTION | EventMask::BUTTON_RELEASE,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                x11rb::NONE,
+                x11rb::NONE,
+                x11rb::CURRENT_TIME,
+            )
+            .ok()
+            .and_then(|c| c.reply().ok())
+        else {
+            let _ = conn.destroy_window(helper_win);
+            return false;
+        };
+        if grab.status != x11rb::protocol::xproto::GrabStatus::SUCCESS {
+            let _ = conn.destroy_window(helper_win);
+            return false;
+        }
+        let _ = conn.set_selection_owner(helper_win, xdnd_selection, x11rb::CURRENT_TIME);
+        let _ = conn.flush();
+
+        let mut current_target: Window = 0;
+        let mut target_accepts = false;
+        let mut dropped = false;
+        let mut drop_deadline: Option<Instant> = None;
+
+        loop {
+            if let Some(deadline) = drop_deadline
+                && Instant::now() >= deadline
+            {
+                break;
+            }
+            let event = if drop_deadline.is_some() {
+                match conn.poll_for_event() {
+                    Ok(Some(ev)) => ev,
+                    Ok(None) => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+            } else {
+                match conn.wait_for_event() {
+                    Ok(ev) => ev,
+                    Err(_) => break,
+                }
+            };
+
+            match event {
+                Event::MotionNotify(ev) if !dropped => {
+                    let target = find_xdnd_target(&conn, root, xdnd_aware, helper_win);
+                    if target != current_target {
+                        if current_target != 0 {
+                            send_xdnd_message(
+                                &conn,
+                                current_target,
+                                xdnd_leave,
+                                [helper_win, 0, 0, 0, 0],
+                            );
+                        }
+                        current_target = target;
+                        target_accepts = false;
+                        if current_target != 0 {
+                            send_xdnd_message(
+                                &conn,
+                                current_target,
+                                xdnd_enter,
+                                [
+                                    helper_win,
+                                    5 << 24,
+                                    atom_uri_list,
+                                    atom_gnome_copied,
+                                    atom_utf8,
+                                ],
+                            );
+                        }
+                    }
+                    if current_target != 0 {
+                        let packed_xy =
+                            ((ev.root_x as u16 as u32) << 16) | (ev.root_y as u16 as u32);
+                        send_xdnd_message(
+                            &conn,
+                            current_target,
+                            xdnd_position,
+                            [helper_win, 0, packed_xy, ev.time, xdnd_action_copy],
+                        );
+                    }
+                }
+                Event::ClientMessage(cm) => {
+                    let d = cm.data.as_data32();
+                    if cm.type_ == xdnd_status && d[0] == current_target {
+                        target_accepts = (d[1] & 1) != 0;
+                    } else if cm.type_ == xdnd_finished && dropped {
+                        break;
+                    }
+                }
+                Event::SelectionRequest(req) => {
+                    let prop = if req.property == x11rb::NONE {
+                        req.target
+                    } else {
+                        req.property
+                    };
+                    let bytes = if req.target == atom_gnome_copied {
+                        Some(gnome_copied.as_slice())
+                    } else if req.target == atom_uri_list || req.target == atom_utf8 {
+                        Some(uri_list.as_slice())
+                    } else {
+                        None
+                    };
+                    let notify_prop = if let Some(data) = bytes {
+                        let _ = conn.change_property8(
+                            PropMode::REPLACE,
+                            req.requestor,
+                            prop,
+                            req.target,
+                            data,
+                        );
+                        prop
+                    } else {
+                        x11rb::NONE
+                    };
+                    let notify = SelectionNotifyEvent {
+                        response_type: x11rb::protocol::xproto::SELECTION_NOTIFY_EVENT,
+                        sequence: 0,
+                        time: req.time,
+                        requestor: req.requestor,
+                        selection: req.selection,
+                        target: req.target,
+                        property: notify_prop,
+                    };
+                    let _ = conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify);
+                    let _ = conn.flush();
+                }
+                Event::ButtonRelease(ev) if !dropped => {
+                    let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+                    let _ = conn.flush();
+                    dropped = true;
+                    if current_target != 0 && target_accepts {
+                        send_xdnd_message(
+                            &conn,
+                            current_target,
+                            xdnd_drop,
+                            [helper_win, 0, ev.time, 0, 0],
+                        );
+                        drop_deadline = Some(Instant::now() + Duration::from_millis(500));
+                    } else {
+                        if current_target != 0 {
+                            send_xdnd_message(
+                                &conn,
+                                current_target,
+                                xdnd_leave,
+                                [helper_win, 0, 0, 0, 0],
+                            );
+                        }
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+        let _ = conn.destroy_window(helper_win);
+        let _ = conn.flush();
+        egui::DragAndDrop::clear_payload(ctx);
+        ctx.request_repaint();
+        true
+    }
 }
 
 #[cfg(windows)]

@@ -71,7 +71,11 @@ impl RawSuitePickApp {
                             card_h,
                             spacing,
                         );
-                        ui.scroll_to_rect(sel_rect.expand(36.0), Some(egui::Align::Center));
+                        ui.scroll_to_rect_animation(
+                            sel_rect.expand(36.0),
+                            Some(egui::Align::Center),
+                            egui::style::ScrollAnimation::none(),
+                        );
                         self.scroll_filmstrip_to_selected = false;
                     }
 

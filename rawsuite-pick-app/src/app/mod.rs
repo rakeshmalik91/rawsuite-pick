@@ -1732,16 +1732,14 @@ impl RawSuitePickApp {
                         }
                     }
 
-                    let restore_name = self.tabs[tab_pos]
-                        .pending_select_file
-                        .take()
-                        .or(session.last_selected_file);
+                    let restore_name = self.tabs[tab_pos].pending_select_file.take();
                     self.tabs[tab_pos].all_entries = entries;
                     self.tabs[tab_pos].rebuild_visible_list(restore_name.as_deref());
 
                     if tab_pos == self.active_tab_idx {
                         self.thumbs_loaded_for_tab.clear();
                         self.profile_dirty = true;
+                        self.scroll_filmstrip_to_selected = true;
                         self.thumb_epoch = self.pipeline.reset_active_queues();
                         let thumb_items: Vec<(usize, PathBuf, String)> = self.tabs[tab_pos]
                             .visible_indices
@@ -2017,11 +2015,16 @@ impl RawSuitePickApp {
                                 entry.exif_loaded = true;
                             }
                         }
-                        if tab.sort_mode == SortMode::CaptureTime {
+                        let prev_selected_pos = tab.selected_visible_pos;
+                        if tab.sort_mode == SortMode::CaptureTime
+                            && tab.all_entries.iter().all(|e| e.exif_loaded)
+                        {
                             sort_entries(&mut tab.all_entries, tab.sort_mode);
                             tab.rebuild_visible_list(prev_selected_name.as_deref());
                             if tab.id == active_tab_id {
-                                self.scroll_filmstrip_to_selected = true;
+                                if tab.selected_visible_pos != prev_selected_pos {
+                                    self.scroll_filmstrip_to_selected = true;
+                                }
                                 let cur_selected_path =
                                     tab.selected_entry().map(|e| e.path.clone());
                                 retrigger_active_decode = cur_selected_path != prev_selected_path;
@@ -3564,6 +3567,7 @@ impl RawSuitePickApp {
 
 impl eframe::App for RawSuitePickApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        win_shell::set_window_handle(frame);
         let ctx = ui.ctx().clone();
         if self.pending_startup_fullscreen {
             self.pending_startup_fullscreen = false;
