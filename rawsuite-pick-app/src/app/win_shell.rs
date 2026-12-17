@@ -738,16 +738,22 @@ pub(super) fn set_folder_context_menu_registered(_enable: bool) -> Result<(), St
 /// `rawsuite-pick-io`. A selected extension both opens in RawSuite: Pick by
 /// default and gets the "View in RawSuite: Pick" Explorer context menu.
 pub(super) const STANDARD_IMAGE_EXTS: &[&str] = &[
-    ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".gif", ".ico", ".heic", ".heif",
+    ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".gif", ".webp", ".avif", ".heic", ".heif", ".bmp",
+    ".dib", ".tif", ".tiff", ".jp2", ".j2k", ".jpf", ".jxl", ".tga", ".icb", ".vda", ".pcx",
+    ".ppm", ".pgm", ".pbm", ".pnm", ".svg", ".svgz", ".ai", ".eps", ".pdf", ".cdr", ".wmf",
+    ".emf", ".cgm", ".dxf", ".exr", ".hdr", ".rgbe", ".pfm", ".dpx", ".cin", ".dds", ".ktx",
+    ".ktx2", ".psd", ".psb", ".xcf", ".afphoto", ".kra", ".clip", ".pdn", ".ora", ".cpt", ".ico",
+    ".cur", ".icns", ".qoi", ".fits", ".fit", ".dcm", ".dicom",
 ];
 pub(super) const RAW_IMAGE_EXTS: &[&str] = &[
     ".arw", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".raf", ".orf", ".ori", ".rw2", ".dng",
-    ".pef", ".srw", ".erf", ".rwl", ".3fr", ".fff", ".iiq", ".kdc", ".mef", ".mos", ".mrw",
-    ".x3f",
+    ".gpr", ".pef", ".srw", ".erf", ".rwl", ".raw", ".sr2", ".srf", ".3fr", ".fff", ".iiq",
+    ".kdc", ".dcr", ".k25", ".mef", ".mos", ".mrw", ".x3f",
 ];
 pub(super) const VIDEO_EXTS: &[&str] = &[
-    ".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".mts", ".m2ts", ".mpg", ".mpeg", ".3gp",
-    ".wmv", ".flv", ".vob", ".ogv",
+    ".mp4", ".m4v", ".mov", ".mkv", ".avi", ".wmv", ".asf", ".webm", ".flv", ".f4v", ".mpg",
+    ".mpeg", ".m2v", ".ts", ".m2ts", ".mts", ".vob", ".3gp", ".3g2", ".ogv", ".ogg", ".rm",
+    ".rmvb", ".mxf", ".ari", ".r3d", ".braw", ".crm", ".nev",
 ];
 pub(super) const FILE_TYPE_GROUPS: &[(&str, &[&str])] = &[
     ("Standard images", STANDARD_IMAGE_EXTS),

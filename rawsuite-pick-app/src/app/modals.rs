@@ -281,7 +281,7 @@ impl RawSuitePickApp {
 
         if self.show_preferences_modal {
             let mut open = self.show_preferences_modal;
-            let pref_size = Vec2::new(700.0, 440.0);
+            let pref_size = Vec2::new(880.0, 580.0);
             egui::Window::new("⚙ Settings")
                 .open(&mut open)
                 .collapsible(false)
@@ -289,10 +289,10 @@ impl RawSuitePickApp {
                 .movable(true)
                 .default_pos(ctx.content_rect().center() - pref_size * 0.5)
                 .default_size(pref_size)
-                .min_size(Vec2::new(600.0, 360.0))
-                .max_width((ctx.content_rect().width() - 32.0).max(600.0))
+                .min_size(Vec2::new(680.0, 420.0))
+                .max_width((ctx.content_rect().width() - 32.0).max(680.0))
                 .show(ctx, |ui| {
-                    ui.set_min_size(Vec2::new(660.0, 400.0));
+                    ui.set_min_size(Vec2::new(720.0, 460.0));
                     let card_frame = || {
                         egui::Frame::new()
                             .fill(Color32::from_rgb(24, 30, 43))
@@ -843,7 +843,7 @@ impl RawSuitePickApp {
                                     let selected_before = self.effective_associated_exts();
                                     let mut selected = selected_before.clone();
                                     egui::ScrollArea::vertical()
-                                        .max_height(220.0)
+                                        .max_height(360.0)
                                         .auto_shrink([false, true])
                                         .show(ui, |ui| {
                                             for &(group_name, exts) in
