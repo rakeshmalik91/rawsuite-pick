@@ -60,24 +60,36 @@ impl VideoPlayback {
         std::thread::Builder::new()
             .name("rawsuite-pick-video".into())
             .spawn(move || {
-                while let Ok(request) = request_rx.recv() {
+                while let Ok(mut request) = request_rx.recv() {
+                    // Coalesce bursty navigation: skip stale Play/Stop requests already queued.
+                    while let Ok(newer) = request_rx.try_recv() {
+                        request = newer;
+                        if matches!(request, Request::Shutdown) {
+                            break;
+                        }
+                    }
                     match request {
                         Request::Play {
                             generation,
                             path,
                             max_edge,
-                        } => play_video(
-                            &ctx,
-                            generation,
-                            path,
-                            max_edge,
-                            VideoWorkerSink {
-                                current_generation: &worker_generation,
-                                shared_child: &worker_child,
-                                frame_tx: &frame_tx,
-                                status_tx: &status_tx,
-                            },
-                        ),
+                        } => {
+                            if worker_generation.load(Ordering::Relaxed) != generation {
+                                continue;
+                            }
+                            play_video(
+                                &ctx,
+                                generation,
+                                path,
+                                max_edge,
+                                VideoWorkerSink {
+                                    current_generation: &worker_generation,
+                                    shared_child: &worker_child,
+                                    frame_tx: &frame_tx,
+                                    status_tx: &status_tx,
+                                },
+                            );
+                        }
                         Request::Stop => {}
                         Request::Shutdown => break,
                     }
@@ -153,7 +165,13 @@ fn play_video(
         status_tx,
     } = sink;
     let result = (|| {
-        let (width, height, duration) = probe_video(&path)?;
+        if current_generation.load(Ordering::Relaxed) != generation {
+            return Ok(());
+        }
+        let (width, height, duration) = probe_video(&path, shared_child)?;
+        if current_generation.load(Ordering::Relaxed) != generation {
+            return Ok(());
+        }
         let scale = (max_edge as f64 / width as f64)
             .min(max_edge as f64 / height as f64)
             .min(1.0);
@@ -263,7 +281,10 @@ fn play_video(
     }
 }
 
-fn probe_video(path: &Path) -> Result<(u32, u32, Option<f64>), String> {
+fn probe_video(
+    path: &Path,
+    shared_child: &Mutex<Option<Child>>,
+) -> Result<(u32, u32, Option<f64>), String> {
     let ffprobe = find_ffprobe()?;
     let mut command = Command::new(ffprobe);
     command
@@ -277,18 +298,36 @@ fn probe_video(path: &Path) -> Result<(u32, u32, Option<f64>), String> {
             "-of",
             "json",
         ])
-        .arg(path);
+        .arg(path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     configure_hidden_console(&mut command);
-    let output = command
-        .output()
+    let mut child = command
+        .spawn()
         .map_err(|error| format!("Failed to run FFprobe: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "FFprobe could not read this video: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "FFprobe did not provide stdout".to_string())?;
+    let stderr_handle = child.stderr.take().map(spawn_capped_stderr_reader);
+    *shared_child.lock() = Some(child);
+
+    let mut stdout_bytes = Vec::new();
+    let read_res = stdout.read_to_end(&mut stdout_bytes);
+    let exit_status = shared_child
+        .lock()
+        .take()
+        .and_then(|mut process| process.wait().ok());
+    let stderr_text = stderr_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    if let Err(error) = read_res {
+        return Err(format!("Failed to read FFprobe output: {error}"));
     }
-    let data: Value = serde_json::from_slice(&output.stdout)
+    if !exit_status.is_some_and(|status| status.success()) {
+        return Err(format!("FFprobe could not read this video: {stderr_text}"));
+    }
+    let data: Value = serde_json::from_slice(&stdout_bytes)
         .map_err(|error| format!("FFprobe returned invalid metadata: {error}"))?;
     let stream = data
         .get("streams")

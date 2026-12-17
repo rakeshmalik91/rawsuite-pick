@@ -2629,6 +2629,7 @@ impl RawSuitePickApp {
         };
 
         if entry.is_video {
+            self.pipeline.cancel_active_main();
             if self.active_video_path.as_ref() == Some(&entry.path) {
                 return;
             }
@@ -2716,7 +2717,10 @@ impl RawSuitePickApp {
                 let target = tab.selected_visible_pos as isize + off;
                 if target >= 0 && (target as usize) < len {
                     let idx = tab.visible_indices[target as usize];
-                    lookahead.push(tab.all_entries[idx].path.clone());
+                    let candidate = &tab.all_entries[idx];
+                    if !candidate.is_video {
+                        lookahead.push(candidate.path.clone());
+                    }
                 }
             }
         }

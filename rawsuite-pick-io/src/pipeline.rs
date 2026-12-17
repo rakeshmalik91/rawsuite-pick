@@ -182,6 +182,7 @@ pub struct ImagePipeline {
     main_bytes_mirror: Arc<AtomicUsize>,
     active_generation: Arc<AtomicU64>,
     current_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    lookahead_cancel: Mutex<Option<Arc<AtomicBool>>>,
     worker_count_total: usize,
 }
 
@@ -263,6 +264,7 @@ impl ImagePipeline {
             main_bytes_mirror,
             active_generation,
             current_cancel: Mutex::new(None),
+            lookahead_cancel: Mutex::new(None),
             worker_count_total: thumb_threads + main_threads + 1,
         }
     }
@@ -321,8 +323,24 @@ impl ImagePipeline {
         if let Some(prev) = self.current_cancel.lock().take() {
             prev.store(true, Ordering::Relaxed);
         }
+        if let Some(prev) = self.lookahead_cancel.lock().take() {
+            prev.store(true, Ordering::Relaxed);
+        }
         self.active_generation.fetch_add(1, Ordering::Relaxed);
         new_epoch
+    }
+
+    /// Cancels pending and in-flight main-image decodes without resetting thumbnails or EXIF.
+    pub fn cancel_active_main(&self) {
+        if let Some(prev) = self.current_cancel.lock().take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+        if let Some(prev) = self.lookahead_cancel.lock().take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+        self.active_generation.fetch_add(1, Ordering::Relaxed);
+        let (lock, _) = &*self.main_queue;
+        lock.lock().pending.clear();
     }
 
     /// Evicts cached references for a trashed or closed-tab file path.
@@ -410,9 +428,14 @@ impl ImagePipeline {
         if let Some(prev) = self.current_cancel.lock().take() {
             prev.store(true, Ordering::Relaxed);
         }
+        if let Some(prev) = self.lookahead_cancel.lock().take() {
+            prev.store(true, Ordering::Relaxed);
+        }
         let generation_id = self.active_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel_flag = Arc::new(AtomicBool::new(false));
+        let lookahead_flag = Arc::new(AtomicBool::new(false));
         *self.current_cancel.lock() = Some(Arc::clone(&cancel_flag));
+        *self.lookahead_cancel.lock() = Some(Arc::clone(&lookahead_flag));
 
         let (lock, cvar) = &*self.main_queue;
         let mut state = lock.lock();
@@ -455,7 +478,7 @@ impl ImagePipeline {
                 tier: prefetch_tier,
                 max_gpu_dim,
                 preview_cap,
-                cancel_flag: Arc::new(AtomicBool::new(false)),
+                cancel_flag: Arc::clone(&lookahead_flag),
             });
         }
 
