@@ -5,11 +5,30 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=RAWSUITE_VERSION");
+
+    let mut build_version: Option<String> = None;
     if let Ok(ver) = env::var("RAWSUITE_VERSION") {
         let trimmed = ver.trim().trim_start_matches('v');
         if !trimmed.is_empty() {
-            println!("cargo:rustc-env=RAWSUITE_BUILD_VERSION={trimmed}");
+            build_version = Some(trimmed.to_string());
         }
+    }
+    if build_version.is_none()
+        && let Ok(out) = Command::new("git")
+            .args(["describe", "--tags", "--always", "--abbrev=0"])
+            .output()
+        && out.status.success()
+    {
+        let tag = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .trim_start_matches('v')
+            .to_string();
+        if !tag.is_empty() {
+            build_version = Some(tag);
+        }
+    }
+    if let Some(ver) = build_version {
+        println!("cargo:rustc-env=RAWSUITE_BUILD_VERSION={ver}");
     }
 
     println!("cargo:rerun-if-changed=../resources/icons/rawsuite-pick.ico");
