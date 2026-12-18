@@ -263,7 +263,9 @@ mod macos_dnd {
                 NSPoint::new(pt_in_view.x - 24.0, pt_in_view.y - 24.0),
                 NSSize::new(48.0, 48.0),
             );
-            item.setDraggingFrame_contents(frame_rect, Some(&icon));
+            unsafe {
+                item.setDraggingFrame_contents(frame_rect, Some(&icon));
+            }
             dragging_items.push(item);
         }
         if dragging_items.is_empty() {
