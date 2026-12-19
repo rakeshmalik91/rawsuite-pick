@@ -114,7 +114,18 @@ impl RawSuitePickApp {
                 } else {
                     format!("{}", tab.all_entries.len())
                 };
-                let label = format!("📁 {} ({count_label})", tab.title);
+                let label = (
+                    self.icons.image(
+                        "folder",
+                        14.0,
+                        if is_active {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_rgb(148, 163, 184)
+                        },
+                    ),
+                    format!(" {} ({count_label})", tab.title),
+                );
                 let fill = if is_active {
                     Color32::from_rgb(27, 39, 58)
                 } else {
@@ -133,14 +144,7 @@ impl RawSuitePickApp {
                     .inner_margin(egui::Margin::symmetric(8, 3))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let tab_resp = ui.selectable_label(
-                                is_active,
-                                RichText::new(label).size(12.0).color(if is_active {
-                                    Color32::WHITE
-                                } else {
-                                    Color32::from_rgb(148, 163, 184)
-                                }),
-                            );
+                            let tab_resp = ui.selectable_label(is_active, label);
                             if tab_resp.clicked() {
                                 activate_req = Some(idx);
                             }
@@ -149,7 +153,13 @@ impl RawSuitePickApp {
                             }
                             if self.tabs.len() > 1
                                 && ui
-                                    .small_button("×")
+                                    .add(
+                                        egui::Button::new(
+                                            self.icons.image("x", 11.0, Color32::from_rgb(148, 163, 184)),
+                                        )
+                                        .min_size(Vec2::new(22.0, 18.0))
+                                        .corner_radius(CornerRadius::same(4)),
+                                    )
                                     .on_hover_text("Close tab (Ctrl+W)")
                                     .clicked()
                             {
@@ -163,7 +173,14 @@ impl RawSuitePickApp {
             }
 
             if ui
-                .small_button("+ Tab")
+                .add(
+                    egui::Button::new((
+                        self.icons.image("plus", 12.0, Color32::from_rgb(148, 163, 184)),
+                        RichText::new(" Tab"),
+                    ))
+                    .min_size(Vec2::new(52.0, 20.0))
+                    .corner_radius(CornerRadius::same(4)),
+                )
                 .on_hover_text("Open folder in new tab (Ctrl+T)")
                 .clicked()
             {
@@ -209,7 +226,7 @@ impl RawSuitePickApp {
             ui.separator();
 
             if ui
-                .button(RichText::new("📂").strong())
+                .button(self.icons.image("folder_open", 18.0, Color32::WHITE))
                 .on_hover_text("Open folder in active tab (Ctrl+O)")
                 .clicked()
             {
@@ -229,66 +246,142 @@ impl RawSuitePickApp {
 
             ui.separator();
 
-            ui.selectable_value(&mut self.view_mode, ViewMode::Loupe, "▢")
-                .on_hover_text("Loupe view [E]");
-            ui.selectable_value(&mut self.view_mode, ViewMode::Grid, "⊞")
-                .on_hover_text("Grid view [G]");
             if ui
-                .selectable_value(&mut self.view_mode, ViewMode::Compare, "◫")
+                .selectable_label(
+                    self.view_mode == ViewMode::Loupe,
+                    self.icons.image("loupe", 18.0, Color32::WHITE),
+                )
+                .on_hover_text("Loupe view [E]")
+                .clicked()
+            {
+                self.view_mode = ViewMode::Loupe;
+            }
+            if ui
+                .selectable_label(
+                    self.view_mode == ViewMode::Grid,
+                    self.icons.image("grid", 18.0, Color32::WHITE),
+                )
+                .on_hover_text("Grid view [G]")
+                .clicked()
+            {
+                self.view_mode = ViewMode::Grid;
+            }
+            if ui
+                .selectable_label(
+                    self.view_mode == ViewMode::Compare,
+                    self.icons.image("compare", 18.0, Color32::WHITE),
+                )
                 .on_hover_text("2-Up Compare view [C]")
                 .clicked()
                 && self.pinned_compare_path.is_none()
-                && let Some(sel) = self.tab().selected_entry().cloned() {
-                    self.pin_compare_image(sel.path, sel.exif.focus_point);
-                }
+                && let Some(sel) = self.tab().selected_entry().cloned()
+            {
+                self.view_mode = ViewMode::Compare;
+                self.pin_compare_image(sel.path, sel.exif.focus_point);
+            }
             if ui
-                .selectable_value(&mut self.view_mode, ViewMode::MultiCompare, "◧5")
+                .selectable_label(
+                    self.view_mode == ViewMode::MultiCompare,
+                    self.icons.image("multi_compare", 18.0, Color32::WHITE),
+                )
                 .on_hover_text("Multi-Slider Compare view (up to 5) [S]")
                 .clicked()
                 && self.multi_compare_pins.is_empty()
-                && let Some(sel) = self.tab().selected_entry().cloned() {
-                    self.add_multi_compare_pin(sel.path, sel.exif.focus_point);
-                }
+                && let Some(sel) = self.tab().selected_entry().cloned()
+            {
+                self.view_mode = ViewMode::MultiCompare;
+                self.add_multi_compare_pin(sel.path, sel.exif.focus_point);
+            }
 
             ui.separator();
 
             {
+                let all_icon = self.icons.image("folder", 14.0, Color32::from_rgb(148, 163, 184));
+                let picked_icon =
+                    self.icons.image("check", 14.0, Color32::from_rgb(52, 211, 153));
+                let unmarked_icon =
+                    self.icons.image("circle", 14.0, Color32::from_rgb(148, 163, 184));
+                let rejected_icon =
+                    self.icons.image("x", 14.0, Color32::from_rgb(248, 113, 113));
+                let stacked_icon =
+                    self.icons.image("layers", 14.0, Color32::from_rgb(56, 189, 248));
+                let unstacked_icon =
+                    self.icons.image("list", 14.0, Color32::from_rgb(56, 189, 248));
                 let tab = self.tab_mut();
                 let prev_filter = tab.filter_mode;
-                ui.selectable_value(
-                    &mut tab.filter_mode,
-                    FilterMode::All,
-                    format!("All ({total_count})"),
-                )
-                .on_hover_text("Show all images");
-                ui.selectable_value(
-                    &mut tab.filter_mode,
-                    FilterMode::Picked,
-                    RichText::new(format!("✓ {picked}")).color(Color32::from_rgb(52, 211, 153)),
-                )
-                .on_hover_text(format!("Picked ({picked})"));
-                ui.selectable_value(
-                    &mut tab.filter_mode,
-                    FilterMode::Unmarked,
-                    format!("○ {unmarked}"),
-                )
-                .on_hover_text(format!("Unmarked ({unmarked})"));
-                ui.selectable_value(
-                    &mut tab.filter_mode,
-                    FilterMode::Rejected,
-                    RichText::new(format!("✕ {rejected}")).color(Color32::from_rgb(248, 113, 113)),
-                )
-                .on_hover_text(format!("Rejected ({rejected})"));
+                if ui
+                    .selectable_label(
+                        tab.filter_mode == FilterMode::All,
+                        (all_icon, RichText::new(format!(" All ({total_count})"))),
+                    )
+                    .on_hover_text("Show all images")
+                    .clicked()
+                {
+                    tab.filter_mode = FilterMode::All;
+                }
+                if ui
+                    .selectable_label(
+                        tab.filter_mode == FilterMode::Picked,
+                        (
+                            picked_icon,
+                            RichText::new(format!(" {picked}"))
+                                .color(Color32::from_rgb(52, 211, 153)),
+                        ),
+                    )
+                    .on_hover_text(format!("Picked ({picked})"))
+                    .clicked()
+                {
+                    tab.filter_mode = FilterMode::Picked;
+                }
+                if ui
+                    .selectable_label(
+                        tab.filter_mode == FilterMode::Unmarked,
+                        (
+                            unmarked_icon,
+                            RichText::new(format!(" {unmarked}")),
+                        ),
+                    )
+                    .on_hover_text(format!("Unmarked ({unmarked})"))
+                    .clicked()
+                {
+                    tab.filter_mode = FilterMode::Unmarked;
+                }
+                if ui
+                    .selectable_label(
+                        tab.filter_mode == FilterMode::Rejected,
+                        (
+                            rejected_icon,
+                            RichText::new(format!(" {rejected}"))
+                                .color(Color32::from_rgb(248, 113, 113)),
+                        ),
+                    )
+                    .on_hover_text(format!("Rejected ({rejected})"))
+                    .clicked()
+                {
+                    tab.filter_mode = FilterMode::Rejected;
+                }
 
                 if let Some(grouping) = &tab.grouping_result {
                     let g_cnt = grouping.groups.len();
                     let stack_label = if tab.stack_groups {
-                        format!("📚 Stacked ({g_cnt})")
+                        format!(" Stacked ({g_cnt})")
                     } else {
-                        "📑 Unstacked".to_string()
+                        " Unstacked".to_string()
+                    };
+                    let stack_icon = if tab.stack_groups {
+                        stacked_icon
+                    } else {
+                        unstacked_icon
                     };
                     if ui
-                        .selectable_label(tab.stack_groups, RichText::new(stack_label).color(Color32::from_rgb(56, 189, 248)))
+                        .selectable_label(
+                            tab.stack_groups,
+                            (
+                                stack_icon,
+                                RichText::new(stack_label)
+                                    .color(Color32::from_rgb(56, 189, 248)),
+                            ),
+                        )
                         .on_hover_text("Toggle between stacked groups and flat unstacked thumbnails")
                         .clicked()
                     {
@@ -358,54 +451,144 @@ impl RawSuitePickApp {
 
             ui.separator();
 
-            if ui
-                .toggle_value(&mut self.full_raw_demosaic, "RAW")
-                .on_hover_text("Full 16-bit RAW sensor demosaicing [R]")
-                .changed()
             {
-                raw_toggled = true;
-            }
-            ui.toggle_value(&mut self.inspection.focus_peaking, "Peak")
-                .on_hover_text("GPU Sobel Focus Peaking overlay [K]");
-            ui.toggle_value(&mut self.show_focus_point, "AF")
-                .on_hover_text("Show camera AF focus point box overlay");
-            ui.toggle_value(&mut self.subject_tracking_zoom, "Track")
-                .on_hover_text(
-                    "Center 1:1 zoom (double-click/Z) & navigation on AF subject focus point",
-                );
-            ui.toggle_value(&mut self.inspection.show_clipping, "Clip")
-                .on_hover_text("Highlight & Shadow clipping overlay [J]");
-            ui.toggle_value(&mut self.show_folder_tree, "Tree")
-                .on_hover_text("Toggle left folder hierarchy panel");
-            ui.toggle_value(&mut self.show_filmstrip, "Strip")
-                .on_hover_text("Toggle bottom filmstrip [B]");
-            ui.toggle_value(&mut self.show_inspector, "Info")
-                .on_hover_text("Toggle right inspector panel [I]");
-            if ui
-                .selectable_label(self.is_fullscreen, "Full")
-                .on_hover_text("Toggle Fullscreen [F11]")
-                .clicked()
-            {
-                self.set_fullscreen(ctx, !self.is_fullscreen);
+                let peak_on = self.inspection.focus_peaking;
+                let clip_on = self.inspection.show_clipping;
+                let af_on = self.show_focus_point;
+                let track_on = self.subject_tracking_zoom;
+                let tree_on = self.show_folder_tree;
+                let strip_on = self.show_filmstrip;
+                let info_on = self.show_inspector;
+
+                let muted = Color32::from_rgb(140, 150, 160);
+                let tint = |on: bool| if on { Color32::WHITE } else { muted };
+
+                if ui
+                    .toggle_value(&mut self.full_raw_demosaic, "RAW")
+                    .on_hover_text("Full 16-bit RAW sensor demosaicing [R]")
+                    .changed()
+                {
+                    raw_toggled = true;
+                }
+                if ui
+                    .selectable_label(
+                        peak_on,
+                        (self.icons.image("focus_peak", 14.0, tint(peak_on)), ""),
+                    )
+                    .on_hover_text("GPU Sobel Focus Peaking overlay [K]")
+                    .clicked()
+                {
+                    self.inspection.focus_peaking = !self.inspection.focus_peaking;
+                }
+                if ui
+                    .selectable_label(
+                        clip_on,
+                        (self.icons.image("warning", 14.0, tint(clip_on)), ""),
+                    )
+                    .on_hover_text("Highlight & Shadow clipping overlay [J]")
+                    .clicked()
+                {
+                    self.inspection.show_clipping = !self.inspection.show_clipping;
+                }
+                if ui
+                    .selectable_label(af_on, (self.icons.image("target", 14.0, tint(af_on)), ""))
+                    .on_hover_text("Show camera AF focus point box overlay")
+                    .clicked()
+                {
+                    self.show_focus_point = !self.show_focus_point;
+                }
+                if ui
+                    .selectable_label(
+                        track_on,
+                        (self.icons.image("play", 14.0, tint(track_on)), ""),
+                    )
+                    .on_hover_text(
+                        "Center 1:1 zoom (double-click/Z) & navigation on AF subject focus point",
+                    )
+                    .clicked()
+                {
+                    self.subject_tracking_zoom = !self.subject_tracking_zoom;
+                }
+
+                ui.separator();
+
+                if ui
+                    .selectable_label(
+                        tree_on,
+                        (self.icons.image("layers", 14.0, tint(tree_on)), ""),
+                    )
+                    .on_hover_text("Toggle left folder hierarchy panel")
+                    .clicked()
+                {
+                    self.show_folder_tree = !self.show_folder_tree;
+                }
+                if ui
+                    .selectable_label(
+                        strip_on,
+                        (self.icons.image("filmstrip", 14.0, tint(strip_on)), ""),
+                    )
+                    .on_hover_text("Toggle bottom filmstrip [B]")
+                    .clicked()
+                {
+                    self.show_filmstrip = !self.show_filmstrip;
+                }
+                if ui
+                    .selectable_label(info_on, (self.icons.image("info", 14.0, tint(info_on)), ""))
+                    .on_hover_text("Toggle right inspector panel [I]")
+                    .clicked()
+                {
+                    self.show_inspector = !self.show_inspector;
+                }
+                if ui
+                    .selectable_label(
+                        self.is_fullscreen,
+                        (
+                            self.icons.image("maximize", 14.0, tint(self.is_fullscreen)),
+                            "",
+                        ),
+                    )
+                    .on_hover_text("Toggle Fullscreen [F11]")
+                    .clicked()
+                {
+                    self.set_fullscreen(ctx, !self.is_fullscreen);
+                }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .selectable_label(self.show_about_modal, "ℹ About")
+                    .selectable_label(
+                        self.show_about_modal,
+                        (
+                            self.icons.image("info", 15.0, Color32::WHITE),
+                            RichText::new(" About"),
+                        ),
+                    )
                     .on_hover_text("About RawSuite: Pick")
                     .clicked()
                 {
                     self.show_about_modal = !self.show_about_modal;
                 }
                 if ui
-                    .selectable_label(self.show_help_modal, "? Help")
+                    .selectable_label(
+                        self.show_help_modal,
+                        (
+                            self.icons.image("help", 15.0, Color32::WHITE),
+                            RichText::new(" Help"),
+                        ),
+                    )
                     .on_hover_text("Keyboard shortcuts (F1)")
                     .clicked()
                 {
                     self.show_help_modal = !self.show_help_modal;
                 }
                 if ui
-                    .selectable_label(self.show_preferences_modal, "⚙ Settings")
+                    .selectable_label(
+                        self.show_preferences_modal,
+                        (
+                            self.icons.image("settings", 15.0, Color32::WHITE),
+                            RichText::new(" Settings"),
+                        ),
+                    )
                     .on_hover_text("Settings (Ctrl+,)")
                     .clicked()
                 {

@@ -228,6 +228,7 @@ impl RawSuitePickApp {
                         resp.context_menu(|ui| {
                             render_thumb_context_menu(
                                 ui,
+                                &self.icons,
                                 entry_idx,
                                 entry,
                                 has_paste_file,
@@ -333,13 +334,13 @@ impl RawSuitePickApp {
                             );
                         }
                         if entry.is_video {
-                            paint_video_thumb_badge(ui.painter(), thumb_area);
+                            paint_video_thumb_badge(ui.painter(), thumb_area, &self.icons);
                         }
 
                         if entry.flag != CullFlag::Unmarked {
-                            let (badge_txt, badge_bg) = match entry.flag {
-                                CullFlag::Picked => ("✓", Color32::from_rgb(16, 185, 129)),
-                                CullFlag::Rejected => ("✕", Color32::from_rgb(239, 68, 68)),
+                            let (badge_icon, badge_bg) = match entry.flag {
+                                CullFlag::Picked => ("check", Color32::from_rgb(16, 185, 129)),
+                                CullFlag::Rejected => ("x", Color32::from_rgb(239, 68, 68)),
                                 CullFlag::Unmarked => ("", Color32::TRANSPARENT),
                             };
                             let badge_rect = Rect::from_min_size(
@@ -348,13 +349,17 @@ impl RawSuitePickApp {
                             );
                             ui.painter()
                                 .rect_filled(badge_rect, CornerRadius::same(4), badge_bg);
-                            ui.painter().text(
-                                badge_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                badge_txt,
-                                FontId::proportional(11.0),
-                                Color32::WHITE,
-                            );
+                            if !badge_icon.is_empty() {
+                                self.icons.paint(
+                                    ui.painter(),
+                                    badge_icon,
+                                    Rect::from_center_size(
+                                        badge_rect.center(),
+                                        Vec2::splat(11.0),
+                                    ),
+                                    Color32::WHITE,
+                                );
+                            }
                         }
 
                         if entry.is_raw {
@@ -402,13 +407,13 @@ impl RawSuitePickApp {
                             let (badge_txt, badge_w, hover_txt) = if tab_ref.stack_groups {
                                 if !is_expanded {
                                     (
-                                        format!("📚 {group_size} ▸"),
+                                        format!("{group_size}",),
                                         48.0,
                                         format!("Expand {} stack ({group_size} frames)", assign.group_id),
                                     )
                                 } else {
                                     (
-                                        format!("{} #{} ▾", assign.group_id, assign.rank),
+                                        format!("{} #{}", assign.group_id, assign.rank),
                                         52.0,
                                         format!("Collapse {} stack", assign.group_id),
                                     )
@@ -454,13 +459,50 @@ impl RawSuitePickApp {
                                 ui.painter()
                                     .rect_filled(grp_rect, CornerRadius::same(3), badge_bg);
                             }
-                            ui.painter().text(
-                                grp_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                badge_txt,
-                                FontId::proportional(9.5),
-                                Color32::WHITE,
-                            );
+                            let font = FontId::proportional(9.5);
+                            if tab_ref.stack_groups && !is_expanded {
+                                self.icons.paint(
+                                    ui.painter(),
+                                    "layers",
+                                    Rect::from_min_size(
+                                        grp_rect.min + Vec2::new(4.0, 1.5),
+                                        Vec2::splat(12.0),
+                                    ),
+                                    Color32::WHITE,
+                                );
+                                ui.painter().text(
+                                    grp_rect.min + Vec2::new(18.0, grp_rect.height() / 2.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    &group_size.to_string(),
+                                    font,
+                                    Color32::WHITE,
+                                );
+                            } else if tab_ref.stack_groups && is_expanded {
+                                ui.painter().text(
+                                    grp_rect.min + Vec2::new(4.0, grp_rect.height() / 2.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    &format!("{} #{}", assign.group_id, assign.rank),
+                                    font,
+                                    Color32::WHITE,
+                                );
+                                self.icons.paint(
+                                    ui.painter(),
+                                    "chevron_down",
+                                    Rect::from_min_size(
+                                        grp_rect.max - Vec2::new(15.0, 12.0),
+                                        Vec2::splat(11.0),
+                                    ),
+                                    Color32::WHITE,
+                                );
+                            } else {
+                                ui.painter().text(
+                                    grp_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    &badge_txt,
+                                    font,
+                                    Color32::WHITE,
+                                );
+                            }
                         }
 
                         let font = FontId::proportional(10.5);

@@ -1,3 +1,4 @@
+use super::icons::Icons;
 use super::*;
 
 impl RawSuitePickApp {
@@ -23,8 +24,9 @@ impl RawSuitePickApp {
         if self.splash_logo.is_none() {
             self.splash_logo = load_rgba_texture(ctx, "rawsuite_pick_logo", APP_ICON_512);
         }
+        let controls_id = egui::Id::unique("pick_fullscreen_top_controls");
         if let Some(ir) = egui::Window::new("Controls")
-            .id(egui::Id::unique("pick_fullscreen_top_controls"))
+            .id(controls_id)
             .frame(fullscreen_window_frame(ctx, opacity))
             .default_pos(init_pos)
             .max_width((screen.width() - 20.0).max(280.0))
@@ -47,8 +49,12 @@ impl RawSuitePickApp {
                                 )
                                 .on_hover_text("RawSuite: Pick");
                             }
-                            let fit_label = if self.fit_mode { "100%" } else { "Fit" };
-                            if touch_button(ui, fit_label, true).clicked() {
+                            let fit_tip = if self.fit_mode {
+                                "100% [Z]"
+                            } else {
+                                "Fit [F]"
+                            };
+                            if icon_button(ui, &self.icons, "maximize", fit_tip, true).clicked() {
                                 if self.fit_mode {
                                     self.toggle_100_percent_zoom(self.last_viewport_size);
                                 } else {
@@ -57,13 +63,13 @@ impl RawSuitePickApp {
                                 }
                             }
 
-                            if touch_button(ui, "Loupe", true).clicked() {
+                            if icon_button(ui, &self.icons, "loupe", "Loupe [E]", true).clicked() {
                                 self.view_mode = ViewMode::Loupe;
                             }
-                            if touch_button(ui, "Grid", true).clicked() {
+                            if icon_button(ui, &self.icons, "grid", "Grid [G]", true).clicked() {
                                 self.view_mode = ViewMode::Grid;
                             }
-                            if touch_button(ui, "Compare", true).clicked() {
+                            if icon_button(ui, &self.icons, "compare", "Compare [C]", true).clicked() {
                                 if self.pinned_compare_path.is_none()
                                     && let Some(selected) = self.tab().selected_entry().cloned() {
                                         self.pin_compare_image(
@@ -73,7 +79,15 @@ impl RawSuitePickApp {
                                     }
                                 self.view_mode = ViewMode::Compare;
                             }
-                            if touch_button(ui, "Multi", true).clicked() {
+                            if icon_button(
+                                ui,
+                                &self.icons,
+                                "multi_compare",
+                                "Multi-Compare [S]",
+                                true,
+                            )
+                            .clicked()
+                            {
                                 if self.multi_compare_pins.is_empty()
                                     && let Some(selected) = self.tab().selected_entry().cloned() {
                                         self.add_multi_compare_pin(
@@ -84,23 +98,40 @@ impl RawSuitePickApp {
                                 self.view_mode = ViewMode::MultiCompare;
                             }
 
-                            toggle_panel_button(
+                            let folders_icon = if self.fullscreen_panels.folders.open {
+                                "folder_open"
+                            } else {
+                                "folder"
+                            };
+                            panel_icon_button(
                                 ui,
+                                &self.icons,
+                                folders_icon,
                                 "Folders",
                                 &mut self.fullscreen_panels.folders.open,
                             );
-                            toggle_panel_button(
+                            panel_icon_button(
                                 ui,
-                                "Info",
+                                &self.icons,
+                                "info",
+                                "Inspector [I]",
                                 &mut self.fullscreen_panels.inspector.open,
                             );
-                            toggle_panel_button(
+                            panel_icon_button(
                                 ui,
-                                "Strip",
+                                &self.icons,
+                                "filmstrip",
+                                "Filmstrip [B]",
                                 &mut self.fullscreen_panels.filmstrip.open,
                             );
-                            toggle_panel_button(ui, "Tabs", &mut self.fullscreen_panels.tabs.open);
-                            if touch_button(ui, "Exit", true).clicked() {
+                            panel_icon_button(
+                                ui,
+                                &self.icons,
+                                "layers",
+                                "Workspaces",
+                                &mut self.fullscreen_panels.tabs.open,
+                            );
+                            if icon_button(ui, &self.icons, "x", "Exit [Esc]", true).clicked() {
                                 self.set_fullscreen(ctx, false);
                             }
 
@@ -128,6 +159,22 @@ impl RawSuitePickApp {
             let collapsed = ir.inner.is_none();
             self.fullscreen_panels.controls_collapsed = collapsed;
             if collapsed {
+                // Re-open Controls by clicking anywhere on the collapsed title bar,
+                // not just the collapse arrow.
+                let title_clicked = ctx
+                    .read_response(controls_id.with("__title_click"))
+                    .map(|r| r.clicked())
+                    .unwrap_or(false);
+                if title_clicked {
+                    if let Some(mut state) = egui::containers::collapsing_header::CollapsingState::load(
+                        ctx,
+                        controls_id.with("collapsing"),
+                    ) {
+                        state.set_open(true);
+                        state.store(ctx);
+                    }
+                    self.fullscreen_panels.controls_collapsed = false;
+                }
                 let count = self.tab().visible_indices.len();
                 let label_text = if let Some(entry) = self.tab().selected_entry() {
                     format!(
@@ -182,7 +229,28 @@ impl RawSuitePickApp {
                         ui.horizontal(|ui| {
                             let selected_pos = self.tab().selected_visible_pos;
                             let visible_len = self.tab().visible_indices.len();
-                            if touch_button(ui, "‹ Prev", selected_pos > 0).clicked() {
+                            let prev_enabled = selected_pos > 0;
+                            let prev_tint = if prev_enabled {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_rgb(100, 116, 139)
+                            };
+                            let prev_fill = if prev_enabled {
+                                Color32::from_rgb(30, 41, 59)
+                            } else {
+                                Color32::from_rgb(45, 58, 82)
+                            };
+                            let prev_button = egui::Button::new(
+                                self.icons.image("arrow_left", 22.0, prev_tint),
+                            )
+                            .fill(prev_fill)
+                            .corner_radius(CornerRadius::same(10))
+                            .min_size(Vec2::new(58.0, 58.0));
+                            if ui
+                                .add_enabled(prev_enabled, prev_button)
+                                .on_hover_text("Previous [←]")
+                                .clicked()
+                            {
                                 self.step_selection(-1);
                             }
                             ui.separator();
@@ -195,89 +263,110 @@ impl RawSuitePickApp {
                                 .unwrap_or(CullFlag::Unmarked);
                             let rating = selected.as_ref().map(|entry| entry.rating).unwrap_or(0);
 
-                            for (label, value, color) in [
-                                ("✓ Pick", CullFlag::Picked, Color32::from_rgb(16, 185, 129)),
+                            for (icon, value, color, tip) in [
                                 (
-                                    "○ Clear",
+                                    "check",
+                                    CullFlag::Picked,
+                                    Color32::from_rgb(16, 185, 129),
+                                    "Pick [P]",
+                                ),
+                                (
+                                    "circle",
                                     CullFlag::Unmarked,
                                     Color32::from_rgb(71, 85, 105),
+                                    "Clear [U]",
                                 ),
                                 (
-                                    "✕ Reject",
+                                    "x",
                                     CullFlag::Rejected,
                                     Color32::from_rgb(220, 38, 38),
+                                    "Reject [X]",
                                 ),
                             ] {
-                                let button =
-                                    egui::Button::new(RichText::new(label).size(17.0).strong())
-                                        .fill(if flag == value {
-                                            color
-                                        } else {
-                                            Color32::from_rgb(30, 41, 59)
-                                        })
-                                        .corner_radius(CornerRadius::same(10))
-                                        .min_size(Vec2::new(104.0, 58.0));
-                                if ui.add_enabled(has_selection, button).clicked() {
+                                let selected = flag == value;
+                                let button = egui::Button::new(self.icons.image(
+                                    icon,
+                                    22.0,
+                                    if selected {
+                                        Color32::WHITE
+                                    } else {
+                                        color
+                                    },
+                                ))
+                                .fill(if selected {
+                                    color
+                                } else {
+                                    Color32::from_rgb(30, 41, 59)
+                                })
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(Vec2::new(58.0, 58.0));
+                                if ui
+                                    .add_enabled(has_selection, button)
+                                    .on_hover_text(tip)
+                                    .clicked()
+                                {
                                     self.set_current_flag(value);
                                 }
                             }
 
                             ui.separator();
                             for value in 0..=5 {
-                                let button = egui::Button::new(if value == 0 {
-                                    RichText::new("0").size(17.0).strong()
+                                let selected = rating == value;
+                                let tip = if value == 0 {
+                                    "Clear rating [0]".to_string()
                                 } else {
-                                    RichText::new("")
-                                })
-                                .fill(if rating == value {
-                                    Color32::from_rgb(161, 98, 7)
+                                    format!("Rating {value} [{value}]")
+                                };
+                                let button = egui::Button::new(egui::RichText::new("").size(1.0))
+                                    .fill(if selected {
+                                        Color32::from_rgb(161, 98, 7)
+                                    } else {
+                                        Color32::from_rgb(30, 41, 59)
+                                    })
+                                    .corner_radius(CornerRadius::same(10))
+                                    .min_size(Vec2::new(58.0, 58.0));
+                                let resp = ui
+                                    .add_enabled(has_selection, button)
+                                    .on_hover_text(&tip);
+
+                                let icon = "star";
+                                let icon_color = if value == 0 {
+                                    if selected {
+                                        Color32::WHITE
+                                    } else {
+                                        Color32::from_rgb(71, 85, 105)
+                                    }
+                                } else if selected {
+                                    Color32::from_rgb(251, 191, 36)
                                 } else {
-                                    Color32::from_rgb(30, 41, 59)
-                                })
-                                .corner_radius(CornerRadius::same(10))
-                                .min_size(Vec2::new(58.0, 58.0));
-                                let resp = ui.add_enabled(has_selection, button);
-                                if value > 0 {
-                                    let text_color = if has_selection {
-                                        ui.visuals().strong_text_color()
-                                    } else {
-                                        ui.visuals().weak_text_color()
-                                    };
-                                    let star_color = if has_selection {
-                                        Color32::from_rgb(251, 191, 36)
-                                    } else {
-                                        text_color
-                                    };
-                                    let center = resp.rect.center();
-                                    let galley = ui.painter().layout_no_wrap(
-                                        value.to_string(),
-                                        egui::FontId::proportional(17.0),
-                                        text_color,
-                                    );
-                                    let gap = 3.0;
-                                    let star_r = 7.0;
-                                    let galley_size = galley.size();
-                                    let total_w = galley_size.x + gap + star_r * 2.0;
-                                    let start_x = center.x - total_w * 0.5;
-                                    let star_center =
-                                        Pos2::new(start_x + galley_size.x + gap + star_r, center.y);
-                                    ui.painter().galley(
-                                        Pos2::new(start_x, center.y - galley_size.y * 0.5),
-                                        galley,
-                                        text_color,
-                                    );
-                                    paint_star(
-                                        ui.painter(),
-                                        star_center,
-                                        star_r,
-                                        Some(star_color),
-                                        Stroke::NONE,
-                                    );
-                                }
+                                    Color32::from_rgb(148, 163, 184)
+                                };
+                                let center = resp.rect.center();
+                                let icon_rect = Rect::from_center_size(
+                                    center - Vec2::new(0.0, 11.0),
+                                    Vec2::splat(22.0),
+                                );
+                                self.icons
+                                    .paint(ui.painter(), icon, icon_rect, icon_color);
+
+                                let text_color = if selected {
+                                    Color32::WHITE
+                                } else {
+                                    Color32::from_rgb(226, 232, 240)
+                                };
+                                let galley = ui.painter().layout_no_wrap(
+                                    value.to_string(),
+                                    egui::FontId::proportional(17.0),
+                                    text_color,
+                                );
+                                let text_pos = center + Vec2::new(0.0, 11.0) - galley.size() / 2.0;
+                                ui.painter().galley(text_pos, galley, text_color);
+
                                 if resp.clicked() {
                                     self.set_current_rating(value);
                                 }
                             }
+
                             let has_develop = self
                                 .profile
                                 .rawsuite_develop_path
@@ -285,12 +374,10 @@ impl RawSuitePickApp {
                                 .is_some_and(|p| p.is_file());
                             if has_develop {
                                 ui.separator();
-                                let develop_button = egui::Button::new(
-                                    RichText::new("🎨 Develop").size(16.0).strong(),
-                                )
-                                .fill(Color32::from_rgb(30, 41, 59))
-                                .corner_radius(CornerRadius::same(10))
-                                .min_size(Vec2::new(112.0, 58.0));
+                                let develop_button = egui::Button::new(self.icons.image("palette", 22.0, Color32::WHITE))
+                                    .fill(Color32::from_rgb(30, 41, 59))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .min_size(Vec2::new(112.0, 58.0));
                                 if ui
                                     .add_enabled(has_selection, develop_button)
                                     .on_hover_text(
@@ -303,7 +390,14 @@ impl RawSuitePickApp {
                                 }
                             }
                             ui.separator();
-                            if touch_button(ui, "Next ›", selected_pos + 1 < visible_len).clicked()
+                            if icon_button(
+                                ui,
+                                &self.icons,
+                                "arrow_right",
+                                "Next [→]",
+                                selected_pos + 1 < visible_len,
+                            )
+                            .clicked()
                             {
                                 self.step_selection(1);
                             }
@@ -437,8 +531,9 @@ fn show_persisted_fullscreen_window(
         .unwrap_or(spec.default_size);
     let alpha = fullscreen_overlay_alpha(opacity);
 
+    let window_id = egui::Id::unique(spec.id);
     if let Some(ir) = egui::Window::new(spec.title)
-        .id(egui::Id::unique(spec.id))
+        .id(window_id)
         .frame(fullscreen_window_frame(ctx, opacity))
         .default_pos(init_pos)
         .default_size(init_size)
@@ -459,6 +554,24 @@ fn show_persisted_fullscreen_window(
         state.pos = Some([rect.min.x, rect.min.y]);
         let new_collapsed = ir.inner.is_none();
         state.collapsed = new_collapsed;
+        if new_collapsed {
+            // Re-open the panel by clicking anywhere on the collapsed title bar,
+            // not just the collapse arrow.
+            let title_clicked = ctx
+                .read_response(window_id.with("__title_click"))
+                .map(|r| r.clicked())
+                .unwrap_or(false);
+            if title_clicked {
+                if let Some(mut cs) = egui::containers::collapsing_header::CollapsingState::load(
+                    ctx,
+                    window_id.with("collapsing"),
+                ) {
+                    cs.set_open(true);
+                    cs.store(ctx);
+                }
+                state.collapsed = false;
+            }
+        }
         if !new_collapsed && rect.height() >= 80.0 {
             state.size = Some([rect.width(), rect.height()]);
         }
@@ -466,30 +579,72 @@ fn show_persisted_fullscreen_window(
     state.open = open;
 }
 
-fn touch_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
-    ui.add_enabled(
+fn icon_button(
+    ui: &mut egui::Ui,
+    icons: &Icons,
+    icon: &str,
+    tooltip: &str,
+    enabled: bool,
+) -> egui::Response {
+    let tint = if enabled {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(100, 116, 139)
+    };
+    let fill = if enabled {
+        Color32::from_rgb(30, 41, 59)
+    } else {
+        Color32::from_rgb(45, 58, 82)
+    };
+    let mut resp = ui.add_enabled(
         enabled,
-        egui::Button::new(RichText::new(label).size(16.0).strong())
+        egui::Button::new(icons.image(icon, 22.0, tint))
+            .fill(fill)
             .corner_radius(CornerRadius::same(10))
-            .min_size(Vec2::new(82.0, 56.0)),
-    )
+            .min_size(Vec2::new(40.0, 40.0)),
+    );
+    if enabled {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    resp.on_hover_text(tooltip)
 }
 
-fn toggle_panel_button(ui: &mut egui::Ui, label: &str, open: &mut bool) {
-    let response = ui.add_sized(
-        Vec2::new(82.0, 56.0),
-        egui::Button::new(RichText::new(label).size(16.0).strong())
+fn panel_icon_button(
+    ui: &mut egui::Ui,
+    icons: &Icons,
+    icon: &str,
+    tooltip: &str,
+    open: &mut bool,
+) -> bool {
+    let tint = if *open {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(226, 232, 240)
+    };
+    let fill = if *open {
+        Color32::from_rgb(71, 85, 105)
+    } else {
+        Color32::from_rgb(30, 41, 59)
+    };
+    let mut resp = ui.add(
+        egui::Button::new(icons.image(icon, 22.0, tint))
             .selected(*open)
-            .corner_radius(CornerRadius::same(10)),
+            .fill(fill)
+            .corner_radius(CornerRadius::same(10))
+            .min_size(Vec2::new(40.0, 40.0)),
     );
-    if response.clicked() {
+    resp = resp.on_hover_text(tooltip);
+    if resp.clicked() {
         *open = !*open;
+        true
+    } else {
+        false
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+use super::*;
 
     #[test]
     fn fullscreen_panel_windows_start_hidden() {

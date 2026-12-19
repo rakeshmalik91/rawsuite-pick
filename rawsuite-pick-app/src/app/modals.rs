@@ -15,7 +15,7 @@ impl RawSuitePickApp {
             let mut confirm = false;
             let mut cancel = false;
 
-            egui::Window::new(format!("🗑 {title}"))
+            egui::Window::new(title)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -132,7 +132,7 @@ impl RawSuitePickApp {
                 let done = job.done.load(std::sync::atomic::Ordering::Relaxed);
                 let total = job.total.max(1);
                 let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
-                egui::Window::new("🗑 Moving to Recycle Bin...")
+                egui::Window::new("Moving to Recycle Bin...")
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -283,7 +283,7 @@ impl RawSuitePickApp {
         if self.show_preferences_modal {
             let mut open = self.show_preferences_modal;
             let pref_size = Vec2::new(880.0, 580.0);
-            egui::Window::new("⚙ Settings")
+            egui::Window::new("Settings")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(true)
@@ -373,13 +373,13 @@ impl RawSuitePickApp {
                                                 .is_some_and(|p| p.is_file());
                                             if valid {
                                                 ui.label(
-                                                    RichText::new("● Connected")
+                                                    RichText::new("Connected")
                                                         .size(11.5)
                                                         .color(Color32::from_rgb(52, 211, 153)),
                                                 );
                                             } else {
                                                 ui.label(
-                                                    RichText::new("● Not found")
+                                                    RichText::new("Not found")
                                                         .size(11.5)
                                                         .color(Color32::from_rgb(251, 191, 36)),
                                                 );
@@ -434,13 +434,13 @@ impl RawSuitePickApp {
                                                 .is_some_and(|p| p.is_file());
                                             if valid {
                                                 ui.label(
-                                                    RichText::new("● Connected")
+                                                    RichText::new("Connected")
                                                         .size(11.5)
                                                         .color(Color32::from_rgb(52, 211, 153)),
                                                 );
                                             } else {
                                                 ui.label(
-                                                    RichText::new("● Not found")
+                                                    RichText::new("Not found")
                                                         .size(11.5)
                                                         .color(Color32::from_rgb(251, 191, 36)),
                                                 );
@@ -501,13 +501,13 @@ impl RawSuitePickApp {
                                                 .is_some_and(|p| p.is_file());
                                             if lr_valid {
                                                 ui.label(
-                                                    RichText::new("● Connected")
+                                                    RichText::new("Connected")
                                                         .size(11.5)
                                                         .color(Color32::from_rgb(52, 211, 153)),
                                                 );
                                             } else {
                                                 ui.label(
-                                                    RichText::new("● Not found")
+                                                    RichText::new("Not found")
                                                         .size(11.5)
                                                         .color(Color32::from_rgb(251, 191, 36)),
                                                 );
@@ -562,13 +562,13 @@ impl RawSuitePickApp {
                                                 .is_some_and(|p| p.is_file());
                                             if gimp_valid {
                                                 ui.label(
-                                                    RichText::new("● Connected")
+                                                    RichText::new("Connected")
                                                         .size(11.5)
                                                         .color(Color32::from_rgb(52, 211, 153)),
                                                 );
                                             } else {
                                                 ui.label(
-                                                    RichText::new("● Not found")
+                                                    RichText::new("Not found")
                                                         .size(11.5)
                                                         .color(Color32::from_rgb(251, 191, 36)),
                                                 );

@@ -317,8 +317,11 @@ impl RawSuitePickApp {
                     if ui
                         .add_enabled(
                             rejected > 0,
-                            egui::Button::new(format!("🗑 Move Rejected to Trash ({rejected})"))
-                                .min_size(Vec2::new(ui.available_width(), 30.0)),
+                            egui::Button::new((
+                                self.icons.image("trash", 16.0, Color32::WHITE),
+                                format!(" Move Rejected to Trash ({rejected})"),
+                            ))
+                            .min_size(Vec2::new(ui.available_width(), 30.0)),
                         )
                         .clicked()
                     {
@@ -328,8 +331,11 @@ impl RawSuitePickApp {
                     if ui
                         .add_enabled(
                             picked > 0,
-                            egui::Button::new(format!("🗑 Move Flagged to Trash ({picked})"))
-                                .min_size(Vec2::new(ui.available_width(), 30.0)),
+                            egui::Button::new((
+                                self.icons.image("trash", 16.0, Color32::WHITE),
+                                format!(" Move Flagged to Trash ({picked})"),
+                            ))
+                            .min_size(Vec2::new(ui.available_width(), 30.0)),
                         )
                         .clicked()
                     {
@@ -339,8 +345,11 @@ impl RawSuitePickApp {
                     if ui
                         .add_enabled(
                             unmarked > 0,
-                            egui::Button::new(format!("🗑 Move Unmarked to Trash ({unmarked})"))
-                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                            egui::Button::new((
+                                self.icons.image("trash", 16.0, Color32::WHITE),
+                                format!(" Move Unmarked to Trash ({unmarked})"),
+                            ))
+                            .min_size(Vec2::new(ui.available_width(), 28.0)),
                         )
                         .clicked()
                     {
@@ -353,7 +362,10 @@ impl RawSuitePickApp {
                         if ui
                             .add_enabled(
                                 picked + rejected > 0,
-                                egui::Button::new("○ Unmark All"),
+                                egui::Button::new((
+                                    self.icons.image("circle", 16.0, Color32::WHITE),
+                                    " Unmark All",
+                                )),
                             )
                             .on_hover_text("Reset all Picked and Rejected flags in this folder to Unmarked")
                             .clicked()
@@ -361,14 +373,23 @@ impl RawSuitePickApp {
                             req_unmark_all = true;
                         }
                         if ui
-                            .add_enabled(picked > 0, egui::Button::new("📤 Copy Picks..."))
+                            .add_enabled(
+                                picked > 0,
+                                egui::Button::new((
+                                    self.icons.image("copy", 16.0, Color32::WHITE),
+                                    " Copy Picks...",
+                                )),
+                            )
                             .on_hover_text("Copy all Picked/Flagged photos to a destination folder")
                             .clicked()
                         {
                             copy_dest = rfd::FileDialog::new().pick_folder();
                         }
                         if ui
-                            .button("🏷 Export XMP")
+                            .button((
+                                self.icons.image("tag", 16.0, Color32::WHITE),
+                                " Export XMP",
+                            ))
                             .on_hover_text("Write Lightroom-compatible .xmp sidecars for flagged/rated photos")
                             .clicked()
                         {
@@ -425,8 +446,11 @@ impl RawSuitePickApp {
                             if ui
                                 .add_enabled(
                                     selected_path_for_edit.is_some(),
-                                    egui::Button::new("🎨 Edit in RawSuite: Develop")
-                                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                                    egui::Button::new((
+                                    self.icons.image("palette", 16.0, Color32::WHITE),
+                                    " Edit in RawSuite: Develop",
+                                ))
+                                .min_size(Vec2::new(ui.available_width(), 30.0)),
                                 )
                                 .on_hover_text("Open selected photo in RawSuite: Develop [Ctrl+E]")
                                 .clicked()
@@ -440,8 +464,11 @@ impl RawSuitePickApp {
                             if ui
                                 .add_enabled(
                                     active_folder_for_stacker.is_some(),
-                                    egui::Button::new("🌌 Open Folder in RawSuite: StarStacker")
-                                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                                    egui::Button::new((
+                                    self.icons.image("layers", 16.0, Color32::WHITE),
+                                    " Open Folder in RawSuite: StarStacker",
+                                ))
+                                .min_size(Vec2::new(ui.available_width(), 30.0)),
                                 )
                                 .on_hover_text("Open the active folder in RawSuite - StarStacker")
                                 .clicked()
@@ -455,8 +482,11 @@ impl RawSuitePickApp {
                             if ui
                                 .add_enabled(
                                     selected_path_for_edit.is_some(),
-                                    egui::Button::new("📷 Edit in Lightroom")
-                                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                                    egui::Button::new((
+                                    self.icons.image("camera", 16.0, Color32::WHITE),
+                                    " Edit in Lightroom",
+                                ))
+                                .min_size(Vec2::new(ui.available_width(), 30.0)),
                                 )
                                 .on_hover_text("Open selected photo in Adobe Lightroom")
                                 .clicked()
@@ -470,8 +500,11 @@ impl RawSuitePickApp {
                             && ui
                                 .add_enabled(
                                     selected_path_for_edit.is_some(),
-                                    egui::Button::new("🖌 Edit in GIMP")
-                                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                                    egui::Button::new((
+                                    self.icons.image("brush", 16.0, Color32::WHITE),
+                                    " Edit in GIMP",
+                                ))
+                                .min_size(Vec2::new(ui.available_width(), 30.0)),
                                 )
                                 .on_hover_text("Open selected photo in GIMP")
                                 .clicked()
@@ -503,8 +536,11 @@ impl RawSuitePickApp {
                     if ui
                         .add_enabled(
                             can_export,
-                            egui::Button::new("📤 Export... [Ctrl+Shift+E]")
-                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                            egui::Button::new((
+                                self.icons.image("export", 16.0, Color32::WHITE),
+                                " Export... [Ctrl+Shift+E]",
+                            ))
+                            .min_size(Vec2::new(ui.available_width(), 28.0)),
                         )
                         .clicked()
                     {
@@ -682,8 +718,11 @@ impl RawSuitePickApp {
                         if ui
                             .add_enabled(
                                 has_entries && !tool_busy,
-                                egui::Button::new("🧠 Group Similar Photo")
-                                    .min_size(Vec2::new(ui.available_width(), 28.0)),
+                                egui::Button::new((
+                                self.icons.image("users", 16.0, Color32::WHITE),
+                                " Group Similar Photo",
+                            ))
+                            .min_size(Vec2::new(ui.available_width(), 28.0)),
                             )
                             .on_hover_text(
                                 "Group burst / visually similar frames into stacks and optionally pick the sharpest frame(s)",
@@ -705,7 +744,10 @@ impl RawSuitePickApp {
                             let pick_n = self.grouping_pick_count.max(1);
                             ui.horizontal(|ui| {
                                 if ui
-                                    .button(format!("✓ Pick Top {pick_n} ({group_count})"))
+                                    .button((
+                                        self.icons.image("check", 16.0, Color32::from_rgb(52, 211, 153)),
+                                        format!(" Pick Top {pick_n} ({group_count})"),
+                                    ))
                                     .on_hover_text(
                                         "Mark the sharpest top N frame(s) in each group (and ungrouped singles if checked) as Picked",
                                     )
@@ -739,8 +781,11 @@ impl RawSuitePickApp {
                     if ui
                         .add_enabled(
                             has_entries && !tool_busy,
-                            egui::Button::new("📅 Rename by Date Taken")
-                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                            egui::Button::new((
+                                self.icons.image("calendar", 16.0, Color32::WHITE),
+                                " Rename by Date Taken",
+                            ))
+                            .min_size(Vec2::new(ui.available_width(), 28.0)),
                         )
                         .on_hover_text(
                             "Prefix files (0001_, 0002_...) in EXIF Date Taken order while retaining original names",
@@ -753,8 +798,11 @@ impl RawSuitePickApp {
                     if ui
                         .add_enabled(
                             has_entries && !tool_busy,
-                            egui::Button::new("🧬 Find Exact Duplicates")
-                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                            egui::Button::new((
+                                self.icons.image("duplicate", 16.0, Color32::WHITE),
+                                " Find Exact Duplicates",
+                            ))
+                            .min_size(Vec2::new(ui.available_width(), 28.0)),
                         )
                         .on_hover_text(
                             "Detect byte-identical duplicates (keeps 1 original per group and marks extras as Rejected)",
@@ -767,8 +815,11 @@ impl RawSuitePickApp {
                     if ui
                         .add_enabled(
                             dup_count > 0 && !tool_busy,
-                            egui::Button::new(format!("🗑 Move Duplicates to Trash ({dup_count})"))
-                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                            egui::Button::new((
+                                self.icons.image("trash", 16.0, Color32::WHITE),
+                                format!(" Move Duplicates to Trash ({dup_count})"),
+                            ))
+                            .min_size(Vec2::new(ui.available_width(), 28.0)),
                         )
                         .on_hover_text("Move marked exact duplicates to Windows Recycle Bin")
                         .clicked()
@@ -916,7 +967,7 @@ impl RawSuitePickApp {
             if ui
                 .add_enabled(
                     selected_pos + 1 < visible_len,
-                    egui::Button::new(RichText::new("▶").size(18.0).strong())
+                    egui::Button::new(self.icons.image("arrow_right", 18.0, Color32::WHITE))
                         .corner_radius(CornerRadius::same(10))
                         .min_size(Vec2::new(52.0, 48.0)),
                 )
@@ -936,9 +987,9 @@ impl RawSuitePickApp {
                     if ui
                         .add_enabled(
                             selected_pos > 0,
-                            egui::Button::new(RichText::new("◀").size(18.0).strong())
-                                .corner_radius(CornerRadius::same(10))
-                                .min_size(Vec2::new(52.0, 48.0)),
+egui::Button::new(self.icons.image("arrow_left", 18.0, Color32::WHITE))
+                        .corner_radius(CornerRadius::same(10))
+                        .min_size(Vec2::new(52.0, 48.0)),
                         )
                         .on_hover_text("Previous image [←]")
                         .clicked()
@@ -948,14 +999,15 @@ impl RawSuitePickApp {
 
                     let pick_selected = current_flag == CullFlag::Picked;
                     let pick_btn = egui::Button::new(
-                        RichText::new("✓")
-                            .size(20.0)
-                            .strong()
-                            .color(if pick_selected {
+                        self.icons.image(
+                            "check",
+                            20.0,
+                            if pick_selected {
                                 Color32::from_rgb(6, 24, 16)
                             } else {
                                 Color32::from_rgb(167, 243, 208)
-                            }),
+                            },
+                        ),
                     )
                     .fill(if pick_selected {
                         Color32::from_rgb(16, 185, 129)
@@ -978,10 +1030,7 @@ impl RawSuitePickApp {
 
                     let unmark_selected = current_flag == CullFlag::Unmarked;
                     let unmark_btn = egui::Button::new(
-                        RichText::new("○")
-                            .size(19.0)
-                            .strong()
-                            .color(Color32::from_rgb(226, 232, 240)),
+                        self.icons.image("circle", 19.0, Color32::from_rgb(226, 232, 240)),
                     )
                     .fill(if unmark_selected {
                         Color32::from_rgb(71, 85, 105)
@@ -1001,14 +1050,15 @@ impl RawSuitePickApp {
 
                     let rej_selected = current_flag == CullFlag::Rejected;
                     let rej_btn = egui::Button::new(
-                        RichText::new("✕")
-                            .size(20.0)
-                            .strong()
-                            .color(if rej_selected {
+                        self.icons.image(
+                            "x",
+                            20.0,
+                            if rej_selected {
                                 Color32::WHITE
                             } else {
                                 Color32::from_rgb(254, 202, 202)
-                            }),
+                            },
+                        ),
                     )
                     .fill(if rej_selected {
                         Color32::from_rgb(220, 38, 38)
@@ -1077,6 +1127,20 @@ impl RawSuitePickApp {
                                                     fill,
                                                     Stroke::new(1.5, stroke_col),
                                                 );
+                                                let num_color = if lit || hovered {
+                                                    Color32::WHITE
+                                                } else if has_selection {
+                                                    Color32::from_rgb(226, 232, 240)
+                                                } else {
+                                                    Color32::from_rgb(148, 163, 184)
+                                                };
+                                                let num_galley = ui.painter().layout_no_wrap(
+                                                    star.to_string(),
+                                                    egui::FontId::proportional(13.0),
+                                                    num_color,
+                                                );
+                                                let num_pos = rect.center() - num_galley.size() / 2.0;
+                                                ui.painter().galley(num_pos, num_galley, num_color);
                                                 if resp
                                                     .on_hover_text(format!(
                                                         "Set {star} star(s) [key {star}]"
@@ -1114,61 +1178,89 @@ impl RawSuitePickApp {
 
                     ui.separator();
 
+                    let cur_enabled = has_selection;
                     let trash_cur_btn = egui::Button::new(
-                        RichText::new("🗑")
-                            .size(18.0)
-                            .strong()
-                            .color(Color32::from_rgb(254, 215, 170)),
+                        self.icons.image("trash", 18.0, Color32::from_rgb(254, 215, 170)),
                     )
-                    .fill(Color32::from_rgb(74, 37, 20))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(234, 88, 12)))
+                    .fill(if cur_enabled {
+                        Color32::from_rgb(74, 37, 20)
+                    } else {
+                        Color32::from_rgb(45, 58, 82)
+                    })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if cur_enabled {
+                            Color32::from_rgb(234, 88, 12)
+                        } else {
+                            Color32::from_rgb(100, 116, 139)
+                        },
+                    ))
                     .corner_radius(CornerRadius::same(10))
                     .min_size(Vec2::new(52.0, 48.0));
-                    if ui
-                        .add_enabled(has_selection, trash_cur_btn)
-                        .on_hover_text(
-                            "Move current photo to OS Recycle Bin [Del] (never permanently deleted)",
-                        )
-                        .clicked()
-                    {
+                    let resp = ui.add(trash_cur_btn).on_hover_text(
+                        "Move current photo to OS Recycle Bin [Del] (never permanently deleted)",
+                    );
+                    if cur_enabled && resp.clicked() {
                         self.request_trash_modal(TrashBatchKind::CurrentOnly);
                     }
 
-                    let trash_rej_btn = egui::Button::new(
-                        RichText::new(format!("🗑 ✕ {rejected_count}"))
+                    let rej_enabled = rejected_count > 0;
+                    let trash_rej_btn = egui::Button::new((
+                        self.icons.image("trash", 16.0, Color32::WHITE),
+                        RichText::new(format!(" {rejected_count}"))
                             .size(14.5)
                             .strong()
                             .color(Color32::WHITE),
-                    )
-                    .fill(Color32::from_rgb(153, 27, 27))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(248, 113, 113)))
+                    ))
+                    .fill(if rej_enabled {
+                        Color32::from_rgb(153, 27, 27)
+                    } else {
+                        Color32::from_rgb(45, 58, 82)
+                    })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if rej_enabled {
+                            Color32::from_rgb(248, 113, 113)
+                        } else {
+                            Color32::from_rgb(100, 116, 139)
+                        },
+                    ))
                     .corner_radius(CornerRadius::same(10))
                     .min_size(Vec2::new(82.0, 48.0));
-                    if ui
-                        .add_enabled(rejected_count > 0, trash_rej_btn)
-                        .on_hover_text("Move all Rejected photos to Windows Recycle Bin [Ctrl+Backspace]")
-                        .clicked()
-                    {
+                    let resp = ui.add(trash_rej_btn).on_hover_text(format!(
+                        "Move all Rejected photos ({rejected_count}) to Recycle Bin [Ctrl+Backspace]"
+                    ));
+                    if rej_enabled && resp.clicked() {
                         self.request_trash_modal(TrashBatchKind::Rejected);
                     }
 
-                    let trash_flagged_btn = egui::Button::new(
-                        RichText::new(format!("🗑 ✓ {picked_count}"))
+                    let flag_enabled = picked_count > 0;
+                    let trash_flagged_btn = egui::Button::new((
+                        self.icons.image("trash", 16.0, Color32::WHITE),
+                        RichText::new(format!(" {picked_count}"))
                             .size(14.5)
                             .strong()
                             .color(Color32::from_rgb(254, 243, 199)),
-                    )
-                    .fill(Color32::from_rgb(92, 54, 16))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(245, 158, 11)))
+                    ))
+                    .fill(if flag_enabled {
+                        Color32::from_rgb(92, 54, 16)
+                    } else {
+                        Color32::from_rgb(45, 58, 82)
+                    })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if flag_enabled {
+                            Color32::from_rgb(245, 158, 11)
+                        } else {
+                            Color32::from_rgb(100, 116, 139)
+                        },
+                    ))
                     .corner_radius(CornerRadius::same(10))
                     .min_size(Vec2::new(82.0, 48.0));
-                    if ui
-                        .add_enabled(picked_count > 0, trash_flagged_btn)
-                        .on_hover_text(
-                            "Move all Flagged photos to Windows Recycle Bin [Ctrl+Shift+Backspace]",
-                        )
-                        .clicked()
-                    {
+                    let resp = ui.add(trash_flagged_btn).on_hover_text(format!(
+                        "Move all Flagged photos ({picked_count}) to Recycle Bin [Ctrl+Shift+Backspace]"
+                    ));
+                    if flag_enabled && resp.clicked() {
                         self.request_trash_modal(TrashBatchKind::PickedFlagged);
                     }
 

@@ -439,13 +439,19 @@ impl RawSuitePickApp {
                         self.open_folder_tab(path.to_path_buf(), true, ctx.clone());
                         ui.close();
                     }
-                    if ui
-                        .add_enabled(has_paste_file, egui::Button::new("📋 Paste File"))
-                        .clicked()
-                    {
-                        tree_state.paste_to_dir = Some(path.to_path_buf());
-                        ui.close();
-                    }
+if ui
+                    .add_enabled(
+                        has_paste_file,
+                        egui::Button::new((
+                            self.icons.image("paste", 14.0, Color32::WHITE),
+                            " Paste File",
+                        )),
+                    )
+                    .clicked()
+                {
+                    tree_state.paste_to_dir = Some(path.to_path_buf());
+                    ui.close();
+                }
                     ui.separator();
                     if ui.button("Open Folder in RawSuite: StarStacker").clicked() {
                         self.launch_rawsuite_starstacker(path);
@@ -526,13 +532,19 @@ impl RawSuitePickApp {
                     self.open_folder_tab(path.to_path_buf(), true, ctx.clone());
                     ui.close();
                 }
-                if ui
-                    .add_enabled(has_paste_file, egui::Button::new("📋 Paste File"))
-                    .clicked()
-                {
-                    tree_state.paste_to_dir = Some(path.to_path_buf());
-                    ui.close();
-                }
+if ui
+                        .add_enabled(
+                            has_paste_file,
+                            egui::Button::new((
+                                self.icons.image("paste", 14.0, Color32::WHITE),
+                                " Paste File",
+                            )),
+                        )
+                        .clicked()
+                    {
+                        tree_state.paste_to_dir = Some(path.to_path_buf());
+                        ui.close();
+                    }
                 ui.separator();
                 if ui.button("Open Folder in RawSuite: StarStacker").clicked() {
                     self.launch_rawsuite_starstacker(path);
@@ -608,9 +620,15 @@ impl RawSuitePickApp {
                     let can_forward = self.tab().folder_history.can_forward();
                     let parent_dir = parent_folder_for(current_folder.as_deref());
                     if ui
-                        .add_enabled(can_back, egui::Button::new("◀").small())
-                        .on_hover_text("Back to previous folder")
-                        .clicked()
+                            .add_enabled(
+                                can_back,
+                                egui::Button::new(
+                                    self.icons.image("arrow_left", 14.0, Color32::WHITE),
+                                )
+                                .min_size(Vec2::new(24.0, 20.0)),
+                            )
+                            .on_hover_text("Back to previous folder")
+                            .clicked()
                         && let Some(prev) = self.tab_mut().folder_history.go_back()
                     {
                         let idx = self.active_tab_idx;
@@ -619,9 +637,15 @@ impl RawSuitePickApp {
                         self.activate_tab(idx);
                     }
                     if ui
-                        .add_enabled(can_forward, egui::Button::new("▶").small())
-                        .on_hover_text("Forward to next folder")
-                        .clicked()
+                            .add_enabled(
+                                can_forward,
+                                egui::Button::new(
+                                    self.icons.image("arrow_right", 14.0, Color32::WHITE),
+                                )
+                                .min_size(Vec2::new(24.0, 20.0)),
+                            )
+                            .on_hover_text("Forward to next folder")
+                            .clicked()
                         && let Some(next) = self.tab_mut().folder_history.go_forward()
                     {
                         let idx = self.active_tab_idx;
@@ -630,16 +654,22 @@ impl RawSuitePickApp {
                         self.activate_tab(idx);
                     }
                     if ui
-                        .add_enabled(parent_dir.is_some(), egui::Button::new("▲").small())
-                        .on_hover_text("Up to parent folder")
-                        .clicked()
+                            .add_enabled(
+                                parent_dir.is_some(),
+                                egui::Button::new(
+                                    self.icons.image("arrow_up", 14.0, Color32::WHITE),
+                                )
+                                .min_size(Vec2::new(24.0, 20.0)),
+                            )
+                            .on_hover_text("Up to parent folder")
+                            .clicked()
                         && let Some(parent) = parent_dir
                     {
                         self.open_folder_in_active_tab(parent, ctx.clone());
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .small_button("↻")
+                            .small_button(self.icons.image("refresh_cw", 14.0, Color32::WHITE))
                             .on_hover_text("Refresh folder tree")
                             .clicked()
                         {
@@ -649,7 +679,7 @@ impl RawSuitePickApp {
                         }
                         if current_folder.is_some()
                             && ui
-                                .small_button("◎")
+                                .small_button(self.icons.image("target", 14.0, Color32::WHITE))
                                 .on_hover_text("Scroll to current folder")
                                 .clicked()
                         {

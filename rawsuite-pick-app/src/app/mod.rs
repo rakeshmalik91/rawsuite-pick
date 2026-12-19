@@ -52,6 +52,7 @@ mod file_ops;
 mod filmstrip;
 mod folder_tree;
 mod fullscreen;
+mod icons;
 mod inspector;
 mod modals;
 mod shortcuts;
@@ -110,6 +111,7 @@ fn open_containing_folder(path: &Path) {
 #[allow(clippy::too_many_arguments)]
 fn render_selected_transfer_menu(
     ui: &mut egui::Ui,
+    icons: &icons::Icons,
     entry_path: &Path,
     source_dir: &Path,
     target_count: usize,
@@ -119,9 +121,9 @@ fn render_selected_transfer_menu(
 ) -> bool {
     let verb = if is_copy { "Copy" } else { "Move" };
     let label = if target_count > 1 {
-        format!("📁 {verb} selected to folder ({target_count})")
+        format!(" {verb} selected to folder ({target_count})")
     } else {
-        format!("📁 {verb} selected to folder")
+        format!(" {verb} selected to folder")
     };
     let action_for = |dest: PathBuf| {
         if is_copy {
@@ -131,7 +133,11 @@ fn render_selected_transfer_menu(
         }
     };
     let mut picked = false;
-    ui.menu_button(label, |ui| {
+    let menu_label = (
+        icons.image("folder", 14.0, Color32::WHITE),
+        label,
+    );
+    ui.menu_button(menu_label, |ui| {
         let siblings = folder_tree::top_sibling_folders_of_image(entry_path, 10);
         let specials: Vec<PathBuf> = ["PICKED", "REJECTED"]
             .iter()
@@ -158,7 +164,10 @@ fn render_selected_transfer_menu(
             ui.label(RichText::new("Recent folders").strong().size(11.0));
             for dest in recents {
                 if ui
-                    .button(RichText::new(format!("📁 {}", dest.display())).size(11.0))
+                    .button((
+                        icons.image("folder", 14.0, Color32::WHITE),
+                        RichText::new(format!(" {}", dest.display())).size(11.0),
+                    ))
                     .clicked()
                 {
                     *out = Some(action_for(dest.clone()));
@@ -177,7 +186,10 @@ fn render_selected_transfer_menu(
                     .and_then(|n| n.to_str())
                     .unwrap_or("folder");
                 if ui
-                    .button(format!("📁 {name}"))
+                    .button((
+                        icons.image("folder", 14.0, Color32::WHITE),
+                        format!(" {name}"),
+                    ))
                     .on_hover_text(sibling.display().to_string())
                     .clicked()
                 {
@@ -190,12 +202,15 @@ fn render_selected_transfer_menu(
             ui.separator();
             for (special, dest) in ["PICKED", "REJECTED"].iter().zip(specials.iter()) {
                 let label = if dest.is_dir() {
-                    format!("📁 {special}")
+                    format!(" {special}")
                 } else {
-                    format!("📁 {special} (create if needed)")
+                    format!(" {special} (create if needed)")
                 };
                 if ui
-                    .button(label)
+                    .button((
+                        icons.image("folder_plus", 14.0, Color32::WHITE),
+                        label,
+                    ))
                     .on_hover_text(dest.display().to_string())
                     .clicked()
                 {
@@ -206,7 +221,10 @@ fn render_selected_transfer_menu(
         }
         ui.separator();
         if ui
-            .button("📂 Browse for folder…")
+            .button((
+                icons.image("folder_open", 16.0, Color32::WHITE),
+                " Browse for folder…",
+            ))
             .on_hover_text(format!(
                 "Open file browser to choose the destination folder to {verb_lower} to",
                 verb_lower = verb.to_ascii_lowercase()
@@ -227,6 +245,7 @@ fn render_selected_transfer_menu(
 #[allow(clippy::too_many_arguments)]
 fn render_thumb_context_menu(
     ui: &mut egui::Ui,
+    icons: &icons::Icons,
     entry_idx: usize,
     entry: &ImageEntry,
     has_paste_file: bool,
@@ -241,15 +260,33 @@ fn render_thumb_context_menu(
 ) {
     ui.label(RichText::new(&entry.file_name).strong().size(12.0));
     ui.separator();
-    if ui.button("✓ Flag / Pick  [P]").clicked() {
+    if ui
+        .button((
+            icons.image("check", 16.0, Color32::from_rgb(52, 211, 153)),
+            " Flag / Pick  [P]",
+        ))
+        .clicked()
+    {
         *out = Some(ThumbContextAction::SetFlag(entry_idx, CullFlag::Picked));
         ui.close();
     }
-    if ui.button("✕ Reject  [X]").clicked() {
+    if ui
+        .button((
+            icons.image("x", 16.0, Color32::from_rgb(248, 113, 113)),
+            " Reject  [X]",
+        ))
+        .clicked()
+    {
         *out = Some(ThumbContextAction::SetFlag(entry_idx, CullFlag::Rejected));
         ui.close();
     }
-    if ui.button("○ Unmark  [U]").clicked() {
+    if ui
+        .button((
+            icons.image("circle", 16.0, Color32::from_rgb(226, 232, 240)),
+            " Unmark  [U]",
+        ))
+        .clicked()
+    {
         *out = Some(ThumbContextAction::SetFlag(entry_idx, CullFlag::Unmarked));
         ui.close();
     }
@@ -281,17 +318,38 @@ fn render_thumb_context_menu(
         ));
         ui.close();
     }
-    if has_develop && ui.button("🎨 Open in RawSuite: Develop").clicked() {
+    if has_develop
+        && ui
+            .button((
+                icons.image("palette", 16.0, Color32::WHITE),
+                " Open in RawSuite: Develop",
+            ))
+            .clicked()
+    {
         *out = Some(ThumbContextAction::EditInRawSuiteDevelop(
             entry.path.clone(),
         ));
         ui.close();
     }
-    if has_lightroom && ui.button("🎨 Open in Lightroom").clicked() {
+    if has_lightroom
+        && ui
+            .button((
+                icons.image("camera", 16.0, Color32::WHITE),
+                " Open in Lightroom",
+            ))
+            .clicked()
+    {
         *out = Some(ThumbContextAction::EditInLightroom(entry.path.clone()));
         ui.close();
     }
-    if has_gimp && ui.button("🖌 Open in GIMP").clicked() {
+    if has_gimp
+        && ui
+            .button((
+                icons.image("brush", 16.0, Color32::WHITE),
+                " Open in GIMP",
+            ))
+            .clicked()
+    {
         *out = Some(ThumbContextAction::EditInGimp(entry.path.clone()));
         ui.close();
     }
@@ -317,6 +375,7 @@ fn render_thumb_context_menu(
     if let Some(source_dir) = entry.path.parent() {
         let copy_picked = render_selected_transfer_menu(
             ui,
+            icons,
             &entry.path,
             source_dir,
             move_target_count,
@@ -326,6 +385,7 @@ fn render_thumb_context_menu(
         );
         let move_picked = render_selected_transfer_menu(
             ui,
+            icons,
             &entry.path,
             source_dir,
             move_target_count,
@@ -338,13 +398,22 @@ fn render_thumb_context_menu(
         }
     }
     ui.separator();
-    if ui.button("📂 Open Containing Folder").clicked() {
+    if ui
+        .button((
+            icons.image("folder_open", 16.0, Color32::WHITE),
+            " Open Containing Folder",
+        ))
+        .clicked()
+    {
         *out = Some(ThumbContextAction::OpenContainingFolder(entry.path.clone()));
         ui.close();
     }
     ui.separator();
     if ui
-        .button(RichText::new("🗑 Move to Recycle Bin").color(Color32::from_rgb(248, 113, 113)))
+        .button((
+            icons.image("trash", 16.0, Color32::from_rgb(248, 113, 113)),
+            RichText::new(" Move to Recycle Bin").color(Color32::from_rgb(248, 113, 113)),
+        ))
         .clicked()
     {
         *out = Some(ThumbContextAction::TrashSingle(
@@ -892,6 +961,7 @@ pub struct RawSuitePickApp {
     show_splash: bool,
     splash_started_at: Instant,
     splash_logo: Option<egui::TextureHandle>,
+    icons: icons::Icons,
 
     // Multi-tab folder workspaces
     tabs: Vec<FolderTab>,
@@ -1027,6 +1097,7 @@ impl RawSuitePickApp {
         profile: UserProfile,
     ) -> Self {
         apply_darkroom_theme(&cc.egui_ctx);
+        let icon_set = icons::Icons::load(&cc.egui_ctx);
         let system_tray = match tray::SystemTray::new(&cc.egui_ctx, APP_ICON_512, "RawSuite: Pick")
         {
             Ok(tray) => Some(tray),
@@ -1181,6 +1252,7 @@ impl RawSuitePickApp {
             show_splash,
             splash_started_at: Instant::now(),
             splash_logo,
+            icons: icon_set,
             tabs: Vec::new(),
             active_tab_idx: 0,
             next_tab_id: 1,
@@ -2920,7 +2992,7 @@ impl RawSuitePickApp {
             let msg = if rating == 0 {
                 format!("Cleared rating on {multi_cnt} selected images.")
             } else {
-                format!("Rated {multi_cnt} selected images {rating}★.")
+                format!("Rated {multi_cnt} selected images with {rating} star(s).")
             };
             self.set_toast(msg, false);
         }

@@ -3971,6 +3971,7 @@ dependencies = [
  "rawsuite-pick-core",
  "rawsuite-pick-gpu",
  "rawsuite-pick-io",
+ "resvg",
  "rfd",
  "serde",
  "serde_json",

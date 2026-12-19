@@ -357,7 +357,10 @@ impl RawSuitePickApp {
                                 .map(|n| n.to_string_lossy().to_string())
                                 .unwrap_or_else(|| format!("Pin {}", idx + 1));
                             if ui
-                                .button(format!("{}: {}  ✕", idx + 1, name))
+                                .button((
+                                    self.icons.image("x", 12.0, Color32::from_rgb(248, 113, 113)),
+                                    format!(" {}: {}", idx + 1, name),
+                                ))
                                 .on_hover_text("Unpin from Multi-Compare")
                                 .clicked()
                             {
@@ -628,11 +631,10 @@ impl RawSuitePickApp {
                 14.0,
                 Stroke::new(1.5, Color32::from_rgba_unmultiplied(248, 250, 252, 230)),
             );
-            painter.text(
-                handle_pos,
-                egui::Align2::CENTER_CENTER,
-                "⇄",
-                FontId::proportional(13.0),
+            self.icons.paint(
+                painter,
+                "swap",
+                Rect::from_center_size(handle_pos, Vec2::splat(14.0)),
                 Color32::WHITE,
             );
         }
@@ -694,7 +696,7 @@ impl RawSuitePickApp {
             painter.text(
                 pill_rect.center(),
                 egui::Align2::CENTER_CENTER,
-                format!("{:.0}% ▴", self.zoom * 100.0),
+                format!("{:.0}%", self.zoom * 100.0),
                 FontId::proportional(10.5),
                 Color32::from_rgba_unmultiplied(248, 250, 252, 230),
             );
@@ -808,12 +810,11 @@ impl RawSuitePickApp {
                 Color32::from_rgba_unmultiplied(15, 23, 42, 195)
             },
         );
-        painter.text(
-            toggle_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "▾",
-            FontId::proportional(10.5),
-            Color32::from_rgba_unmultiplied(248, 250, 252, 235),
+        self.icons.paint(
+            ui.painter(),
+            "chevron_down",
+            Rect::from_center_size(toggle_rect.center(), Vec2::splat(11.0)),
+            Color32::WHITE,
         );
     }
 
@@ -971,6 +972,7 @@ impl RawSuitePickApp {
                             resp.context_menu(|ui| {
                                 render_thumb_context_menu(
                                     ui,
+                                    &self.icons,
                                     entry_idx,
                                     entry,
                                     has_paste_file,
@@ -1101,7 +1103,7 @@ impl RawSuitePickApp {
                                 );
                             }
                             if entry.is_video {
-                                paint_video_thumb_badge(ui.painter(), img_rect);
+                                paint_video_thumb_badge(ui.painter(), img_rect, &self.icons);
                             }
 
                             paint_grid_rating_badge(ui.painter(), img_rect, entry.rating);
@@ -1112,13 +1114,13 @@ impl RawSuitePickApp {
                                 let (badge_txt, badge_w, hover_txt) = if tab_ref.stack_groups {
                                     if !is_expanded {
                                         (
-                                            format!("📚 {group_size} ▸"),
+                                            format!("{group_size}",),
                                             62.0,
                                             format!("Expand {} stack ({group_size} frames) to look inside", assign.group_id),
                                         )
                                     } else {
                                         (
-                                            format!("{} #{} ▾", assign.group_id, assign.rank),
+                                            format!("{} #{}", assign.group_id, assign.rank),
                                             68.0,
                                             format!("Collapse {} stack", assign.group_id),
                                         )
@@ -1167,13 +1169,50 @@ impl RawSuitePickApp {
                                         badge_bg,
                                     );
                                 }
-                                ui.painter().text(
-                                    grp_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    badge_txt,
-                                    FontId::proportional(10.0),
-                                    Color32::WHITE,
-                                );
+                                let font = FontId::proportional(10.0);
+                                if tab_ref.stack_groups && !is_expanded {
+                                    self.icons.paint(
+                                        ui.painter(),
+                                        "layers",
+                                        Rect::from_min_size(
+                                            grp_rect.min + Vec2::new(4.0, 3.0),
+                                            Vec2::splat(12.0),
+                                        ),
+                                        Color32::WHITE,
+                                    );
+                                    ui.painter().text(
+                                        grp_rect.min + Vec2::new(18.0, grp_rect.height() / 2.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        &group_size.to_string(),
+                                        font,
+                                        Color32::WHITE,
+                                    );
+                                } else if tab_ref.stack_groups && is_expanded {
+                                    ui.painter().text(
+                                        grp_rect.min + Vec2::new(4.0, grp_rect.height() / 2.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        &format!("{} #{}", assign.group_id, assign.rank),
+                                        font,
+                                        Color32::WHITE,
+                                    );
+                                    self.icons.paint(
+                                        ui.painter(),
+                                        "chevron_down",
+                                        Rect::from_min_size(
+                                            grp_rect.max - Vec2::new(16.0, 13.0),
+                                            Vec2::splat(11.0),
+                                        ),
+                                        Color32::WHITE,
+                                    );
+                                } else {
+                                    ui.painter().text(
+                                        grp_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        &badge_txt,
+                                        font,
+                                        Color32::WHITE,
+                                    );
+                                }
                             }
 
                             let footer_rect = Rect::from_min_max(
@@ -1194,12 +1233,30 @@ impl RawSuitePickApp {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui.small_button("✕").clicked() {
-                                                quick_flag = Some((entry_idx, CullFlag::Rejected));
-                                            }
-                                            if ui.small_button("✓").clicked() {
-                                                quick_flag = Some((entry_idx, CullFlag::Picked));
-                                            }
+if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    self.icons.image("x", 12.0, Color32::WHITE),
+                                                )
+                                                .min_size(Vec2::new(24.0, 20.0))
+                                                .corner_radius(CornerRadius::same(4)),
+                                            )
+                                            .clicked()
+                                        {
+                                            quick_flag = Some((entry_idx, CullFlag::Rejected));
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    self.icons.image("check", 12.0, Color32::WHITE),
+                                                )
+                                                .min_size(Vec2::new(24.0, 20.0))
+                                                .corner_radius(CornerRadius::same(4)),
+                                            )
+                                            .clicked()
+                                        {
+                                            quick_flag = Some((entry_idx, CullFlag::Picked));
+                                        }
                                         },
                                     );
                                 });

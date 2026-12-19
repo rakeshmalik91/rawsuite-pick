@@ -1,3 +1,4 @@
+use super::icons::Icons;
 use super::*;
 
 pub(super) fn apply_darkroom_theme(ctx: &egui::Context) {
@@ -37,18 +38,21 @@ pub(super) fn paint_fit_texture(painter: &egui::Painter, rect: Rect, tex: &egui:
     );
 }
 
-pub(super) fn paint_video_thumb_badge(painter: &egui::Painter, rect: Rect) {
+pub(super) fn paint_video_thumb_badge(
+    painter: &egui::Painter,
+    rect: Rect,
+    icons: &Icons,
+) {
     let center = rect.center();
     painter.circle_filled(
         center,
         13.0,
         Color32::from_rgba_unmultiplied(8, 12, 20, 210),
     );
-    painter.text(
-        center + Vec2::new(1.0, 0.0),
-        egui::Align2::CENTER_CENTER,
-        "▶",
-        FontId::proportional(13.0),
+    icons.paint(
+        painter,
+        "play",
+        Rect::from_center_size(center, Vec2::splat(12.0)),
         Color32::from_rgb(191, 219, 254),
     );
 }
@@ -334,7 +338,7 @@ pub(super) fn fit_text_middle(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+use super::*;
 
     #[test]
     fn fit_text_middle_preserves_full_text_when_width_allows() {
