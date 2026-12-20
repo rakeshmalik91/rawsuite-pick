@@ -1183,7 +1183,7 @@ impl RawSuitePickApp {
                                     ui.painter().text(
                                         grp_rect.min + Vec2::new(18.0, grp_rect.height() / 2.0),
                                         egui::Align2::LEFT_CENTER,
-                                        &group_size.to_string(),
+                                        group_size.to_string(),
                                         font,
                                         Color32::WHITE,
                                     );
@@ -1191,7 +1191,7 @@ impl RawSuitePickApp {
                                     ui.painter().text(
                                         grp_rect.min + Vec2::new(4.0, grp_rect.height() / 2.0),
                                         egui::Align2::LEFT_CENTER,
-                                        &format!("{} #{}", assign.group_id, assign.rank),
+                                        format!("{} #{}", assign.group_id, assign.rank),
                                         font,
                                         Color32::WHITE,
                                     );

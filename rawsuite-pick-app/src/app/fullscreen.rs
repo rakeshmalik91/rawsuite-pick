@@ -159,18 +159,8 @@ impl RawSuitePickApp {
             if collapsed {
                 // Re-open Controls by clicking anywhere on the collapsed title bar,
                 // not just the collapse arrow.
-                let title_clicked = ctx
-                    .read_response(controls_id.with("__title_click"))
-                    .map(|r| r.clicked())
-                    .unwrap_or(false);
-                if title_clicked {
-                    if let Some(mut state) = egui::containers::collapsing_header::CollapsingState::load(
-                        ctx,
-                        controls_id.with("collapsing"),
-                    ) {
-                        state.set_open(true);
-                        state.store(ctx);
-                    }
+                if collapsed_title_bar_clicked(ctx, rect, ir.response.dragged()) {
+                    expand_collapsed_window(ctx, controls_id);
                     self.fullscreen_panels.controls_collapsed = false;
                 }
                 egui::Area::new(egui::Id::unique("pick_fullscreen_controls_filename"))
@@ -580,29 +570,39 @@ fn show_persisted_fullscreen_window(
         state.pos = Some([rect.min.x, rect.min.y]);
         let new_collapsed = ir.inner.is_none();
         state.collapsed = new_collapsed;
-        if new_collapsed {
+        if new_collapsed && collapsed_title_bar_clicked(ctx, rect, ir.response.dragged()) {
             // Re-open the panel by clicking anywhere on the collapsed title bar,
             // not just the collapse arrow.
-            let title_clicked = ctx
-                .read_response(window_id.with("__title_click"))
-                .map(|r| r.clicked())
-                .unwrap_or(false);
-            if title_clicked {
-                if let Some(mut cs) = egui::containers::collapsing_header::CollapsingState::load(
-                    ctx,
-                    window_id.with("collapsing"),
-                ) {
-                    cs.set_open(true);
-                    cs.store(ctx);
-                }
-                state.collapsed = false;
-            }
+            expand_collapsed_window(ctx, window_id);
+            state.collapsed = false;
         }
         if !new_collapsed && rect.height() >= 80.0 {
             state.size = Some([rect.width(), rect.height()]);
         }
     }
     state.open = open;
+}
+
+fn collapsed_title_bar_clicked(ctx: &egui::Context, rect: Rect, dragged: bool) -> bool {
+    if dragged {
+        return false;
+    }
+    ctx.input(|i| {
+        i.pointer.primary_clicked()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|pos| rect.contains(pos))
+    })
+}
+
+fn expand_collapsed_window(ctx: &egui::Context, window_id: egui::Id) {
+    if let Some(mut cs) = egui::containers::collapsing_header::CollapsingState::load(
+        ctx,
+        window_id.with("collapsing"),
+    ) {
+        cs.set_open(true);
+        cs.store(ctx);
+    }
 }
 
 fn icon_button(
@@ -613,9 +613,7 @@ fn icon_button(
     enabled: bool,
     active: bool,
 ) -> egui::Response {
-    let tint = if active {
-        Color32::WHITE
-    } else if enabled {
+    let tint = if active || enabled {
         Color32::WHITE
     } else {
         Color32::from_rgb(100, 116, 139)

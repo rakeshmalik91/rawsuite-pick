@@ -338,7 +338,7 @@ pub(super) fn fit_text_middle(
 
 #[cfg(test)]
 mod tests {
-use super::*;
+    use super::*;
 
     #[test]
     fn fit_text_middle_preserves_full_text_when_width_allows() {

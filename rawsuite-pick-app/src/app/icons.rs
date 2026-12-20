@@ -151,12 +151,13 @@ fn load_svg_texture(
     let transform = resvg::tiny_skia::Transform::from_scale(scale, scale);
     let mut pixmap_mut = pixmap.as_mut();
     resvg::render(&tree, transform, &mut pixmap_mut);
-    drop(pixmap_mut);
 
     let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
     for (dst, src) in rgba
-        .chunks_exact_mut(4)
-        .zip(pixmap.data().chunks_exact(4))
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(pixmap.data().as_chunks::<4>().0.iter())
     {
         let alpha = src[3];
         if alpha == 0 {
@@ -173,4 +174,25 @@ fn load_svg_texture(
     let color =
         egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
     ctx.load_texture(name, color, egui::TextureOptions::LINEAR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ICONS;
+    use std::collections::HashSet;
+
+    #[test]
+    fn all_bundled_svg_icons_parse_and_have_unique_names() {
+        let mut seen = HashSet::new();
+        for &(name, svg) in ICONS {
+            assert!(seen.insert(name), "duplicate icon name: {name}");
+            let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default())
+                .unwrap_or_else(|err| panic!("invalid SVG for icon {name}: {err}"));
+            let size = tree.size();
+            assert!(
+                size.width() > 0.0 && size.height() > 0.0,
+                "icon {name} has zero dimension: {size:?}"
+            );
+        }
+    }
 }
