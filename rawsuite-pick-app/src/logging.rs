@@ -6,6 +6,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const FREEZE_THRESHOLD: Duration = Duration::from_secs(8);
+pub const MAX_LAUNCH_LOGS: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogDirs {
@@ -63,6 +64,48 @@ fn now_millis() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+pub fn create_launch_log_path(logs_dir: &Path, prefix: &str, max_files: usize) -> PathBuf {
+    let _ = fs::create_dir_all(logs_dir);
+    let stamp = format_utc_stamp(SystemTime::now());
+    let pid = std::process::id();
+    let keep_existing = max_files.saturating_sub(1);
+    prune_old_launch_logs(logs_dir, prefix, keep_existing);
+    logs_dir.join(format!("{prefix}-{stamp}-{pid}.log"))
+}
+
+pub fn prune_old_launch_logs(logs_dir: &Path, prefix: &str, keep: usize) {
+    let Ok(entries) = fs::read_dir(logs_dir) else {
+        return;
+    };
+    let name_prefix = format!("{prefix}-");
+    let mut files: Vec<(std::time::SystemTime, String, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_file() {
+                return None;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with(&name_prefix) || !name.ends_with(".log") {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(UNIX_EPOCH);
+            Some((modified, name, path))
+        })
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    if files.len() > keep {
+        let remove_count = files.len() - keep;
+        for (_, _, path) in files.into_iter().take(remove_count) {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 pub fn write_crash_report(
@@ -259,6 +302,53 @@ mod tests {
         let text = fs::read_to_string(&path).expect("read freeze report");
         assert!(text.contains("stall_ms: 9250"));
         assert!(text.contains("RawSuite: Pick"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_old_launch_logs_retains_newest_ten_and_ignores_subdirs() {
+        let dir = std::env::temp_dir().join(format!(
+            "rawsuite_pick_launch_logs_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let dirs = LogDirs::ensure(&dir);
+        for i in 0..12u32 {
+            let path = dirs
+                .logs_dir
+                .join(format!("rawsuite-pick-20261220-0000{i:02}-1.log"));
+            fs::write(&path, format!("log {i}")).expect("write log");
+        }
+        let crash = dirs.crashes_dir.join("crash-keep.log");
+        fs::write(&crash, "crash").expect("write crash");
+
+        let new_path = create_launch_log_path(&dirs.logs_dir, "rawsuite-pick", MAX_LAUNCH_LOGS);
+        fs::write(&new_path, "current").expect("write current");
+
+        let remaining: Vec<_> = fs::read_dir(&dirs.logs_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_file())
+            .collect();
+        assert_eq!(remaining.len(), MAX_LAUNCH_LOGS);
+        assert!(crash.exists(), "crashes/ files must not be pruned");
+        assert!(
+            !dirs
+                .logs_dir
+                .join("rawsuite-pick-20261220-000000-1.log")
+                .exists()
+        );
+        assert!(
+            !dirs
+                .logs_dir
+                .join("rawsuite-pick-20261220-000002-1.log")
+                .exists()
+        );
+        assert!(
+            dirs.logs_dir
+                .join("rawsuite-pick-20261220-000011-1.log")
+                .exists()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

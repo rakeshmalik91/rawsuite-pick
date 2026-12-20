@@ -34,13 +34,11 @@ fn init_file_logger() {
     let dirs = rawsuite_pick_app::logging::LogDirs::ensure(&base_dir);
     let log_dir = dirs.logs_dir;
     let crashes_dir = dirs.crashes_dir;
-    let log_path = log_dir.join("rawsuite-pick.log");
-    if let Ok(meta) = std::fs::metadata(&log_path)
-        && meta.len() > 5 * 1024 * 1024
-    {
-        let backup = log_dir.join("rawsuite-pick.log.1");
-        let _ = std::fs::rename(&log_path, backup);
-    }
+    let log_path = rawsuite_pick_app::logging::create_launch_log_path(
+        &log_dir,
+        "rawsuite-pick",
+        rawsuite_pick_app::logging::MAX_LAUNCH_LOGS,
+    );
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,wgpu=warn,naga=warn"));
 
