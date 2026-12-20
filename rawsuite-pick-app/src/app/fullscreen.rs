@@ -24,8 +24,22 @@ impl RawSuitePickApp {
         if self.splash_logo.is_none() {
             self.splash_logo = load_rgba_texture(ctx, "rawsuite_pick_logo", APP_ICON_512);
         }
+        let label_text = match self.tab().selected_entry() {
+            Some(entry) => format!(
+                "{} / {} · {}",
+                self.tab().selected_visible_pos + 1,
+                self.tab().visible_indices.len(),
+                entry.file_name
+            ),
+            None => "No image selected".to_string(),
+        };
+        let title = if self.fullscreen_panels.controls_collapsed {
+            "Controls".to_string()
+        } else {
+            format!("Controls — {label_text}")
+        };
         let controls_id = egui::Id::unique("pick_fullscreen_top_controls");
-        if let Some(ir) = egui::Window::new("Controls")
+        if let Some(ir) = egui::Window::new(title)
             .id(controls_id)
             .frame(fullscreen_window_frame(ctx, opacity))
             .default_pos(init_pos)
@@ -54,7 +68,7 @@ impl RawSuitePickApp {
                             } else {
                                 "Fit [F]"
                             };
-                            if icon_button(ui, &self.icons, "maximize", fit_tip, true).clicked() {
+                            if icon_button(ui, &self.icons, "maximize", fit_tip, true, self.fit_mode).clicked() {
                                 if self.fit_mode {
                                     self.toggle_100_percent_zoom(self.last_viewport_size);
                                 } else {
@@ -63,13 +77,13 @@ impl RawSuitePickApp {
                                 }
                             }
 
-                            if icon_button(ui, &self.icons, "loupe", "Loupe [E]", true).clicked() {
+                            if icon_button(ui, &self.icons, "loupe", "Loupe [E]", true, self.view_mode == ViewMode::Loupe).clicked() {
                                 self.view_mode = ViewMode::Loupe;
                             }
-                            if icon_button(ui, &self.icons, "grid", "Grid [G]", true).clicked() {
+                            if icon_button(ui, &self.icons, "grid", "Grid [G]", true, self.view_mode == ViewMode::Grid).clicked() {
                                 self.view_mode = ViewMode::Grid;
                             }
-                            if icon_button(ui, &self.icons, "compare", "Compare [C]", true).clicked() {
+                            if icon_button(ui, &self.icons, "compare", "Compare [C]", true, self.view_mode == ViewMode::Compare).clicked() {
                                 if self.pinned_compare_path.is_none()
                                     && let Some(selected) = self.tab().selected_entry().cloned() {
                                         self.pin_compare_image(
@@ -85,6 +99,7 @@ impl RawSuitePickApp {
                                 "multi_compare",
                                 "Multi-Compare [S]",
                                 true,
+                                self.view_mode == ViewMode::MultiCompare,
                             )
                             .clicked()
                             {
@@ -131,25 +146,8 @@ impl RawSuitePickApp {
                                 "Workspaces",
                                 &mut self.fullscreen_panels.tabs.open,
                             );
-                            if icon_button(ui, &self.icons, "x", "Exit [Esc]", true).clicked() {
+                            if icon_button(ui, &self.icons, "x", "Exit [Esc]", true, false).clicked() {
                                 self.set_fullscreen(ctx, false);
-                            }
-
-                            let selected = self.tab().selected_entry();
-                            let count = self.tab().visible_indices.len();
-                            if let Some(entry) = selected {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} / {} · {}",
-                                        self.tab().selected_visible_pos + 1,
-                                        count,
-                                        entry.file_name
-                                    ))
-                                    .size(15.0)
-                                    .strong(),
-                                );
-                            } else {
-                                ui.label(RichText::new("No image selected").size(15.0));
                             }
                         });
             })
@@ -175,17 +173,6 @@ impl RawSuitePickApp {
                     }
                     self.fullscreen_panels.controls_collapsed = false;
                 }
-                let count = self.tab().visible_indices.len();
-                let label_text = if let Some(entry) = self.tab().selected_entry() {
-                    format!(
-                        "{} / {} · {}",
-                        self.tab().selected_visible_pos + 1,
-                        count,
-                        entry.file_name
-                    )
-                } else {
-                    "No image selected".to_string()
-                };
                 egui::Area::new(egui::Id::unique("pick_fullscreen_controls_filename"))
                     .order(egui::Order::Foreground)
                     .fixed_pos(Pos2::new(rect.left(), rect.bottom() + 4.0))
@@ -206,16 +193,38 @@ impl RawSuitePickApp {
                                                 .corner_radius(CornerRadius::same(4)),
                                         );
                                     }
-                                    ui.label(RichText::new(label_text).size(13.0).strong());
+                                    ui.label(RichText::new(label_text.as_str()).size(13.0).strong());
                                 });
                             });
                     });
             }
         }
 
-        egui::Area::new(egui::Id::unique("pick_fullscreen_rating_controls"))
+        let default_pos = self
+            .fullscreen_panels
+            .controls_bottom
+            .pos
+            .map(|[x, y]| Pos2::new(x, y))
+            .unwrap_or_else(|| {
+                let width = (screen.width() * 0.75).min(980.0);
+                Pos2::new(
+                    (screen.center().x - width * 0.5).max(screen.left() + 8.0),
+                    screen.bottom() - 86.0,
+                )
+            });
+        let size = self
+            .fullscreen_panels
+            .controls_bottom
+            .size
+            .map(|[w, h]| Vec2::new(w.max(1.0), h.max(1.0)))
+            .unwrap_or_else(|| Vec2::new(980.0, 74.0));
+        let default_pos = clamp_strip_pos(default_pos, size, screen);
+        let area_id = egui::Id::unique("pick_fullscreen_rating_controls");
+        let area_response = egui::Area::new(area_id)
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -12.0))
+            .default_pos(default_pos)
+            .constrain(false)
+            .movable(true)
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(Color32::from_rgba_unmultiplied(12, 16, 25, overlay_alpha))
@@ -396,6 +405,7 @@ impl RawSuitePickApp {
                                 "arrow_right",
                                 "Next [→]",
                                 selected_pos + 1 < visible_len,
+                                false,
                             )
                             .clicked()
                             {
@@ -404,6 +414,15 @@ impl RawSuitePickApp {
                         });
                     });
             });
+
+        let frame_rect = area_response.response.rect;
+        let strip = &mut self.fullscreen_panels.controls_bottom;
+        let new_pos = [frame_rect.min.x, frame_rect.min.y];
+        if strip.pos.map(|p| p != new_pos).unwrap_or(true) {
+            self.profile_dirty = true;
+        }
+        strip.pos = Some(new_pos);
+        strip.size = Some([frame_rect.width().max(1.0), frame_rect.height().max(1.0)]);
     }
 
     fn render_fullscreen_panels(&mut self, ctx: &egui::Context) {
@@ -497,6 +516,13 @@ fn clamp_window_pos(pos: [f32; 2], screen: Rect) -> Pos2 {
     )
 }
 
+fn clamp_strip_pos(pos: Pos2, size: Vec2, screen: Rect) -> Pos2 {
+    Pos2::new(
+        pos.x.clamp(screen.left(), (screen.right() - size.x).max(screen.left())),
+        pos.y.clamp(screen.top(), (screen.bottom() - size.y).max(screen.top())),
+    )
+}
+
 fn fullscreen_overlay_alpha(opacity: f32) -> u8 {
     (opacity.clamp(0.2, 1.0) * 255.0).round() as u8
 }
@@ -585,13 +611,18 @@ fn icon_button(
     icon: &str,
     tooltip: &str,
     enabled: bool,
+    active: bool,
 ) -> egui::Response {
-    let tint = if enabled {
+    let tint = if active {
+        Color32::WHITE
+    } else if enabled {
         Color32::WHITE
     } else {
         Color32::from_rgb(100, 116, 139)
     };
-    let fill = if enabled {
+    let fill = if active {
+        Color32::from_rgb(74, 108, 147)
+    } else if enabled {
         Color32::from_rgb(30, 41, 59)
     } else {
         Color32::from_rgb(45, 58, 82)
@@ -733,5 +764,24 @@ use super::*;
         // Offset screens clamp against their own origin, not (0,0).
         let offset = Rect::from_min_max(Pos2::new(1920.0, 0.0), Pos2::new(3840.0, 1080.0));
         assert_eq!(clamp_window_pos([0.0, -10.0], offset), Pos2::new(1920.0, 0.0));
+    }
+
+    #[test]
+    fn clamp_strip_pos_keeps_strip_on_screen() {
+        let screen = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1920.0, 1080.0));
+        let size = Vec2::new(900.0, 74.0);
+        assert_eq!(
+            clamp_strip_pos(Pos2::new(-50.0, -20.0), size, screen),
+            Pos2::new(0.0, 0.0)
+        );
+        assert_eq!(
+            clamp_strip_pos(Pos2::new(2500.0, 1400.0), size, screen),
+            Pos2::new(1020.0, 1006.0)
+        );
+        let tiny = Rect::from_min_max(Pos2::new(10.0, 20.0), Pos2::new(50.0, 40.0));
+        assert_eq!(
+            clamp_strip_pos(Pos2::new(999.0, 999.0), size, tiny),
+            Pos2::new(10.0, 20.0)
+        );
     }
 }

@@ -90,6 +90,8 @@ pub struct FullscreenPanelsState {
     pub controls_pos: Option<[f32; 2]>,
     #[serde(default)]
     pub controls_collapsed: bool,
+    #[serde(default)]
+    pub controls_bottom: FullscreenPanelGeometry,
 }
 
 /// Global user profile stored in the user's home directory (`~/.rawsuite-pick/profile.json`).
@@ -1375,6 +1377,19 @@ mod tests {
         let restored: UserProfile = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(restored.fullscreen_panels, profile.fullscreen_panels);
         assert!((restored.fullscreen_panel_opacity - 0.65).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fullscreen_bottom_controls_roundtrip() {
+        let mut profile = UserProfile::default();
+        profile.fullscreen_panels.controls_bottom.pos = Some([120.0, 700.0]);
+        profile.fullscreen_panels.controls_bottom.size = Some([900.0, 74.0]);
+        let json = serde_json::to_string(&profile).expect("serialize");
+        let restored: UserProfile = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(
+            restored.fullscreen_panels.controls_bottom,
+            profile.fullscreen_panels.controls_bottom
+        );
     }
 
     #[test]
