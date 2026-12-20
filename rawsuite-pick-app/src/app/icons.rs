@@ -17,16 +17,23 @@ impl Icons {
         Self { textures }
     }
 
+    fn get(&self, name: &str) -> &egui::TextureHandle {
+        self.textures.get(name).unwrap_or_else(|| {
+            tracing::error!("icon texture not loaded: {name}");
+            self.textures
+                .get("warning")
+                .or_else(|| self.textures.values().next())
+                .expect("at least one icon texture must be loaded")
+        })
+    }
+
     pub(super) fn image(
         &self,
         name: &str,
         size: f32,
         tint: egui::Color32,
     ) -> egui::Image<'static> {
-        let texture = self
-            .textures
-            .get(name)
-            .unwrap_or_else(|| panic!("icon texture not loaded: {name}"));
+        let texture = self.get(name);
         egui::Image::new((texture.id(), egui::vec2(size, size))).tint(tint)
     }
 
@@ -37,10 +44,7 @@ impl Icons {
         rect: egui::Rect,
         tint: egui::Color32,
     ) {
-        let texture = self
-            .textures
-            .get(name)
-            .unwrap_or_else(|| panic!("icon texture not loaded: {name}"));
+        let texture = self.get(name);
         painter.image(
             texture.id(),
             rect,

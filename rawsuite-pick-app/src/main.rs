@@ -31,14 +31,16 @@ fn init_file_logger() {
         .parent()
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(app_data_root);
-    let log_dir = base_dir.join("logs");
-    let _ = std::fs::create_dir_all(&log_dir);
+    let dirs = rawsuite_pick_app::logging::LogDirs::ensure(&base_dir);
+    let log_dir = dirs.logs_dir;
+    let crashes_dir = dirs.crashes_dir;
     let log_path = log_dir.join("rawsuite-pick.log");
     if let Ok(meta) = std::fs::metadata(&log_path)
-        && meta.len() > 5 * 1024 * 1024 {
-            let backup = log_dir.join("rawsuite-pick.log.1");
-            let _ = std::fs::rename(&log_path, backup);
-        }
+        && meta.len() > 5 * 1024 * 1024
+    {
+        let backup = log_dir.join("rawsuite-pick.log.1");
+        let _ = std::fs::rename(&log_path, backup);
+    }
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,wgpu=warn,naga=warn"));
 
@@ -58,7 +60,17 @@ fn init_file_logger() {
 
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        tracing::error!("PANIC: {info}");
+        let report = rawsuite_pick_app::logging::write_crash_report(
+            &crashes_dir,
+            "RawSuite: Pick",
+            env!("CARGO_PKG_VERSION"),
+            info,
+        );
+        if let Some(path) = report {
+            tracing::error!("PANIC (report: {}): {info}", path.display());
+        } else {
+            tracing::error!("PANIC: {info}");
+        }
         prev_hook(info);
     }));
     tracing::info!(

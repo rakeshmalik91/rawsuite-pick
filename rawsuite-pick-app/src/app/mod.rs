@@ -954,6 +954,7 @@ pub struct RawSuitePickApp {
     gpu_summary: String,
     max_gpu_dim: u32,
     _instance_guard: Option<SingleInstanceGuard>,
+    freeze_watchdog: crate::logging::FreezeWatchdog,
     ipc_rx: Option<Receiver<IpcCommand>>,
     system_tray: Option<tray::SystemTray>,
 
@@ -1247,6 +1248,17 @@ impl RawSuitePickApp {
             gpu_summary,
             max_gpu_dim,
             _instance_guard: instance_guard,
+            freeze_watchdog: crate::logging::FreezeWatchdog::start(
+                crate::logging::LogDirs::ensure(
+                    rawsuite_pick_io::persistence::user_profile_path()
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new(".")),
+                )
+                .freezes_dir,
+                "RawSuite: Pick",
+                env!("CARGO_PKG_VERSION"),
+                crate::logging::FREEZE_THRESHOLD,
+            ),
             ipc_rx,
             system_tray,
             show_splash,
@@ -3643,6 +3655,7 @@ impl RawSuitePickApp {
 
 impl eframe::App for RawSuitePickApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let _frame_guard = self.freeze_watchdog.begin_frame();
         win_shell::set_window_handle(frame);
         let ctx = ui.ctx().clone();
         if self.pending_startup_fullscreen {
