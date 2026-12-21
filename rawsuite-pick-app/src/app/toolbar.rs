@@ -500,7 +500,7 @@ impl RawSuitePickApp {
                 if ui
                     .selectable_label(
                         track_on,
-                        (self.icons.image("play", 14.0, tint(track_on)), ""),
+                        (self.icons.image("crosshair", 14.0, tint(track_on)), ""),
                     )
                     .on_hover_text(
                         "Center 1:1 zoom (double-click/Z) & navigation on AF subject focus point",
@@ -515,7 +515,7 @@ impl RawSuitePickApp {
                 if ui
                     .selectable_label(
                         tree_on,
-                        (self.icons.image("layers", 14.0, tint(tree_on)), ""),
+                        (self.icons.image("folder", 14.0, tint(tree_on)), ""),
                     )
                     .on_hover_text("Toggle left folder hierarchy panel")
                     .clicked()
@@ -551,6 +551,43 @@ impl RawSuitePickApp {
                     .clicked()
                 {
                     self.set_fullscreen(ctx, !self.is_fullscreen);
+                }
+                let share_on = self.lan_share.is_some();
+                let share_tip = if let Some(server) = &self.lan_share {
+                    format!("Stop Local Share ({})", server.url())
+                } else {
+                    "Start Local Share & Copy URL".to_string()
+                };
+                let share_tint = if share_on {
+                    Color32::from_rgb(56, 189, 248)
+                } else {
+                    Color32::from_rgb(148, 163, 184)
+                };
+                if ui
+                    .selectable_label(share_on, (self.icons.image("share", 14.0, share_tint), ""))
+                    .on_hover_text(share_tip)
+                    .clicked()
+                {
+                    if self.lan_share.is_some() {
+                        self.lan_share = None;
+                        self.lan_share_renderer = None;
+                        self.lan_share_status = "Stopped.".to_string();
+                    } else {
+                        match super::lan_share::LanShareServer::start(
+                            super::lan_share::DEFAULT_LAN_PORT,
+                        ) {
+                            Ok(server) => {
+                                let url = server.url();
+                                ctx.copy_text(url.clone());
+                                self.lan_share_status = format!("Sharing (copied): {url}");
+                                self.lan_share = Some(server);
+                                self.lan_share_dirty = true;
+                            }
+                            Err(err) => {
+                                self.lan_share_status = err;
+                            }
+                        }
+                    }
                 }
             }
 

@@ -136,6 +136,16 @@ const ICONS: &[(&str, &str)] = &[
         include_str!("../../../resources/icons/refresh_cw.svg"),
     ),
     ("target", include_str!("../../../resources/icons/target.svg")),
+    ("crop", include_str!("../../../resources/icons/crop.svg")),
+    (
+        "external_link",
+        include_str!("../../../resources/icons/external_link.svg"),
+    ),
+    (
+        "crosshair",
+        include_str!("../../../resources/icons/crosshair.svg"),
+    ),
+    ("share", include_str!("../../../resources/icons/share.svg")),
 ];
 
 fn load_svg_texture(
