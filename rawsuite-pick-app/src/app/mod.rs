@@ -1680,7 +1680,7 @@ impl RawSuitePickApp {
     }
 
     fn poll_lan_share(&mut self, desktop_ctx: &egui::Context) {
-        let Some(server) = self.lan_share.take() else {
+        let Some(mut server) = self.lan_share.take() else {
             self.lan_share_renderer = None;
             return;
         };
@@ -1713,7 +1713,7 @@ impl RawSuitePickApp {
 
         let elapsed = remote.last_rendered_at.elapsed();
         let should_render = (has_events || self.lan_share_dirty)
-            && elapsed >= Duration::from_millis(33)
+            && elapsed >= Duration::from_millis(16)
             || elapsed >= Duration::from_millis(400);
 
         if should_render {

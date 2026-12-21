@@ -7,6 +7,7 @@
 //! `~/.rawsuite-lan-share/<app>.json`, and whichever app binds `0.0.0.0:7878`
 //! acts as the unified tabbed Hub proxying requests for both apps.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, UdpSocket};
@@ -481,6 +482,7 @@ pub struct LanShareServer {
     shared: Arc<FrameHub>,
     encoder: FrameEncoder,
     event_rx: mpsc::Receiver<LanInputEvent>,
+    pending_events: VecDeque<LanInputEvent>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -550,6 +552,7 @@ impl LanShareServer {
             shared,
             encoder,
             event_rx,
+            pending_events: VecDeque::new(),
             threads,
         })
     }
@@ -572,13 +575,31 @@ impl LanShareServer {
         self.encoder.submit(rgba, width, height);
     }
 
-    pub fn drain_events(&self) -> Vec<LanInputEvent> {
-        let mut out = Vec::new();
+    pub fn drain_events(&mut self) -> Vec<LanInputEvent> {
         while let Ok(ev) = self.event_rx.try_recv() {
-            out.push(ev);
+            self.pending_events.push_back(ev);
         }
-        out
+        split_event_frame(&mut self.pending_events)
     }
+}
+
+fn split_event_frame(pending: &mut VecDeque<LanInputEvent>) -> Vec<LanInputEvent> {
+    let mut out = Vec::new();
+    let mut saw_release = false;
+    while let Some(front) = pending.front() {
+        if saw_release && matches!(front, LanInputEvent::PointerDown { .. }) {
+            break;
+        }
+        let ev = pending.pop_front().unwrap();
+        if matches!(
+            ev,
+            LanInputEvent::PointerUp { .. } | LanInputEvent::PointerGone
+        ) {
+            saw_release = true;
+        }
+        out.push(ev);
+    }
+    out
 }
 
 impl Drop for LanShareServer {
@@ -1185,7 +1206,10 @@ function enqueue(ev) {
   } else {
     queue.push(ev);
   }
-  if (!flushScheduled) {
+  const urgent = ev.type === 'pointer_down' || ev.type === 'pointer_up' || ev.type === 'pointer_gone';
+  if (urgent) {
+    if (!flushing) flushQueue();
+  } else if (!flushScheduled) {
     flushScheduled = true;
     setTimeout(() => {
       flushScheduled = false;
@@ -1244,22 +1268,27 @@ function mapCoords(clientX, clientY) {
 
 inputLayer.addEventListener('contextmenu', (e) => e.preventDefault());
 
+function syncActiveTouches(touchList) {
+  activeTouches.clear();
+  for (const t of touchList) {
+    activeTouches.set(t.identifier, [t.clientX, t.clientY]);
+  }
+}
+
 inputLayer.addEventListener('touchstart', (e) => {
   e.preventDefault();
   touchHandled = true;
-  for (const t of e.changedTouches) {
-    activeTouches.set(t.identifier, [t.clientX, t.clientY]);
-  }
-  if (activeTouches.size === 2) {
-    const pts = [...activeTouches.values()];
-    lastPinchDist = Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
+  syncActiveTouches(e.touches);
+  if (e.touches.length === 2) {
+    const t0 = e.touches[0], t1 = e.touches[1];
+    lastPinchDist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
     if (primaryButtonDown) {
       primaryButtonDown = false;
       enqueue({ type: 'pointer_gone' });
     }
     return;
   }
-  if (activeTouches.size === 1) {
+  if (e.touches.length === 1) {
     const t = e.touches[0];
     const [x, y] = mapCoords(t.clientX, t.clientY);
     primaryButtonDown = true;
@@ -1269,14 +1298,10 @@ inputLayer.addEventListener('touchstart', (e) => {
 
 inputLayer.addEventListener('touchmove', (e) => {
   e.preventDefault();
-  for (const t of e.changedTouches) {
-    if (activeTouches.has(t.identifier)) {
-      activeTouches.set(t.identifier, [t.clientX, t.clientY]);
-    }
-  }
-  if (activeTouches.size === 2) {
-    const pts = [...activeTouches.values()];
-    const dist = Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
+  syncActiveTouches(e.touches);
+  if (e.touches.length === 2) {
+    const t0 = e.touches[0], t1 = e.touches[1];
+    const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
     if (lastPinchDist !== null) {
       const delta = (dist - lastPinchDist) * 1.5;
       if (Math.abs(delta) > 0.5) {
@@ -1286,7 +1311,7 @@ inputLayer.addEventListener('touchmove', (e) => {
     lastPinchDist = dist;
     return;
   }
-  if (activeTouches.size === 1) {
+  if (e.touches.length === 1) {
     const t = e.touches[0];
     const [x, y] = mapCoords(t.clientX, t.clientY);
     enqueue({ type: 'pointer_move', x, y });
@@ -1295,9 +1320,7 @@ inputLayer.addEventListener('touchmove', (e) => {
 
 function endTouch(e) {
   e.preventDefault();
-  for (const t of e.changedTouches) {
-    activeTouches.delete(t.identifier);
-  }
+  syncActiveTouches(e.touches);
   if (e.touches.length < 2) lastPinchDist = null;
   if (e.touches.length === 0 && primaryButtonDown) {
     const t = e.changedTouches[0];
@@ -1305,9 +1328,8 @@ function endTouch(e) {
     if (t) {
       const [x, y] = mapCoords(t.clientX, t.clientY);
       enqueue({ type: 'pointer_up', x, y, button: 0 });
-    } else {
-      enqueue({ type: 'pointer_gone' });
     }
+    enqueue({ type: 'pointer_gone' });
   }
 }
 
@@ -1433,6 +1455,7 @@ impl LanShareRenderer {
         let height = height.clamp(240, 1200);
         let ctx = egui::Context::default();
         super::apply_darkroom_theme(&ctx);
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
         let icons = super::icons::Icons::load(&ctx);
         let splash_logo = super::load_rgba_texture(&ctx, "rawsuite_pick_logo_remote", super::APP_ICON_512);
         let mut renderer = EguiRenderer::new(
@@ -1668,7 +1691,7 @@ mod tests {
 
     #[test]
     fn server_serves_hub_icons_manifest_and_batched_events() {
-        let server = LanShareServer::start(0).expect("start server");
+        let mut server = LanShareServer::start(0).expect("start server");
         let port = server.port();
         server.publish_frame_jpeg(vec![0xFF, 0xD8, 0xFF, 0xD9], 1024, 768);
 

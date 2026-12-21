@@ -14,6 +14,7 @@ A high-performance, single-instance, multi-tab GPU-accelerated RAW & photo culli
 - **Tactile Culling & Multiselect**: Pick (`P`), Unmark (`U`), Reject (`X`), 1–5 Stars (`1`–`5`), Auto-Advance (`A`), Grid (`G`), 2-Up Compare (`C`), Multiselect (`Ctrl+Click`, `Shift+Click`, `Shift+←/→`, `Ctrl+A`, plus right-click **Move selected to folder** into sibling/`PICKED`/`REJECTED`/browsed folders), Fullscreen (`F11`), `Ctrl+C` clipboard copy, and OS Recycle-Bin-only trash.
 - **AI Burst Grouping & Stacking**: Groups visually similar bursts via EXIF `CaptureTime`, `dHash`, 384-dim embeddings, AF `FocusPoint`, and subject/eye ROI sharpness with inline stack expansion and `Pick #1 Best`.
 - **Video, Export & App Handoff**: Video browsing/playback via `ffmpeg`/`ffprobe`, EXIF-preserving export, external editor handoff (RawSuite: Develop, Lightroom, GIMP, RawSuite - StarStacker), multi-tab folders, and system tray.
+- **Local Network Fullscreen Share**: Built-in LAN web share (unified port `7878` with RawSuite: Develop) mirroring the full interactive fullscreen UI to iPad/tablet browsers with touch, pinch-zoom, and Apple Pencil support while keeping the desktop in windowed mode.
 
 ## Screenshots
 
@@ -70,7 +71,9 @@ cargo run --release -p rawsuite-pick-app -- --no-splash "D:\Photos\Shoot-A"
 - [GPU Rendering](docs/gpu-rendering.md)
 - [Culling & Trash Safety](docs/culling-and-trash.md)
 - [UI Design & Splash](docs/ui-and-splash.md)
+- [Local Network Fullscreen Share](docs/local-share.md)
 - [Packaging & Releases](docs/releasing.md)
+- [Project Webpage (GitHub Pages)](github.io/index.html)
 
 ## Authors
 
