@@ -193,32 +193,41 @@ impl RawSuitePickApp {
             }
         }
 
-        let default_pos = self
+        let saved_pos = self
             .fullscreen_panels
             .controls_bottom
             .pos
-            .map(|[x, y]| Pos2::new(x, y))
-            .unwrap_or_else(|| {
-                let width = (screen.width() * 0.75).min(980.0);
-                Pos2::new(
-                    (screen.center().x - width * 0.5).max(screen.left() + 8.0),
-                    screen.bottom() - 86.0,
-                )
-            });
+            .map(|[x, y]| Pos2::new(x, y));
+        let default_pos = saved_pos.unwrap_or_else(|| {
+            let width = (screen.width() * 0.75).min(980.0);
+            Pos2::new(
+                (screen.center().x - width * 0.5).max(screen.left() + 8.0),
+                screen.bottom() - 86.0,
+            )
+        });
         let size = self
             .fullscreen_panels
             .controls_bottom
             .size
             .map(|[w, h]| Vec2::new(w.max(1.0), h.max(1.0)))
             .unwrap_or_else(|| Vec2::new(980.0, 74.0));
-        let default_pos = clamp_strip_pos(default_pos, size, screen);
+        let clamped_pos = clamp_strip_pos(default_pos, size, screen);
+        let was_clamped = saved_pos.is_some_and(|p| (p - clamped_pos).length() > 0.5);
         let area_id = egui::Id::unique("pick_fullscreen_rating_controls");
-        let area_response = egui::Area::new(area_id)
+        let last_screen_id = area_id.with("last_screen");
+        let screen_changed =
+            ctx.data(|d| d.get_temp::<Rect>(last_screen_id)) != Some(screen);
+        ctx.data_mut(|d| d.insert_temp(last_screen_id, screen));
+        let mut area = egui::Area::new(area_id)
             .order(egui::Order::Foreground)
-            .default_pos(default_pos)
             .constrain(false)
-            .movable(true)
-            .show(ctx, |ui| {
+            .movable(true);
+        area = if saved_pos.is_some() && screen_changed {
+            area.current_pos(clamped_pos)
+        } else {
+            area.default_pos(clamped_pos)
+        };
+        let area_response = area.show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(Color32::from_rgba_unmultiplied(12, 16, 25, overlay_alpha))
                     .stroke(Stroke::new(
@@ -409,12 +418,15 @@ impl RawSuitePickApp {
             });
 
         let frame_rect = area_response.response.rect;
+        let dragged = area_response.response.dragged() || area_response.response.drag_stopped();
         let strip = &mut self.fullscreen_panels.controls_bottom;
         let new_pos = [frame_rect.min.x, frame_rect.min.y];
-        if strip.pos.map(|p| p != new_pos).unwrap_or(true) {
-            self.profile_dirty = true;
+        if (!was_clamped || dragged) && (strip.pos.is_none() || dragged) {
+            if strip.pos.map(|p| p != new_pos).unwrap_or(true) {
+                self.profile_dirty = true;
+            }
+            strip.pos = Some(new_pos);
         }
-        strip.pos = Some(new_pos);
         strip.size = Some([frame_rect.width().max(1.0), frame_rect.height().max(1.0)]);
     }
 
