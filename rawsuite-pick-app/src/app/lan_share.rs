@@ -687,7 +687,13 @@ fn handle_local_route(
 ) {
     match (method, path) {
         ("GET", "/icon.png") => {
-            let _ = write_response(stream, "200 OK", "image/png", APP_ICON_PNG);
+            let _ = write_cached_response(
+                stream,
+                "200 OK",
+                "image/png",
+                "public, max-age=86400",
+                APP_ICON_PNG,
+            );
         }
         ("GET", "/api/state") => {
             let resp = shared
@@ -831,7 +837,13 @@ fn handle_connection(
             );
         }
         ("GET", "/icon.png") => {
-            let _ = write_response(&mut stream, "200 OK", "image/png", APP_ICON_PNG);
+            let _ = write_cached_response(
+                &mut stream,
+                "200 OK",
+                "image/png",
+                "public, max-age=86400",
+                APP_ICON_PNG,
+            );
         }
         ("GET", "/api/apps") => {
             let apps = vec![
@@ -863,19 +875,29 @@ fn handle_connection(
     }
 }
 
+fn write_cached_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    cache_control: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
 fn write_response(
     stream: &mut TcpStream,
     status: &str,
     content_type: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
-    let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(header.as_bytes())?;
-    stream.write_all(body)?;
-    stream.flush()
+    write_cached_response(stream, status, content_type, "no-store", body)
 }
 
 const MANIFEST_JSON: &str = r##"{
@@ -887,7 +909,7 @@ const MANIFEST_JSON: &str = r##"{
   "theme_color": "#141416",
   "icons": [
     {
-      "src": "/icon.png",
+      "src": "/icon.png?v=2",
       "sizes": "256x256",
       "type": "image/png"
     }
@@ -903,9 +925,11 @@ const HUB_HTML: &str = r##"<!doctype html>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="RawSuite">
 <meta name="theme-color" content="#141416">
-<link id="favicon" rel="icon" type="image/png" href="/icon.png">
-<link id="apple-icon" rel="apple-touch-icon" sizes="256x256" href="/icon.png">
-<link rel="manifest" href="/manifest.json">
+<link id="favicon" rel="icon" type="image/png" sizes="256x256" href="/icon.png?v=2">
+<link rel="shortcut icon" type="image/png" href="/icon.png?v=2">
+<link id="apple-icon" rel="apple-touch-icon" sizes="256x256" href="/icon.png?v=2">
+<link rel="apple-touch-icon-precomposed" sizes="256x256" href="/icon.png?v=2">
+<link rel="manifest" href="/manifest.json?v=2">
 <title>RawSuite — Fullscreen Share</title>
 <style>
   :root { color-scheme: dark; }
@@ -919,13 +943,19 @@ const HUB_HTML: &str = r##"<!doctype html>
   }
   #screen {
     position: fixed; inset: 0; width: 100%; height: 100%;
-    object-fit: contain; touch-action: none; display: block;
-    background: #141416;
+    object-fit: contain; pointer-events: none; display: block;
+    background: #141416; z-index: 1;
+  }
+  #input-layer {
+    position: fixed; inset: 0; width: 100%; height: 100%;
+    touch-action: none; -webkit-touch-callout: none;
+    -webkit-user-select: none; user-select: none;
+    background: transparent; z-index: 5; cursor: default;
   }
   #status {
     position: fixed; inset: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 14px;
-    color: #cbd5e1; font-size: 15px; pointer-events: none;
+    color: #cbd5e1; font-size: 15px; pointer-events: none; z-index: 10;
   }
   #status img { width: 72px; height: 72px; border-radius: 16px; }
   #tabs {
@@ -965,23 +995,25 @@ const HUB_HTML: &str = r##"<!doctype html>
 <body>
   <div id="tabs">
     <button class="tab" data-app="develop" id="tab-develop">
-      <img src="/develop/icon.png" onerror="this.style.display='none'" alt="">
+      <img src="/develop/icon.png?v=2" onerror="this.style.display='none'" alt="">
       <span>Develop</span>
     </button>
     <button class="tab" data-app="pick" id="tab-pick">
-      <img src="/pick/icon.png" onerror="this.style.display='none'" alt="">
+      <img src="/pick/icon.png?v=2" onerror="this.style.display='none'" alt="">
       <span>Pick</span>
     </button>
   </div>
   <img id="screen" draggable="false" alt="RawSuite fullscreen screenshare">
+  <div id="input-layer"></div>
   <div id="status">
-    <img id="status-logo" src="/icon.png" alt="RawSuite">
+    <img id="status-logo" src="/icon.png?v=2" alt="RawSuite">
     <span id="status-text">Connecting to RawSuite...</span>
   </div>
   <button id="kbd-btn" title="Toggle Keyboard" aria-label="Toggle Keyboard">&#9000;</button>
   <input id="kbd-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
 <script>
 const screen = document.getElementById('screen');
+const inputLayer = document.getElementById('input-layer');
 const statusEl = document.getElementById('status');
 const statusLogo = document.getElementById('status-logo');
 const statusText = document.getElementById('status-text');
@@ -996,24 +1028,33 @@ const params = new URLSearchParams(window.location.search);
 let currentApp = params.get('app') === 'develop' ? 'develop' : 'pick';
 let remoteW = 1280;
 let remoteH = 800;
-let lastSeq = -1;
 let queue = [];
 let flushing = false;
-let activePointers = new Map();
+let activeTouches = new Map();
 let lastPinchDist = null;
-let fetchingFrame = false;
+let primaryButtonDown = false;
+let touchHandled = false;
 
 function apiBase() { return '/' + currentApp; }
 
+function resetInputState() {
+  activeTouches.clear();
+  lastPinchDist = null;
+  if (primaryButtonDown) {
+    primaryButtonDown = false;
+    enqueue({ type: 'pointer_gone' });
+  }
+}
+
 function selectApp(app) {
+  resetInputState();
   currentApp = app;
-  lastSeq = -1;
   queue = [];
   tabDevelop.classList.toggle('active', app === 'develop');
   tabPick.classList.toggle('active', app === 'pick');
   const name = app === 'pick' ? 'RawSuite: Pick' : 'RawSuite: Develop';
   document.title = name + ' — Fullscreen Share';
-  const iconUrl = '/' + app + '/icon.png';
+  const iconUrl = '/' + app + '/icon.png?v=2';
   favicon.href = iconUrl;
   appleIcon.href = iconUrl;
   statusLogo.src = iconUrl;
@@ -1033,19 +1074,19 @@ function selectApp(app) {
 tabDevelop.addEventListener('click', (e) => { e.stopPropagation(); selectApp('develop'); });
 tabPick.addEventListener('click', (e) => { e.stopPropagation(); selectApp('pick'); });
 
-let rafPending = false;
+let flushScheduled = false;
 function enqueue(ev) {
   if (ev.type === 'pointer_move' && queue.length > 0 && queue[queue.length - 1].type === 'pointer_move') {
     queue[queue.length - 1] = ev;
   } else {
     queue.push(ev);
   }
-  if (!rafPending) {
-    rafPending = true;
-    requestAnimationFrame(() => {
-      rafPending = false;
+  if (!flushScheduled) {
+    flushScheduled = true;
+    setTimeout(() => {
+      flushScheduled = false;
       if (!flushing) flushQueue();
-    });
+    }, 8);
   }
 }
 
@@ -1071,11 +1112,21 @@ async function flushQueue() {
 function sendResize() {
   const w = Math.max(360, Math.min(1920, Math.round(window.innerWidth)));
   const h = Math.max(240, Math.min(1200, Math.round(window.innerHeight)));
+  remoteW = w;
+  remoteH = h;
   enqueue({ type: 'resize', width: w, height: h });
 }
 
+function syncRemoteSize() {
+  if (screen.naturalWidth > 0 && screen.naturalHeight > 0) {
+    remoteW = screen.naturalWidth;
+    remoteH = screen.naturalHeight;
+  }
+}
+
 function mapCoords(clientX, clientY) {
-  const rect = screen.getBoundingClientRect();
+  syncRemoteSize();
+  const rect = inputLayer.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return [0, 0];
   const imgAspect = remoteW / Math.max(1, remoteH);
   const boxAspect = rect.width / rect.height;
@@ -1092,28 +1143,40 @@ function mapCoords(clientX, clientY) {
   return [Math.max(0, Math.min(remoteW, rx)), Math.max(0, Math.min(remoteH, ry))];
 }
 
-screen.addEventListener('contextmenu', (e) => e.preventDefault());
+inputLayer.addEventListener('contextmenu', (e) => e.preventDefault());
 
-screen.addEventListener('pointerdown', (e) => {
+inputLayer.addEventListener('touchstart', (e) => {
   e.preventDefault();
-  screen.setPointerCapture(e.pointerId);
-  activePointers.set(e.pointerId, [e.clientX, e.clientY]);
-  if (activePointers.size === 2) {
-    const pts = [...activePointers.values()];
+  touchHandled = true;
+  for (const t of e.changedTouches) {
+    activeTouches.set(t.identifier, [t.clientX, t.clientY]);
+  }
+  if (activeTouches.size === 2) {
+    const pts = [...activeTouches.values()];
     lastPinchDist = Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
+    if (primaryButtonDown) {
+      primaryButtonDown = false;
+      enqueue({ type: 'pointer_gone' });
+    }
     return;
   }
-  const [x, y] = mapCoords(e.clientX, e.clientY);
-  enqueue({ type: 'pointer_down', x, y, button: e.button || 0 });
-});
-
-screen.addEventListener('pointermove', (e) => {
-  e.preventDefault();
-  if (activePointers.has(e.pointerId)) {
-    activePointers.set(e.pointerId, [e.clientX, e.clientY]);
+  if (activeTouches.size === 1) {
+    const t = e.touches[0];
+    const [x, y] = mapCoords(t.clientX, t.clientY);
+    primaryButtonDown = true;
+    enqueue({ type: 'pointer_down', x, y, button: 0 });
   }
-  if (activePointers.size === 2) {
-    const pts = [...activePointers.values()];
+}, { passive: false });
+
+inputLayer.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (activeTouches.has(t.identifier)) {
+      activeTouches.set(t.identifier, [t.clientX, t.clientY]);
+    }
+  }
+  if (activeTouches.size === 2) {
+    const pts = [...activeTouches.values()];
     const dist = Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
     if (lastPinchDist !== null) {
       const delta = (dist - lastPinchDist) * 1.5;
@@ -1124,28 +1187,67 @@ screen.addEventListener('pointermove', (e) => {
     lastPinchDist = dist;
     return;
   }
+  if (activeTouches.size === 1) {
+    const t = e.touches[0];
+    const [x, y] = mapCoords(t.clientX, t.clientY);
+    enqueue({ type: 'pointer_move', x, y });
+  }
+}, { passive: false });
+
+function endTouch(e) {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    activeTouches.delete(t.identifier);
+  }
+  if (e.touches.length < 2) lastPinchDist = null;
+  if (e.touches.length === 0 && primaryButtonDown) {
+    const t = e.changedTouches[0];
+    primaryButtonDown = false;
+    if (t) {
+      const [x, y] = mapCoords(t.clientX, t.clientY);
+      enqueue({ type: 'pointer_up', x, y, button: 0 });
+    } else {
+      enqueue({ type: 'pointer_gone' });
+    }
+  }
+}
+
+inputLayer.addEventListener('touchend', endTouch, { passive: false });
+inputLayer.addEventListener('touchcancel', endTouch, { passive: false });
+
+inputLayer.addEventListener('mousedown', (e) => {
+  if (touchHandled) return;
+  e.preventDefault();
+  const [x, y] = mapCoords(e.clientX, e.clientY);
+  if (e.button === 0) primaryButtonDown = true;
+  enqueue({ type: 'pointer_down', x, y, button: e.button || 0 });
+});
+
+window.addEventListener('mousemove', (e) => {
+  if (touchHandled) return;
+  if (primaryButtonDown && (e.buttons & 1) === 0) {
+    primaryButtonDown = false;
+    const [x, y] = mapCoords(e.clientX, e.clientY);
+    enqueue({ type: 'pointer_up', x, y, button: 0 });
+    return;
+  }
   const [x, y] = mapCoords(e.clientX, e.clientY);
   enqueue({ type: 'pointer_move', x, y });
 });
 
-function endPointer(e) {
-  e.preventDefault();
-  const wasTwo = activePointers.size >= 2;
-  activePointers.delete(e.pointerId);
-  if (activePointers.size < 2) lastPinchDist = null;
-  if (!wasTwo) {
-    const [x, y] = mapCoords(e.clientX, e.clientY);
-    enqueue({ type: 'pointer_up', x, y, button: e.button || 0 });
-  }
-}
-
-screen.addEventListener('pointerup', endPointer);
-screen.addEventListener('pointercancel', endPointer);
-screen.addEventListener('pointerleave', () => {
-  if (activePointers.size === 0) enqueue({ type: 'pointer_gone' });
+window.addEventListener('mouseup', (e) => {
+  if (touchHandled) return;
+  const [x, y] = mapCoords(e.clientX, e.clientY);
+  if (e.button === 0) primaryButtonDown = false;
+  enqueue({ type: 'pointer_up', x, y, button: e.button || 0 });
 });
 
-screen.addEventListener('wheel', (e) => {
+inputLayer.addEventListener('mouseleave', () => {
+  if (touchHandled || primaryButtonDown) return;
+  enqueue({ type: 'pointer_gone' });
+});
+
+inputLayer.addEventListener('wheel', (e) => {
   e.preventDefault();
   enqueue({
     type: 'wheel',
@@ -1156,6 +1258,11 @@ screen.addEventListener('wheel', (e) => {
     alt: !!e.altKey
   });
 }, { passive: false });
+
+window.addEventListener('blur', resetInputState);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) resetInputState();
+});
 
 function forwardKey(e, pressed) {
   if (e.target === kbdInput && !e.ctrlKey && !e.metaKey && e.key.length === 1) return;
