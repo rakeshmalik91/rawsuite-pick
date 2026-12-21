@@ -316,7 +316,11 @@ fn write_registry(app_id: &str, port: u16) {
         pid: std::process::id(),
     };
     if let Ok(json) = serde_json::to_vec(&entry) {
-        let _ = fs::write(registry_file(app_id), json);
+        let dest = registry_file(app_id);
+        let tmp = dir.join(format!("{app_id}.{}.tmp", std::process::id()));
+        if fs::write(&tmp, &json).is_ok() {
+            let _ = fs::rename(&tmp, &dest);
+        }
     }
 }
 
@@ -339,7 +343,7 @@ fn remove_registry_if_self(app_id: &str) {
 fn is_port_alive(port: u16) -> bool {
     TcpStream::connect_timeout(
         &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_millis(80),
+        Duration::from_millis(250),
     )
     .is_ok()
 }
@@ -543,6 +547,25 @@ impl LanShareServer {
                 .spawn(move || serve_loop(hub_l, &bg_stop, &bg_shared, &tx, true))
                 .map_err(|e| format!("Failed to spawn hub thread: {e}"))?;
             threads.push(t);
+        } else if preferred_port != 0 {
+            let bg_stop = Arc::clone(&stop);
+            let bg_shared = Arc::clone(&shared);
+            let tx = event_tx;
+            let t = std::thread::Builder::new()
+                .name("lan-share-hub-watcher".into())
+                .spawn(move || {
+                    while !bg_stop.load(Ordering::Acquire) {
+                        if let Ok(hub_l) = TcpListener::bind(("0.0.0.0", preferred_port))
+                            && hub_l.set_nonblocking(true).is_ok()
+                        {
+                            serve_loop(hub_l, &bg_stop, &bg_shared, &tx, true);
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                })
+                .map_err(|e| format!("Failed to spawn hub watcher thread: {e}"))?;
+            threads.push(t);
         }
 
         Ok(Self {
@@ -623,6 +646,11 @@ fn serve_loop(
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
+                // On Windows, accepted sockets inherit non-blocking mode from
+                // the listener. Restore blocking mode before setting timeouts
+                // so read_http_request, write_all, and proxy io::copy never
+                // abort prematurely with WouldBlock.
+                let _ = stream.set_nonblocking(false);
                 let _ = stream.set_nodelay(true);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
@@ -662,6 +690,7 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)
         let n = match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         };
         data.extend_from_slice(&chunk[..n]);
@@ -827,7 +856,7 @@ fn proxy_to_peer(
     };
     let Ok(mut upstream) = TcpStream::connect_timeout(
         &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_millis(250),
+        Duration::from_millis(500),
     ) else {
         let _ = write_response(
             client,
@@ -846,8 +875,13 @@ fn proxy_to_peer(
         },
     )));
     let _ = upstream.set_write_timeout(Some(Duration::from_secs(2)));
+    let content_type_hdr = if body.is_empty() {
+        ""
+    } else {
+        "Content-Type: application/json\r\n"
+    };
     let header = format!(
-        "{method} {sub_target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "{method} {sub_target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{content_type_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     if upstream.write_all(header.as_bytes()).is_err() || upstream.write_all(body).is_err() {
@@ -1045,6 +1079,20 @@ const HUB_HTML: &str = r##"<!doctype html>
   #kbd-input {
     position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0;
   }
+  #toast {
+    position: fixed; top: calc(env(safe-area-inset-top, 6px) + 52px);
+    left: 50%; transform: translateX(-50%) translateY(-6px);
+    padding: 8px 14px; border-radius: 999px;
+    background: rgba(127, 29, 29, 0.9);
+    border: 1px solid rgba(248, 113, 113, 0.45);
+    color: #fef2f2; font-size: 13px; font-weight: 500;
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    pointer-events: none; z-index: 30;
+    opacity: 0; transition: opacity 0.18s ease, transform 0.18s ease;
+    max-width: calc(100vw - 24px); text-align: center;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -1065,6 +1113,7 @@ const HUB_HTML: &str = r##"<!doctype html>
     <img id="status-logo" src="/icon.png?v=2" alt="RawSuite">
     <span id="status-text">Connecting to RawSuite...</span>
   </div>
+  <div id="toast" role="alert" aria-live="polite"></div>
   <button id="kbd-btn" title="Toggle Keyboard" aria-label="Toggle Keyboard">&#9000;</button>
   <input id="kbd-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
 <script>
@@ -1078,8 +1127,20 @@ const kbdBtn = document.getElementById('kbd-btn');
 const kbdInput = document.getElementById('kbd-input');
 const tabDevelop = document.getElementById('tab-develop');
 const tabPick = document.getElementById('tab-pick');
+const toastEl = document.getElementById('toast');
 const favicon = document.getElementById('favicon');
 const appleIcon = document.getElementById('apple-icon');
+
+let toastTimer = null;
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 3200);
+}
+
+let appsOnline = { pick: false, develop: false };
+let appsKnown = false;
 
 const params = new URLSearchParams(window.location.search);
 let currentApp = params.get('app') === 'develop' ? 'develop' : 'pick';
@@ -1088,6 +1149,8 @@ let remoteH = 800;
 let lastSeq = -1;
 let streamToken = 0;
 let streamAbort = null;
+let flushToken = 0;
+let flushAbort = null;
 let queue = [];
 let flushing = false;
 let activeTouches = new Map();
@@ -1096,6 +1159,14 @@ let primaryButtonDown = false;
 let touchHandled = false;
 
 function apiBase() { return '/' + currentApp; }
+
+function sendPointerGoneTo(app) {
+  fetch('/' + app + '/api/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify([{ type: 'pointer_gone' }])
+  }).catch(() => {});
+}
 
 function resetInputState() {
   activeTouches.clear();
@@ -1161,6 +1232,7 @@ async function frameLoop(token, app) {
           after = '?after=' + encodeURIComponent(seq);
         }
       } else if (res.status === 204) {
+        await new Promise((r) => setTimeout(r, 100));
         continue;
       } else {
         await new Promise((r) => setTimeout(r, 250));
@@ -1173,7 +1245,20 @@ async function frameLoop(token, app) {
 }
 
 function selectApp(app) {
-  resetInputState();
+  const prevApp = currentApp;
+  activeTouches.clear();
+  lastPinchDist = null;
+  primaryButtonDown = false;
+  if (prevApp && prevApp !== app) {
+    sendPointerGoneTo(prevApp);
+  }
+  flushToken += 1;
+  if (flushAbort) {
+    try { flushAbort.abort(); } catch (_) {}
+    flushAbort = null;
+  }
+  flushing = false;
+  flushScheduled = false;
   currentApp = app;
   queue = [];
   lastSeq = -1;
@@ -1196,8 +1281,28 @@ function selectApp(app) {
   frameLoop(streamToken, app);
 }
 
-tabDevelop.addEventListener('click', (e) => { e.stopPropagation(); selectApp('develop'); });
-tabPick.addEventListener('click', (e) => { e.stopPropagation(); selectApp('pick'); });
+async function switchOrWarn(app) {
+  const name = app === 'pick' ? 'RawSuite: Pick' : 'RawSuite: Develop';
+  if (appsKnown && !appsOnline[app]) {
+    try {
+      const res = await fetch('/api/apps', { cache: 'no-store' });
+      if (res.ok) {
+        const apps = await res.json();
+        appsOnline = Object.fromEntries(apps.map(a => [a.id, !!a.online]));
+        tabDevelop.classList.toggle('offline', !appsOnline.develop);
+        tabPick.classList.toggle('offline', !appsOnline.pick);
+      }
+    } catch (_) {}
+    if (!appsOnline[app]) {
+      showToast(name + ' is not currently shared. Start Local Share in ' + name + ' to switch.');
+      return;
+    }
+  }
+  selectApp(app);
+}
+
+tabDevelop.addEventListener('click', (e) => { e.stopPropagation(); switchOrWarn('develop'); });
+tabPick.addEventListener('click', (e) => { e.stopPropagation(); switchOrWarn('pick'); });
 
 let flushScheduled = false;
 function enqueue(ev) {
@@ -1221,20 +1326,27 @@ function enqueue(ev) {
 async function flushQueue() {
   if (flushing || queue.length === 0) return;
   flushing = true;
+  const token = flushToken;
   const base = apiBase();
-  while (queue.length > 0) {
+  while (token === flushToken && queue.length > 0) {
     const batch = queue.splice(0, 64);
     try {
+      flushAbort = new AbortController();
       await fetch(base + '/api/events', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(batch)
+        body: JSON.stringify(batch),
+        signal: flushAbort.signal
       });
     } catch (_) {
       break;
     }
   }
-  flushing = false;
+  if (token === flushToken) {
+    flushAbort = null;
+    flushing = false;
+    if (queue.length > 0) flushQueue();
+  }
 }
 
 function sendResize() {
@@ -1410,17 +1522,28 @@ kbdInput.addEventListener('input', () => {
 });
 window.addEventListener('resize', () => sendResize());
 
+let offlineStreak = 0;
 async function pollApps() {
   try {
     const res = await fetch('/api/apps', { cache: 'no-store' });
     if (res.ok) {
       const apps = await res.json();
       const map = Object.fromEntries(apps.map(a => [a.id, !!a.online]));
+      appsOnline = map;
+      appsKnown = true;
       tabDevelop.classList.toggle('offline', !map.develop);
       tabPick.classList.toggle('offline', !map.pick);
-      if (!map[currentApp]) {
-        const alt = apps.find(a => a.online);
-        if (alt) selectApp(alt.id);
+      if (map[currentApp]) {
+        offlineStreak = 0;
+      } else {
+        offlineStreak += 1;
+        if (offlineStreak >= 3) {
+          const alt = apps.find(a => a.online);
+          if (alt) {
+            offlineStreak = 0;
+            selectApp(alt.id);
+          }
+        }
       }
     }
   } catch (_) {}

@@ -100,6 +100,8 @@ if ($env:PKG_NO_PUBLISH -ne '1') {
     $gh = Get-Command gh -ErrorAction SilentlyContinue
     if (-not $gh) { throw 'GitHub CLI (gh) not found in PATH.' }
     $title = 'rawsuite-pick-' + $ver
+    $defaultNotice = "> $([char]0x26A0)$([char]0xFE0F) This is an alpha build and linux and macos builds are untested"
+    $releaseNotice = if (-not [string]::IsNullOrWhiteSpace($env:PKG_RELEASE_NOTICE)) { $env:PKG_RELEASE_NOTICE } else { $defaultNotice }
     Write-Host ('Tagging and pushing ' + $ver + '...')
     $ErrorActionPreference = 'Continue'
     git -C $repo tag -f $ver; if ($LASTEXITCODE -ne 0) { throw 'git tag failed' }
@@ -108,9 +110,19 @@ if ($env:PKG_NO_PUBLISH -ne '1') {
     $null = gh release view $ver --repo rakeshmalik91/rawsuite-pick 2>$null
     if ($LASTEXITCODE -eq 0) {
         gh release upload $ver @releaseFiles --repo rakeshmalik91/rawsuite-pick --clobber; if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
-        gh release edit $ver --repo rakeshmalik91/rawsuite-pick --title $title; if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed' }
+        $existingBody = (gh release view $ver --repo rakeshmalik91/rawsuite-pick --json body --jq '.body' 2>$null) -join "`n"
+        if (-not [string]::IsNullOrWhiteSpace($releaseNotice) -and -not $existingBody.Contains($releaseNotice)) {
+            $newBody = if ([string]::IsNullOrWhiteSpace($existingBody)) { $releaseNotice } else { $releaseNotice + "`n`n" + $existingBody }
+            gh release edit $ver --repo rakeshmalik91/rawsuite-pick --title $title --notes $newBody; if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed' }
+        } else {
+            gh release edit $ver --repo rakeshmalik91/rawsuite-pick --title $title; if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed' }
+        }
     } else {
-        gh release create $ver --repo rakeshmalik91/rawsuite-pick --title $title --generate-notes @releaseFiles; if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+        $createArgs = @($ver, '--repo', 'rakeshmalik91/rawsuite-pick', '--title', $title, '--generate-notes')
+        if (-not [string]::IsNullOrWhiteSpace($releaseNotice)) {
+            $createArgs += @('--notes', $releaseNotice)
+        }
+        gh release create @createArgs @releaseFiles; if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
     }
     Write-Host ('Published release: ' + $title + ' (' + $ver + ')')
 }
