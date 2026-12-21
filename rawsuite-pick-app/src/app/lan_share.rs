@@ -680,11 +680,12 @@ fn handle_local_route(
     stream: &mut TcpStream,
     stop: &Arc<AtomicBool>,
     method: &str,
-    path: &str,
+    target: &str,
     body: &[u8],
     shared: &Arc<FrameHub>,
     event_tx: &mpsc::Sender<LanInputEvent>,
 ) {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
     match (method, path) {
         ("GET", "/icon.png") => {
             let _ = write_cached_response(
@@ -705,9 +706,37 @@ fn handle_local_route(
             let _ = write_response(stream, "200 OK", "application/json", &resp);
         }
         ("GET", "/api/frame.jpg") => {
-            let frame = shared.inner.lock().ok().and_then(|g| g.frame_jpeg.clone());
-            if let Some(jpeg) = frame {
-                let _ = write_response(stream, "200 OK", "image/jpeg", &jpeg);
+            let after_seq = query
+                .split('&')
+                .find_map(|p| p.strip_prefix("after="))
+                .and_then(|v| v.parse::<u64>().ok());
+            let result = if let Some(after) = after_seq {
+                shared
+                    .wait_next_frame(after, stop, Duration::from_secs(10))
+                    .and_then(|(seq, jpeg)| {
+                        let (w, h) = shared
+                            .inner
+                            .lock()
+                            .ok()
+                            .map(|g| (g.state.width, g.state.height))?;
+                        Some((seq, w, h, jpeg))
+                    })
+            } else {
+                shared.inner.lock().ok().and_then(|g| {
+                    g.frame_jpeg
+                        .clone()
+                        .map(|jpeg| (g.state.frame_seq, g.state.width, g.state.height, jpeg))
+                })
+            };
+            if let Some((seq, w, h, jpeg)) = result {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nX-Frame-Seq: {seq}\r\nX-Remote-Width: {w}\r\nX-Remote-Height: {h}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                    jpeg.len()
+                );
+                let _ = stream
+                    .write_all(header.as_bytes())
+                    .and_then(|()| stream.write_all(&jpeg))
+                    .and_then(|()| stream.flush());
             } else {
                 let _ = write_response(stream, "204 No Content", "text/plain", b"");
             }
@@ -788,7 +817,13 @@ fn proxy_to_peer(
         return;
     };
     let _ = upstream.set_nodelay(true);
-    let _ = upstream.set_read_timeout(Some(Duration::from_secs(if sub_target.starts_with("/api/stream") { 10 } else { 3 })));
+    let _ = upstream.set_read_timeout(Some(Duration::from_secs(
+        if sub_target.starts_with("/api/stream") || sub_target.starts_with("/api/frame.jpg") {
+            12
+        } else {
+            3
+        },
+    )));
     let _ = upstream.set_write_timeout(Some(Duration::from_secs(2)));
     let header = format!(
         "{method} {sub_target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -815,7 +850,7 @@ fn handle_connection(
     let path = target.split('?').next().unwrap_or(&target);
 
     if !is_hub {
-        handle_local_route(&mut stream, stop, &method, path, &body, shared, event_tx);
+        handle_local_route(&mut stream, stop, &method, &target, &body, shared, event_tx);
         return;
     }
 
@@ -862,15 +897,15 @@ fn handle_connection(
             let _ = write_response(&mut stream, "200 OK", "application/json", &json);
         }
         _ if path.starts_with("/pick/") => {
-            let sub = path.strip_prefix("/pick").unwrap_or("/");
-            handle_local_route(&mut stream, stop, &method, sub, &body, shared, event_tx);
+            let sub_target = target.strip_prefix("/pick").unwrap_or("/");
+            handle_local_route(&mut stream, stop, &method, sub_target, &body, shared, event_tx);
         }
         _ if path.starts_with("/develop/") => {
             let sub_target = target.strip_prefix("/develop").unwrap_or("/");
             proxy_to_peer(&mut stream, "develop", &method, sub_target, &body);
         }
         _ => {
-            handle_local_route(&mut stream, stop, &method, path, &body, shared, event_tx);
+            handle_local_route(&mut stream, stop, &method, &target, &body, shared, event_tx);
         }
     }
 }
@@ -1003,7 +1038,7 @@ const HUB_HTML: &str = r##"<!doctype html>
       <span>Pick</span>
     </button>
   </div>
-  <img id="screen" draggable="false" alt="RawSuite fullscreen screenshare">
+  <canvas id="screen"></canvas>
   <div id="input-layer"></div>
   <div id="status">
     <img id="status-logo" src="/icon.png?v=2" alt="RawSuite">
@@ -1013,6 +1048,7 @@ const HUB_HTML: &str = r##"<!doctype html>
   <input id="kbd-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
 <script>
 const screen = document.getElementById('screen');
+const sctx = screen.getContext('2d');
 const inputLayer = document.getElementById('input-layer');
 const statusEl = document.getElementById('status');
 const statusLogo = document.getElementById('status-logo');
@@ -1028,6 +1064,9 @@ const params = new URLSearchParams(window.location.search);
 let currentApp = params.get('app') === 'develop' ? 'develop' : 'pick';
 let remoteW = 1280;
 let remoteH = 800;
+let lastSeq = -1;
+let streamToken = 0;
+let streamAbort = null;
 let queue = [];
 let flushing = false;
 let activeTouches = new Map();
@@ -1046,10 +1085,82 @@ function resetInputState() {
   }
 }
 
+async function drawBlobToCanvas(blob, w, h) {
+  if (w > 0 && h > 0) {
+    remoteW = w;
+    remoteH = h;
+  }
+  if (screen.width !== remoteW || screen.height !== remoteH) {
+    screen.width = remoteW;
+    screen.height = remoteH;
+  }
+  if (typeof createImageBitmap === 'function') {
+    const bmp = await createImageBitmap(blob);
+    sctx.drawImage(bmp, 0, 0, screen.width, screen.height);
+    if (bmp.close) bmp.close();
+  } else {
+    const url = URL.createObjectURL(blob);
+    await new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        sctx.drawImage(img, 0, 0, screen.width, screen.height);
+        URL.revokeObjectURL(url);
+        resolve();
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve();
+      };
+      img.src = url;
+    });
+  }
+  statusEl.classList.add('hidden');
+}
+
+async function frameLoop(token, app) {
+  const base = '/' + app;
+  let after = '';
+  while (token === streamToken) {
+    try {
+      streamAbort = new AbortController();
+      const res = await fetch(base + '/api/frame.jpg' + after, {
+        cache: 'no-store',
+        signal: streamAbort.signal
+      });
+      if (token !== streamToken) break;
+      if (res.status === 200) {
+        const seq = res.headers.get('X-Frame-Seq');
+        const rw = parseInt(res.headers.get('X-Remote-Width') || '0', 10);
+        const rh = parseInt(res.headers.get('X-Remote-Height') || '0', 10);
+        const blob = await res.blob();
+        if (token !== streamToken) break;
+        await drawBlobToCanvas(blob, rw, rh);
+        if (seq !== null) {
+          lastSeq = seq;
+          after = '?after=' + encodeURIComponent(seq);
+        }
+      } else if (res.status === 204) {
+        continue;
+      } else {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    } catch (_) {
+      if (token !== streamToken) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+}
+
 function selectApp(app) {
   resetInputState();
   currentApp = app;
   queue = [];
+  lastSeq = -1;
+  streamToken += 1;
+  if (streamAbort) {
+    try { streamAbort.abort(); } catch (_) {}
+    streamAbort = null;
+  }
   tabDevelop.classList.toggle('active', app === 'develop');
   tabPick.classList.toggle('active', app === 'pick');
   const name = app === 'pick' ? 'RawSuite: Pick' : 'RawSuite: Develop';
@@ -1060,15 +1171,8 @@ function selectApp(app) {
   statusLogo.src = iconUrl;
   statusText.textContent = 'Connecting to ' + name + '...';
   statusEl.classList.remove('hidden');
-  screen.onload = () => {
-    statusEl.classList.add('hidden');
-    if (screen.naturalWidth > 0 && screen.naturalHeight > 0) {
-      remoteW = screen.naturalWidth;
-      remoteH = screen.naturalHeight;
-    }
-  };
-  screen.src = '/' + app + '/api/stream?t=' + Date.now();
   sendResize();
+  frameLoop(streamToken, app);
 }
 
 tabDevelop.addEventListener('click', (e) => { e.stopPropagation(); selectApp('develop'); });
@@ -1117,12 +1221,7 @@ function sendResize() {
   enqueue({ type: 'resize', width: w, height: h });
 }
 
-function syncRemoteSize() {
-  if (screen.naturalWidth > 0 && screen.naturalHeight > 0) {
-    remoteW = screen.naturalWidth;
-    remoteH = screen.naturalHeight;
-  }
-}
+function syncRemoteSize() {}
 
 function mapCoords(clientX, clientY) {
   syncRemoteSize();
