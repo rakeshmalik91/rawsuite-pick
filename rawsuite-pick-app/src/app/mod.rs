@@ -1010,6 +1010,9 @@ pub struct RawSuitePickApp {
     is_fullscreen: bool,
     pending_startup_fullscreen: bool,
     fullscreen_panels: FullscreenPanelsState,
+    fullscreen_panels_by_screen: std::collections::BTreeMap<String, FullscreenPanelsState>,
+    in_lan_share_pass: bool,
+    active_fullscreen_screen_key: Option<String>,
     show_help_modal: bool,
     show_about_modal: bool,
     show_preferences_modal: bool,
@@ -1161,6 +1164,7 @@ impl RawSuitePickApp {
         let show_action_dock = profile.show_action_dock;
         let start_fullscreen = profile.fullscreen;
         let fullscreen_panels = profile.fullscreen_panels.clone();
+        let fullscreen_panels_by_screen = profile.fullscreen_panels_by_screen.clone();
         let show_inspector = profile.show_inspector;
         let show_folder_tree = profile.show_folder_tree;
         let show_focus_point = profile.show_focus_point;
@@ -1313,6 +1317,9 @@ impl RawSuitePickApp {
             is_fullscreen: start_fullscreen,
             pending_startup_fullscreen: start_fullscreen,
             fullscreen_panels,
+            fullscreen_panels_by_screen,
+            in_lan_share_pass: false,
+            active_fullscreen_screen_key: None,
             show_help_modal: false,
             show_about_modal: false,
             show_preferences_modal: false,
@@ -1740,6 +1747,8 @@ impl RawSuitePickApp {
 
             let remote_ctx = remote.ctx.clone();
             let remote_vp = Vec2::new(remote.width as f32, remote.height as f32);
+            let prev_in_lan_share = self.in_lan_share_pass;
+            self.in_lan_share_pass = true;
             let full_output = remote_ctx.run_ui(raw_input, |ui| {
                 let mut actual_vp = remote_vp;
                 egui::CentralPanel::default()
@@ -1756,6 +1765,7 @@ impl RawSuitePickApp {
                 self.render_fullscreen_overlays(&remote_ctx);
                 self.handle_keyboard(&remote_ctx, actual_vp);
             });
+            self.in_lan_share_pass = prev_in_lan_share;
 
             std::mem::swap(&mut self.splash_logo, &mut remote.splash_logo);
             std::mem::swap(&mut self.icons, &mut remote.icons);
@@ -2551,6 +2561,7 @@ impl RawSuitePickApp {
         next.swipe_navigation_enabled = self.swipe_navigation_enabled;
         next.section_open_states = self.section_open_states.clone();
         next.fullscreen_panels = self.fullscreen_panels.clone();
+        next.fullscreen_panels_by_screen = self.fullscreen_panels_by_screen.clone();
         next.store_culling_data_in_working_folder = self.store_culling_data_in_working_folder;
         next.auto_check_updates = self.auto_check_updates;
         next.last_update_check_unix = self.last_update_check_unix;

@@ -159,6 +159,8 @@ pub struct UserProfile {
     pub section_open_states: BTreeMap<String, bool>,
     #[serde(default)]
     pub fullscreen_panels: FullscreenPanelsState,
+    #[serde(default)]
+    pub fullscreen_panels_by_screen: BTreeMap<String, FullscreenPanelsState>,
     #[serde(default = "default_fullscreen_panel_opacity")]
     pub fullscreen_panel_opacity: f32,
     #[serde(default = "default_true")]
@@ -239,6 +241,7 @@ impl Default for UserProfile {
             swipe_navigation_enabled: false,
             section_open_states: BTreeMap::new(),
             fullscreen_panels: FullscreenPanelsState::default(),
+            fullscreen_panels_by_screen: BTreeMap::new(),
             fullscreen_panel_opacity: default_fullscreen_panel_opacity(),
             store_culling_data_in_working_folder: true,
             grouping_mode: GroupingMode::BurstAndVisualSimilarity,

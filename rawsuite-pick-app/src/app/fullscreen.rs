@@ -3,11 +3,31 @@ use super::*;
 
 impl RawSuitePickApp {
     pub(super) fn render_fullscreen_overlays(&mut self, ctx: &egui::Context) {
-        self.render_fullscreen_controls(ctx);
-        self.render_fullscreen_panels(ctx);
+        let screen = ctx.content_rect();
+        let key = fullscreen_screen_key(self.in_lan_share_pass, screen);
+        let layout_switched = self.sync_fullscreen_layout_for_screen(&key);
+        self.render_fullscreen_controls(ctx, layout_switched);
+        self.render_fullscreen_panels(ctx, layout_switched);
+        self.fullscreen_panels_by_screen
+            .insert(key, self.fullscreen_panels.clone());
     }
 
-    fn render_fullscreen_controls(&mut self, ctx: &egui::Context) {
+    fn sync_fullscreen_layout_for_screen(&mut self, key: &str) -> bool {
+        if self.active_fullscreen_screen_key.as_deref() == Some(key) {
+            return false;
+        }
+        if let Some(prev_key) = self.active_fullscreen_screen_key.take() {
+            self.fullscreen_panels_by_screen
+                .insert(prev_key, self.fullscreen_panels.clone());
+        }
+        if let Some(saved) = self.fullscreen_panels_by_screen.get(key).cloned() {
+            self.fullscreen_panels = saved;
+        }
+        self.active_fullscreen_screen_key = Some(key.to_string());
+        true
+    }
+
+    fn render_fullscreen_controls(&mut self, ctx: &egui::Context, layout_switched: bool) {
         let opacity = self.profile.fullscreen_panel_opacity;
         let overlay_alpha = fullscreen_overlay_alpha(opacity);
         let screen = ctx.content_rect();
@@ -39,17 +59,21 @@ impl RawSuitePickApp {
             format!("Controls — {label_text}")
         };
         let controls_id = egui::Id::unique("pick_fullscreen_top_controls");
-        if let Some(ir) = egui::Window::new(title)
+        let mut window = egui::Window::new(title)
             .id(controls_id)
             .frame(fullscreen_window_frame(ctx, opacity))
-            .default_pos(init_pos)
             .max_width((screen.width() - 20.0).max(280.0))
             .default_open(!self.fullscreen_panels.controls_collapsed)
             .collapsible(true)
             .movable(true)
             .resizable(false)
-            .auto_sized()
-            .show(ctx, |ui| {
+            .auto_sized();
+        window = if layout_switched {
+            window.current_pos(init_pos)
+        } else {
+            window.default_pos(init_pos)
+        };
+        if let Some(ir) = window.show(ctx, |ui| {
                 let visuals = ui.visuals_mut();
                 visuals.window_fill = with_alpha(visuals.window_fill, overlay_alpha);
                 visuals.panel_fill = with_alpha(visuals.panel_fill, overlay_alpha);
@@ -430,7 +454,7 @@ impl RawSuitePickApp {
         strip.size = Some([frame_rect.width().max(1.0), frame_rect.height().max(1.0)]);
     }
 
-    fn render_fullscreen_panels(&mut self, ctx: &egui::Context) {
+    fn render_fullscreen_panels(&mut self, ctx: &egui::Context, layout_switched: bool) {
         let screen = ctx.content_rect();
         let left = screen.left() + 16.0;
         let right = (screen.right() - 330.0).max(left);
@@ -450,6 +474,7 @@ impl RawSuitePickApp {
             },
             &mut folders_geo,
             opacity,
+            layout_switched,
             |ui| self.render_folder_tree_panel(ui, ctx),
         );
         self.fullscreen_panels.folders = folders_geo;
@@ -466,6 +491,7 @@ impl RawSuitePickApp {
             },
             &mut inspector_geo,
             opacity,
+            layout_switched,
             |ui| self.render_right_inspector(ui),
         );
         self.fullscreen_panels.inspector = inspector_geo;
@@ -483,6 +509,7 @@ impl RawSuitePickApp {
                 },
                 &mut filmstrip_geo,
                 opacity,
+                layout_switched,
                 |ui| self.render_filmstrip(ui),
             );
             self.fullscreen_panels.filmstrip = filmstrip_geo;
@@ -500,10 +527,18 @@ impl RawSuitePickApp {
             },
             &mut tabs_geo,
             opacity,
+            layout_switched,
             |ui| self.render_tab_bar(ui, ctx),
         );
         self.fullscreen_panels.tabs = tabs_geo;
     }
+}
+
+fn fullscreen_screen_key(is_remote: bool, screen: Rect) -> String {
+    let prefix = if is_remote { "remote" } else { "desktop" };
+    let w = screen.width().round().max(1.0) as u32;
+    let h = screen.height().round().max(1.0) as u32;
+    format!("{prefix}-{w}x{h}")
 }
 
 struct FullscreenWindowSpec<'a> {
@@ -549,6 +584,7 @@ fn show_persisted_fullscreen_window(
     spec: FullscreenWindowSpec<'_>,
     state: &mut FullscreenPanelGeometry,
     opacity: f32,
+    layout_switched: bool,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
     let mut open = state.open;
@@ -563,16 +599,20 @@ fn show_persisted_fullscreen_window(
     let alpha = fullscreen_overlay_alpha(opacity);
 
     let window_id = egui::Id::unique(spec.id);
-    if let Some(ir) = egui::Window::new(spec.title)
+    let mut window = egui::Window::new(spec.title)
         .id(window_id)
         .frame(fullscreen_window_frame(ctx, opacity))
-        .default_pos(init_pos)
         .default_size(init_size)
         .default_open(!state.collapsed)
         .resizable(true)
         .movable(true)
-        .open(&mut open)
-        .show(ctx, |ui| {
+        .open(&mut open);
+    window = if layout_switched {
+        window.current_pos(init_pos)
+    } else {
+        window.default_pos(init_pos)
+    };
+    if let Some(ir) = window.show(ctx, |ui| {
             let visuals = ui.visuals_mut();
             visuals.window_fill = with_alpha(visuals.window_fill, alpha);
             visuals.panel_fill = with_alpha(visuals.panel_fill, alpha);
@@ -747,6 +787,7 @@ use super::*;
                 },
                 &mut state,
                 0.5,
+                false,
                 |_ui| {
                     body_ran = true;
                 },
