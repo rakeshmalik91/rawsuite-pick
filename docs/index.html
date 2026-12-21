@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RawSuite: Pick — Ultra-Fast GPU RAW &amp; Photo Culler</title>
 <meta name="description" content="An ultra-fast, single-instance, multi-tab GPU-accelerated RAW &amp; photo culling desktop app written in Rust using wgpu and eframe/egui.">
-<link rel="icon" type="image/png" href="../resources/icons/rawsuite-pick-128.png">
+<link rel="icon" type="image/png" href="assets/icon.png">
 <style>
   :root {
     --bg: #0a0d14;
@@ -53,29 +53,30 @@
 <div class="wrap">
   <header>
     <div class="brand">
-      <img src="../resources/icons/rawsuite-pick-128.png" alt="RawSuite: Pick">
+      <img src="assets/icon.png" alt="RawSuite: Pick">
       <span>RawSuite: Pick</span>
     </div>
     <nav>
+      <a href="https://rakeshmalik91.github.io/">← All Apps</a>
       <a href="#features">Features</a>
-      <a href="#local-share">Local Share</a>
       <a href="#quickstart">Quick Start</a>
-      <a href="../docs/local-share.md">Docs</a>
+      <a href="https://github.com/rakeshmalik91/rawsuite-pick/releases">Releases</a>
+      <a href="https://github.com/rakeshmalik91/rawsuite-pick">GitHub</a>
     </nav>
   </header>
 
   <main>
     <div class="hero">
-      <div class="badge">Rust · wgpu · 25,000+ Files · Cross-Platform</div>
+      <div class="badge">Alpha Release · Rust · wgpu · 25,000+ Files · Cross-Platform</div>
       <h1>Cull Thousands of RAWs Instantly.</h1>
-      <p class="lead">A high-speed, multi-tab GPU-accelerated RAW &amp; photo culling desktop app with seek-based embedded preview extraction, AI burst grouping, and live LAN fullscreen sharing for iPad.</p>
+      <p class="lead">A high-speed, multi-tab GPU-accelerated RAW &amp; photo culling desktop app with seek-based embedded preview extraction, AI burst grouping, and safe Recycle-Bin-only trash.</p>
       <div class="cta">
-        <a class="btn primary" href="#quickstart">Get Started</a>
-        <a class="btn" href="../docs/local-share.md">Local Share Guide</a>
-        <a class="btn" href="../docs/architecture.md">Architecture</a>
+        <a class="btn primary" href="https://github.com/rakeshmalik91/rawsuite-pick/releases">Alpha Releases</a>
+        <a class="btn" href="https://github.com/rakeshmalik91/rawsuite-pick">GitHub Repository</a>
+        <a class="btn" href="#quickstart">Quick Start</a>
       </div>
       <div class="shot">
-        <img src="../resources/media/ss1.jpg" alt="RawSuite: Pick Workspace">
+        <img src="assets/screenshot.jpg" alt="RawSuite: Pick Workspace">
       </div>
     </div>
 
@@ -107,24 +108,13 @@
           <h3>Video, Export &amp; Handoff</h3>
           <p>Video browsing and playback via ffmpeg/ffprobe, EXIF-preserving export, and seamless handoff to RawSuite: Develop, Lightroom, GIMP, or RawSuite - StarStacker.</p>
         </div>
-      </div>
-    </section>
-
-    <section id="local-share">
-      <h2>Local Network Fullscreen Share</h2>
-      <p class="sub">Review and cull photos fullscreen on an iPad over Wi-Fi while the desktop window stays in windowed mode — with full touch, pinch-zoom, and Apple Pencil support.</p>
-      <div class="grid">
         <div class="card">
-          <h3>One-Click Toggle</h3>
-          <p>Click the broadcast icon in the toolbar (next to Fullscreen) to start sharing and copy the LAN URL automatically. Click again to stop.</p>
+          <h3>Multi-Tab &amp; System Tray</h3>
+          <p>Single-instance desktop app with multi-tab folder browsing, background session persistence, keyboard-driven navigation, and system tray integration.</p>
         </div>
         <div class="card">
-          <h3>Shared Port 7878 Hub</h3>
-          <p>Pick and Develop share a single port with a floating <strong>Develop | Pick</strong> tab switcher in the browser — switch apps seamlessly on one URL.</p>
-        </div>
-        <div class="card">
-          <h3>iPad Home Screen Ready</h3>
-          <p>Includes favicons, Apple touch icons, and a standalone web manifest. Uses a hardware-accelerated canvas long-poll stream for smooth live updates on iPadOS.</p>
+          <h3>LAN Tablet Sharing</h3>
+          <p>Optional built-in fullscreen web share over local Wi-Fi (shared port 7878 with RawSuite: Develop) for touch, pinch-zoom, and Apple Pencil review.</p>
         </div>
       </div>
     </section>

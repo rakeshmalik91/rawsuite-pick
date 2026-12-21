@@ -73,7 +73,7 @@ cargo run --release -p rawsuite-pick-app -- --no-splash "D:\Photos\Shoot-A"
 - [UI Design & Splash](docs/ui-and-splash.md)
 - [Local Network Fullscreen Share](docs/local-share.md)
 - [Packaging & Releases](docs/releasing.md)
-- [Project Webpage (GitHub Pages)](github.io/index.html)
+- [Project Webpage (GitHub Pages)](https://rakeshmalik91.github.io/rawsuite-pick/)
 
 ## Authors
 
