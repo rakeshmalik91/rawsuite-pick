@@ -54,6 +54,7 @@ mod folder_tree;
 mod fullscreen;
 mod icons;
 mod inspector;
+mod lan_share;
 mod modals;
 mod shortcuts;
 mod toolbar;
@@ -955,6 +956,11 @@ pub struct RawSuitePickApp {
     max_gpu_dim: u32,
     _instance_guard: Option<SingleInstanceGuard>,
     freeze_watchdog: crate::logging::FreezeWatchdog,
+    wgpu_render_state: Option<eframe::egui_wgpu::RenderState>,
+    lan_share: Option<lan_share::LanShareServer>,
+    lan_share_renderer: Option<lan_share::LanShareRenderer>,
+    lan_share_status: String,
+    lan_share_dirty: bool,
     ipc_rx: Option<Receiver<IpcCommand>>,
     system_tray: Option<tray::SystemTray>,
 
@@ -1259,6 +1265,11 @@ impl RawSuitePickApp {
                 env!("CARGO_PKG_VERSION"),
                 crate::logging::FREEZE_THRESHOLD,
             ),
+            wgpu_render_state: cc.wgpu_render_state.clone(),
+            lan_share: None,
+            lan_share_renderer: None,
+            lan_share_status: String::new(),
+            lan_share_dirty: false,
             ipc_rx,
             system_tray,
             show_splash,
@@ -1666,6 +1677,102 @@ impl RawSuitePickApp {
         self.tabs.remove(idx);
         let next_idx = self.active_tab_idx.min(self.tabs.len() - 1);
         self.activate_tab(next_idx);
+    }
+
+    fn poll_lan_share(&mut self, desktop_ctx: &egui::Context) {
+        let Some(server) = self.lan_share.take() else {
+            self.lan_share_renderer = None;
+            return;
+        };
+        if self.show_splash {
+            self.lan_share = Some(server);
+            return;
+        }
+        let Some(render_state) = self.wgpu_render_state.clone() else {
+            self.lan_share = Some(server);
+            return;
+        };
+
+        let mut remote = self.lan_share_renderer.take().unwrap_or_else(|| {
+            lan_share::LanShareRenderer::new(
+                &render_state,
+                lan_share::DEFAULT_REMOTE_WIDTH,
+                lan_share::DEFAULT_REMOTE_HEIGHT,
+            )
+        });
+
+        let raw_events = server.drain_events();
+        let has_events = !raw_events.is_empty();
+        let (egui_events, resize) =
+            lan_share::convert_remote_events(&raw_events, &mut remote.modifiers);
+        if let Some([w, h]) = resize
+            && remote.resize_if_needed(&render_state.device, w, h)
+        {
+            self.lan_share_dirty = true;
+        }
+
+        let elapsed = remote.last_rendered_at.elapsed();
+        let should_render = (has_events || self.lan_share_dirty)
+            && elapsed >= Duration::from_millis(33)
+            || elapsed >= Duration::from_millis(400);
+
+        if should_render {
+            let prev_fullscreen = self.is_fullscreen;
+            self.is_fullscreen = true;
+            std::mem::swap(&mut self.icons, &mut remote.icons);
+            std::mem::swap(&mut self.splash_logo, &mut remote.splash_logo);
+
+            let mut raw_input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(remote.width as f32, remote.height as f32),
+                )),
+                events: egui_events,
+                ..Default::default()
+            };
+            raw_input.viewports.insert(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    native_pixels_per_point: Some(1.0),
+                    ..Default::default()
+                },
+            );
+
+            let remote_ctx = remote.ctx.clone();
+            let remote_vp = Vec2::new(remote.width as f32, remote.height as f32);
+            let full_output = remote_ctx.run_ui(raw_input, |ui| {
+                let mut actual_vp = remote_vp;
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(Color32::from_rgb(10, 13, 20)))
+                    .show(ui, |ui| match self.view_mode {
+                        ViewMode::Loupe | ViewMode::Compare | ViewMode::MultiCompare => {
+                            actual_vp = self.render_loupe_or_compare(ui);
+                        }
+                        ViewMode::Grid => {
+                            actual_vp = ui.available_size();
+                            self.render_grid_view(ui);
+                        }
+                    });
+                self.render_fullscreen_overlays(&remote_ctx);
+                self.handle_keyboard(&remote_ctx, actual_vp);
+            });
+
+            std::mem::swap(&mut self.splash_logo, &mut remote.splash_logo);
+            std::mem::swap(&mut self.icons, &mut remote.icons);
+            self.is_fullscreen = prev_fullscreen;
+
+            if let Some(jpeg) =
+                remote.render_and_encode_jpeg(&render_state.device, &render_state.queue, full_output)
+            {
+                server.publish_frame_jpeg(jpeg, remote.width, remote.height);
+            }
+            remote.last_rendered_at = Instant::now();
+            self.lan_share_dirty = false;
+        }
+
+        desktop_ctx.request_repaint_after(Duration::from_millis(33));
+        self.lan_share_renderer = Some(remote);
+        self.lan_share = Some(server);
     }
 
     fn poll_background(&mut self, ctx: &egui::Context) {
@@ -3668,6 +3775,7 @@ impl eframe::App for RawSuitePickApp {
             tray.update(&ctx);
         }
         self.poll_background(&ctx);
+        self.poll_lan_share(&ctx);
         self.poll_update_events(&ctx);
 
         if self.show_splash {

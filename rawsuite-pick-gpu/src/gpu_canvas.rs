@@ -200,9 +200,43 @@ pub struct GpuViewportState {
 
 impl GpuViewportState {
     pub fn init(render_state: &egui_wgpu::RenderState, egui_ctx: egui::Context) {
-        let device = &render_state.device;
-        let target_format = render_state.target_format;
-        let info = render_state.adapter.get_info();
+        let state = Self::build(
+            &render_state.device,
+            &render_state.queue,
+            render_state.target_format,
+            render_state.adapter.get_info(),
+            egui_ctx,
+        );
+        render_state
+            .renderer
+            .write()
+            .callback_resources
+            .insert(state);
+    }
+
+    pub fn init_into_renderer(
+        renderer: &mut egui_wgpu::Renderer,
+        render_state: &egui_wgpu::RenderState,
+        target_format: wgpu::TextureFormat,
+        egui_ctx: egui::Context,
+    ) {
+        let state = Self::build(
+            &render_state.device,
+            &render_state.queue,
+            target_format,
+            render_state.adapter.get_info(),
+            egui_ctx,
+        );
+        renderer.callback_resources.insert(state);
+    }
+
+    fn build(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_format: wgpu::TextureFormat,
+        info: wgpu::AdapterInfo,
+        egui_ctx: egui::Context,
+    ) -> Self {
         let max_texture_dim = device.limits().max_texture_dimension_2d;
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -313,8 +347,8 @@ impl GpuViewportState {
         // Dedicated background GPU texture uploader thread: performs `create_texture` +
         // `queue.write_texture` outside the UI render pass and outside cache mutex locks.
         {
-            let bg_device = render_state.device.clone();
-            let bg_queue = render_state.queue.clone();
+            let bg_device = device.clone();
+            let bg_queue = queue.clone();
             let bg_bgl = texture_bgl.clone();
             let bg_lin = sampler_linear.clone();
             let bg_near = sampler_nearest.clone();
@@ -348,7 +382,7 @@ impl GpuViewportState {
                 .expect("spawn gpu uploader");
         }
 
-        let state = Self {
+        Self {
             pipeline,
             uniform_bgl,
             texture_bgl,
@@ -362,13 +396,7 @@ impl GpuViewportState {
             max_texture_dim,
             adapter_name: info.name,
             backend_name: format!("{:?}", info.backend),
-        };
-
-        render_state
-            .renderer
-            .write()
-            .callback_resources
-            .insert(state);
+        }
     }
 
     pub fn uploader_handle(&self) -> GpuUploaderHandle {

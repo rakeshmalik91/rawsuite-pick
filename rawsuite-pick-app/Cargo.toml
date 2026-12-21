@@ -26,7 +26,7 @@ eframe = { version = "0.37.0", default-features = false, features = [
     "system_fonts",
     "wgpu",
 ] }
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 lru = "0.16"
 open = "5"
 parking_lot = "0.12"

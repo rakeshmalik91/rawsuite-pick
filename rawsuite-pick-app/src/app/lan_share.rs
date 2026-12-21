@@ -1,0 +1,1362 @@
+//! Local-network HTTP server providing a full interactive fullscreen screenshare
+//! of RawSuite: Pick in a browser (e.g., iPad / tablet) while the desktop window
+//! remains in windowed mode.
+//!
+//! Both RawSuite: Develop and RawSuite: Pick share port `7878`: each app runs a
+//! loopback backend on `127.0.0.1:0`, registers itself in
+//! `~/.rawsuite-lan-share/<app>.json`, and whichever app binds `0.0.0.0:7878`
+//! acts as the unified tabbed Hub proxying requests for both apps.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, UdpSocket};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock, mpsc};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use eframe::egui;
+use eframe::egui_wgpu::{RenderState, Renderer as EguiRenderer, RendererOptions, ScreenDescriptor};
+use eframe::wgpu;
+use rawsuite_pick_gpu::gpu_canvas::GpuViewportState;
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_LAN_PORT: u16 = 7878;
+pub const DEFAULT_REMOTE_WIDTH: u32 = 1280;
+pub const DEFAULT_REMOTE_HEIGHT: u32 = 800;
+
+const APP_ID: &str = "pick";
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../resources/icons/rawsuite-pick-256.png");
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LanShareState {
+    pub frame_seq: u64,
+    pub width: u32,
+    pub height: u32,
+    pub has_image: bool,
+}
+
+impl Default for LanShareState {
+    fn default() -> Self {
+        Self {
+            frame_seq: 0,
+            width: DEFAULT_REMOTE_WIDTH,
+            height: DEFAULT_REMOTE_HEIGHT,
+            has_image: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RegistryEntry {
+    app: String,
+    port: u16,
+    pid: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct AppInfo {
+    id: &'static str,
+    name: &'static str,
+    online: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LanInputEvent {
+    Resize {
+        width: f32,
+        height: f32,
+    },
+    PointerMove {
+        x: f32,
+        y: f32,
+    },
+    PointerDown {
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        button: u8,
+    },
+    PointerUp {
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        button: u8,
+    },
+    PointerGone,
+    Wheel {
+        dx: f32,
+        dy: f32,
+        #[serde(default)]
+        ctrl: bool,
+        #[serde(default)]
+        shift: bool,
+        #[serde(default)]
+        alt: bool,
+    },
+    Key {
+        key: String,
+        pressed: bool,
+        #[serde(default)]
+        ctrl: bool,
+        #[serde(default)]
+        shift: bool,
+        #[serde(default)]
+        alt: bool,
+        #[serde(default)]
+        meta: bool,
+    },
+    Text {
+        text: String,
+    },
+}
+
+pub fn convert_remote_events(
+    events: &[LanInputEvent],
+    current_modifiers: &mut egui::Modifiers,
+) -> (Vec<egui::Event>, Option<[u32; 2]>) {
+    let mut out = Vec::with_capacity(events.len());
+    let mut resize = None;
+    for ev in events {
+        match ev {
+            LanInputEvent::Resize { width, height } => {
+                if width.is_finite() && height.is_finite() {
+                    let w = width.round().clamp(360.0, 1920.0) as u32;
+                    let h = height.round().clamp(240.0, 1200.0) as u32;
+                    resize = Some([w, h]);
+                }
+            }
+            LanInputEvent::PointerMove { x, y } => {
+                if x.is_finite() && y.is_finite() {
+                    out.push(egui::Event::PointerMoved(egui::pos2(*x, *y)));
+                }
+            }
+            LanInputEvent::PointerDown { x, y, button } => {
+                if x.is_finite() && y.is_finite() {
+                    let pos = egui::pos2(*x, *y);
+                    out.push(egui::Event::PointerMoved(pos));
+                    out.push(egui::Event::PointerButton {
+                        pos,
+                        button: map_pointer_button(*button),
+                        pressed: true,
+                        modifiers: *current_modifiers,
+                    });
+                }
+            }
+            LanInputEvent::PointerUp { x, y, button } => {
+                if x.is_finite() && y.is_finite() {
+                    let pos = egui::pos2(*x, *y);
+                    out.push(egui::Event::PointerMoved(pos));
+                    out.push(egui::Event::PointerButton {
+                        pos,
+                        button: map_pointer_button(*button),
+                        pressed: false,
+                        modifiers: *current_modifiers,
+                    });
+                }
+            }
+            LanInputEvent::PointerGone => out.push(egui::Event::PointerGone),
+            LanInputEvent::Wheel {
+                dx,
+                dy,
+                ctrl,
+                shift,
+                alt,
+            } => {
+                let mods = egui::Modifiers {
+                    alt: *alt,
+                    ctrl: *ctrl,
+                    shift: *shift,
+                    mac_cmd: false,
+                    command: *ctrl,
+                };
+                *current_modifiers = mods;
+                out.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(*dx, *dy),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: mods,
+                });
+            }
+            LanInputEvent::Key {
+                key,
+                pressed,
+                ctrl,
+                shift,
+                alt,
+                meta,
+            } => {
+                let mods = egui::Modifiers {
+                    alt: *alt,
+                    ctrl: *ctrl,
+                    shift: *shift,
+                    mac_cmd: *meta,
+                    command: *ctrl || *meta,
+                };
+                *current_modifiers = mods;
+                if let Some(egui_key) = map_web_key(key) {
+                    out.push(egui::Event::Key {
+                        key: egui_key,
+                        physical_key: None,
+                        pressed: *pressed,
+                        repeat: false,
+                        modifiers: mods,
+                    });
+                }
+            }
+            LanInputEvent::Text { text } => {
+                if !text.is_empty() {
+                    out.push(egui::Event::Text(text.clone()));
+                }
+            }
+        }
+    }
+    (out, resize)
+}
+
+fn map_pointer_button(button: u8) -> egui::PointerButton {
+    match button {
+        1 => egui::PointerButton::Middle,
+        2 => egui::PointerButton::Secondary,
+        _ => egui::PointerButton::Primary,
+    }
+}
+
+fn map_web_key(key: &str) -> Option<egui::Key> {
+    use egui::Key;
+    match key {
+        "ArrowDown" => Some(Key::ArrowDown),
+        "ArrowLeft" => Some(Key::ArrowLeft),
+        "ArrowRight" => Some(Key::ArrowRight),
+        "ArrowUp" => Some(Key::ArrowUp),
+        "Escape" => Some(Key::Escape),
+        "Tab" => Some(Key::Tab),
+        "Backspace" => Some(Key::Backspace),
+        "Enter" => Some(Key::Enter),
+        " " | "Space" => Some(Key::Space),
+        "Delete" => Some(Key::Delete),
+        "Home" => Some(Key::Home),
+        "End" => Some(Key::End),
+        "PageUp" => Some(Key::PageUp),
+        "PageDown" => Some(Key::PageDown),
+        "\\" | "Backslash" => Some(Key::Backslash),
+        "-" => Some(Key::Minus),
+        "=" | "+" => Some(Key::Equals),
+        "[" => Some(Key::OpenBracket),
+        "]" => Some(Key::CloseBracket),
+        "," => Some(Key::Comma),
+        "." => Some(Key::Period),
+        "/" => Some(Key::Slash),
+        "F11" => Some(Key::F11),
+        s if s.len() == 1 => match s.chars().next()?.to_ascii_uppercase() {
+            '0' => Some(Key::Num0),
+            '1' => Some(Key::Num1),
+            '2' => Some(Key::Num2),
+            '3' => Some(Key::Num3),
+            '4' => Some(Key::Num4),
+            '5' => Some(Key::Num5),
+            '6' => Some(Key::Num6),
+            '7' => Some(Key::Num7),
+            '8' => Some(Key::Num8),
+            '9' => Some(Key::Num9),
+            'A' => Some(Key::A),
+            'B' => Some(Key::B),
+            'C' => Some(Key::C),
+            'D' => Some(Key::D),
+            'E' => Some(Key::E),
+            'F' => Some(Key::F),
+            'G' => Some(Key::G),
+            'H' => Some(Key::H),
+            'I' => Some(Key::I),
+            'J' => Some(Key::J),
+            'K' => Some(Key::K),
+            'L' => Some(Key::L),
+            'M' => Some(Key::M),
+            'N' => Some(Key::N),
+            'O' => Some(Key::O),
+            'P' => Some(Key::P),
+            'Q' => Some(Key::Q),
+            'R' => Some(Key::R),
+            'S' => Some(Key::S),
+            'T' => Some(Key::T),
+            'U' => Some(Key::U),
+            'V' => Some(Key::V),
+            'W' => Some(Key::W),
+            'X' => Some(Key::X),
+            'Y' => Some(Key::Y),
+            'Z' => Some(Key::Z),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn registry_dir() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    home.join(".rawsuite-lan-share")
+}
+
+fn registry_file(app_id: &str) -> PathBuf {
+    registry_dir().join(format!("{app_id}.json"))
+}
+
+fn write_registry(app_id: &str, port: u16) {
+    let dir = registry_dir();
+    let _ = fs::create_dir_all(&dir);
+    let entry = RegistryEntry {
+        app: app_id.to_string(),
+        port,
+        pid: std::process::id(),
+    };
+    if let Ok(json) = serde_json::to_vec(&entry) {
+        let _ = fs::write(registry_file(app_id), json);
+    }
+}
+
+fn read_registry_port(app_id: &str) -> Option<u16> {
+    let data = fs::read(registry_file(app_id)).ok()?;
+    let entry: RegistryEntry = serde_json::from_slice(&data).ok()?;
+    Some(entry.port)
+}
+
+fn remove_registry_if_self(app_id: &str) {
+    let path = registry_file(app_id);
+    if let Ok(data) = fs::read(&path)
+        && let Ok(entry) = serde_json::from_slice::<RegistryEntry>(&data)
+        && entry.pid == std::process::id()
+    {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn is_port_alive(port: u16) -> bool {
+    TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(80),
+    )
+    .is_ok()
+}
+
+#[derive(Default)]
+struct SharedSnapshot {
+    state: LanShareState,
+    frame_jpeg: Option<Vec<u8>>,
+}
+
+pub struct LanShareServer {
+    hub_port: u16,
+    local_ip: IpAddr,
+    stop: Arc<AtomicBool>,
+    shared: Arc<RwLock<SharedSnapshot>>,
+    event_rx: mpsc::Receiver<LanInputEvent>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl LanShareServer {
+    pub fn start(preferred_port: u16) -> Result<Self, String> {
+        let backend_listener = TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|e| format!("Failed to bind local backend: {e}"))?;
+        let backend_port = backend_listener
+            .local_addr()
+            .map_err(|e| format!("Failed to read backend port: {e}"))?
+            .port();
+        backend_listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("Failed to configure backend listener: {e}"))?;
+
+        let (hub_listener, hub_port) = if preferred_port == 0 {
+            let l = TcpListener::bind(("0.0.0.0", 0))
+                .map_err(|e| format!("Failed to bind hub: {e}"))?;
+            let p = l.local_addr().map_err(|e| e.to_string())?.port();
+            l.set_nonblocking(true).map_err(|e| e.to_string())?;
+            (Some(l), p)
+        } else {
+            match TcpListener::bind(("0.0.0.0", preferred_port)) {
+                Ok(l) => {
+                    l.set_nonblocking(true).map_err(|e| e.to_string())?;
+                    (Some(l), preferred_port)
+                }
+                Err(_) => (None, preferred_port),
+            }
+        };
+
+        write_registry(APP_ID, backend_port);
+
+        let local_ip = detect_local_ipv4();
+        let stop = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(RwLock::new(SharedSnapshot::default()));
+        let (event_tx, event_rx) = mpsc::channel();
+        let mut threads = Vec::new();
+
+        {
+            let bg_stop = Arc::clone(&stop);
+            let bg_shared = Arc::clone(&shared);
+            let tx = event_tx.clone();
+            let t = std::thread::Builder::new()
+                .name("lan-share-pick-backend".into())
+                .spawn(move || serve_loop(backend_listener, &bg_stop, &bg_shared, &tx, false))
+                .map_err(|e| format!("Failed to spawn backend thread: {e}"))?;
+            threads.push(t);
+        }
+
+        if let Some(hub_l) = hub_listener {
+            let bg_stop = Arc::clone(&stop);
+            let bg_shared = Arc::clone(&shared);
+            let tx = event_tx;
+            let t = std::thread::Builder::new()
+                .name("lan-share-hub".into())
+                .spawn(move || serve_loop(hub_l, &bg_stop, &bg_shared, &tx, true))
+                .map_err(|e| format!("Failed to spawn hub thread: {e}"))?;
+            threads.push(t);
+        }
+
+        Ok(Self {
+            hub_port,
+            local_ip,
+            stop,
+            shared,
+            event_rx,
+            threads,
+        })
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}:{}/?app={APP_ID}", self.local_ip, self.hub_port)
+    }
+
+    #[cfg(test)]
+    pub fn port(&self) -> u16 {
+        self.hub_port
+    }
+
+    pub fn publish_frame_jpeg(&self, jpeg: Vec<u8>, width: u32, height: u32) {
+        if let Ok(mut guard) = self.shared.write() {
+            guard.frame_jpeg = Some(jpeg);
+            guard.state.width = width;
+            guard.state.height = height;
+            guard.state.frame_seq = guard.state.frame_seq.wrapping_add(1);
+            guard.state.has_image = true;
+        }
+    }
+
+    pub fn drain_events(&self) -> Vec<LanInputEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.event_rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+}
+
+impl Drop for LanShareServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        remove_registry_if_self(APP_ID);
+        for handle in self.threads.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn serve_loop(
+    listener: TcpListener,
+    stop: &Arc<AtomicBool>,
+    shared: &Arc<RwLock<SharedSnapshot>>,
+    event_tx: &mpsc::Sender<LanInputEvent>,
+    is_hub: bool,
+) {
+    while !stop.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
+                handle_connection(stream, shared, event_tx, is_hub);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+}
+
+fn detect_local_ipv4() -> IpAddr {
+    if let Ok(socket) = UdpSocket::bind("0.0.0.0:0")
+        && socket.connect("8.8.8.8:80").is_ok()
+        && let Ok(addr) = socket.local_addr()
+    {
+        return addr.ip();
+    }
+    IpAddr::V4(Ipv4Addr::LOCALHOST)
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
+    let mut data = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_length = 0usize;
+    loop {
+        let n = match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        data.extend_from_slice(&chunk[..n]);
+        if header_end.is_none()
+            && let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            header_end = Some(pos + 4);
+            let header_str = String::from_utf8_lossy(&data[..pos]);
+            for line in header_str.lines().skip(1) {
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_length = v.trim().parse().unwrap_or(0).min(1024 * 1024);
+                }
+            }
+        }
+        if let Some(end) = header_end
+            && data.len() >= end + content_length
+        {
+            break;
+        }
+        if data.len() > 1024 * 1024 {
+            return None;
+        }
+    }
+    let end = header_end?;
+    let header_str = String::from_utf8_lossy(&data[..end - 4]);
+    let first_line = header_str.lines().next()?;
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+    let body_end = (end + content_length).min(data.len());
+    Some((method, target, data[end..body_end].to_vec()))
+}
+
+fn handle_local_route(
+    stream: &mut TcpStream,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    shared: &Arc<RwLock<SharedSnapshot>>,
+    event_tx: &mpsc::Sender<LanInputEvent>,
+) {
+    match (method, path) {
+        ("GET", "/icon.png") => {
+            let _ = write_response(stream, "200 OK", "image/png", APP_ICON_PNG);
+        }
+        ("GET", "/api/state") => {
+            let resp = shared
+                .read()
+                .ok()
+                .and_then(|g| serde_json::to_vec(&g.state).ok())
+                .unwrap_or_else(|| b"{}".to_vec());
+            let _ = write_response(stream, "200 OK", "application/json", &resp);
+        }
+        ("GET", "/api/frame.jpg") => {
+            let frame = shared.read().ok().and_then(|g| g.frame_jpeg.clone());
+            if let Some(jpeg) = frame {
+                let _ = write_response(stream, "200 OK", "image/jpeg", &jpeg);
+            } else {
+                let _ = write_response(stream, "204 No Content", "text/plain", b"");
+            }
+        }
+        ("POST", "/api/events") => {
+            if let Ok(events) = serde_json::from_slice::<Vec<LanInputEvent>>(body) {
+                for ev in events {
+                    let _ = event_tx.send(ev);
+                }
+                let _ = write_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+            } else {
+                let _ = write_response(
+                    stream,
+                    "400 Bad Request",
+                    "application/json",
+                    br#"{"ok":false,"error":"invalid events json"}"#,
+                );
+            }
+        }
+        _ => {
+            let _ = write_response(stream, "404 Not Found", "text/plain", b"Not Found");
+        }
+    }
+}
+
+fn proxy_to_peer(
+    client: &mut TcpStream,
+    peer_app: &str,
+    method: &str,
+    sub_target: &str,
+    body: &[u8],
+) {
+    let Some(port) = read_registry_port(peer_app) else {
+        let _ = write_response(
+            client,
+            "503 Service Unavailable",
+            "application/json",
+            br#"{"ok":false,"error":"app offline"}"#,
+        );
+        return;
+    };
+    let Ok(mut upstream) = TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(250),
+    ) else {
+        let _ = write_response(
+            client,
+            "503 Service Unavailable",
+            "application/json",
+            br#"{"ok":false,"error":"app unreachable"}"#,
+        );
+        return;
+    };
+    let _ = upstream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = upstream.set_write_timeout(Some(Duration::from_secs(2)));
+    let header = format!(
+        "{method} {sub_target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    if upstream.write_all(header.as_bytes()).is_err() || upstream.write_all(body).is_err() {
+        let _ = write_response(client, "502 Bad Gateway", "text/plain", b"Bad Gateway");
+        return;
+    }
+    let mut resp = Vec::new();
+    if upstream.read_to_end(&mut resp).is_ok() && !resp.is_empty() {
+        let _ = client.write_all(&resp);
+        let _ = client.flush();
+    } else {
+        let _ = write_response(client, "502 Bad Gateway", "text/plain", b"Bad Gateway");
+    }
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    shared: &Arc<RwLock<SharedSnapshot>>,
+    event_tx: &mpsc::Sender<LanInputEvent>,
+    is_hub: bool,
+) {
+    let Some((method, target, body)) = read_http_request(&mut stream) else {
+        return;
+    };
+    let path = target.split('?').next().unwrap_or(&target);
+
+    if !is_hub {
+        handle_local_route(&mut stream, &method, path, &body, shared, event_tx);
+        return;
+    }
+
+    match (method.as_str(), path) {
+        ("GET", "/") | ("GET", "/index.html") => {
+            let _ = write_response(
+                &mut stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                HUB_HTML.as_bytes(),
+            );
+        }
+        ("GET", "/manifest.json") => {
+            let _ = write_response(
+                &mut stream,
+                "200 OK",
+                "application/manifest+json",
+                MANIFEST_JSON.as_bytes(),
+            );
+        }
+        ("GET", "/icon.png") => {
+            let _ = write_response(&mut stream, "200 OK", "image/png", APP_ICON_PNG);
+        }
+        ("GET", "/api/apps") => {
+            let apps = vec![
+                AppInfo {
+                    id: "develop",
+                    name: "Develop",
+                    online: read_registry_port("develop").is_some_and(is_port_alive),
+                },
+                AppInfo {
+                    id: "pick",
+                    name: "Pick",
+                    online: true,
+                },
+            ];
+            let json = serde_json::to_vec(&apps).unwrap_or_else(|_| b"[]".to_vec());
+            let _ = write_response(&mut stream, "200 OK", "application/json", &json);
+        }
+        _ if path.starts_with("/pick/") => {
+            let sub = path.strip_prefix("/pick").unwrap_or("/");
+            handle_local_route(&mut stream, &method, sub, &body, shared, event_tx);
+        }
+        _ if path.starts_with("/develop/") => {
+            let sub_target = target.strip_prefix("/develop").unwrap_or("/");
+            proxy_to_peer(&mut stream, "develop", &method, sub_target, &body);
+        }
+        _ => {
+            handle_local_route(&mut stream, &method, path, &body, shared, event_tx);
+        }
+    }
+}
+
+fn write_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+const MANIFEST_JSON: &str = r##"{
+  "name": "RawSuite",
+  "short_name": "RawSuite",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#141416",
+  "theme_color": "#141416",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "256x256",
+      "type": "image/png"
+    }
+  ]
+}"##;
+
+const HUB_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="RawSuite">
+<meta name="theme-color" content="#141416">
+<link id="favicon" rel="icon" type="image/png" href="/icon.png">
+<link id="apple-icon" rel="apple-touch-icon" sizes="256x256" href="/icon.png">
+<link rel="manifest" href="/manifest.json">
+<title>RawSuite — Fullscreen Share</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #141416; color: #e2e8f0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    overflow: hidden; user-select: none; -webkit-user-select: none;
+    touch-action: none;
+  }
+  #screen {
+    position: fixed; inset: 0; width: 100%; height: 100%;
+    object-fit: contain; touch-action: none; display: block;
+    background: #141416;
+  }
+  #status {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px;
+    color: #cbd5e1; font-size: 15px; pointer-events: none;
+  }
+  #status img { width: 72px; height: 72px; border-radius: 16px; }
+  #tabs {
+    position: fixed; top: calc(env(safe-area-inset-top, 6px) + 6px);
+    left: 50%; transform: translateX(-50%);
+    display: flex; gap: 4px; padding: 4px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    z-index: 20;
+  }
+  .tab {
+    display: flex; align-items: center; gap: 6px;
+    height: 30px; padding: 0 12px; border-radius: 999px;
+    border: none; background: transparent; color: #cbd5e1;
+    font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .tab img { width: 18px; height: 18px; border-radius: 4px; }
+  .tab.active { background: rgba(59, 130, 246, 0.85); color: #fff; }
+  .tab.offline { opacity: 0.4; }
+  #kbd-btn {
+    position: fixed; right: 12px; bottom: calc(env(safe-area-inset-bottom, 8px) + 8px);
+    width: 40px; height: 40px; border-radius: 999px;
+    border: 1px solid rgba(148,163,184,0.35);
+    background: rgba(15,23,42,0.55); color: #f8fafc;
+    font-size: 18px; line-height: 1; display: flex; align-items: center; justify-content: center;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    z-index: 20; cursor: pointer;
+  }
+  #kbd-input {
+    position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0;
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <div id="tabs">
+    <button class="tab" data-app="develop" id="tab-develop">
+      <img src="/develop/icon.png" onerror="this.style.display='none'" alt="">
+      <span>Develop</span>
+    </button>
+    <button class="tab" data-app="pick" id="tab-pick">
+      <img src="/pick/icon.png" onerror="this.style.display='none'" alt="">
+      <span>Pick</span>
+    </button>
+  </div>
+  <img id="screen" draggable="false" alt="RawSuite fullscreen screenshare">
+  <div id="status">
+    <img id="status-logo" src="/icon.png" alt="RawSuite">
+    <span id="status-text">Connecting to RawSuite...</span>
+  </div>
+  <button id="kbd-btn" title="Toggle Keyboard" aria-label="Toggle Keyboard">&#9000;</button>
+  <input id="kbd-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+<script>
+const screen = document.getElementById('screen');
+const statusEl = document.getElementById('status');
+const statusLogo = document.getElementById('status-logo');
+const statusText = document.getElementById('status-text');
+const kbdBtn = document.getElementById('kbd-btn');
+const kbdInput = document.getElementById('kbd-input');
+const tabDevelop = document.getElementById('tab-develop');
+const tabPick = document.getElementById('tab-pick');
+const favicon = document.getElementById('favicon');
+const appleIcon = document.getElementById('apple-icon');
+
+const params = new URLSearchParams(window.location.search);
+let currentApp = params.get('app') === 'develop' ? 'develop' : 'pick';
+let remoteW = 1280;
+let remoteH = 800;
+let lastSeq = -1;
+let queue = [];
+let flushing = false;
+let activePointers = new Map();
+let lastPinchDist = null;
+let fetchingFrame = false;
+
+function apiBase() { return '/' + currentApp; }
+
+function selectApp(app) {
+  currentApp = app;
+  lastSeq = -1;
+  queue = [];
+  tabDevelop.classList.toggle('active', app === 'develop');
+  tabPick.classList.toggle('active', app === 'pick');
+  const name = app === 'pick' ? 'RawSuite: Pick' : 'RawSuite: Develop';
+  document.title = name + ' — Fullscreen Share';
+  const iconUrl = '/' + app + '/icon.png';
+  favicon.href = iconUrl;
+  appleIcon.href = iconUrl;
+  statusLogo.src = iconUrl;
+  statusText.textContent = 'Connecting to ' + name + '...';
+  statusEl.classList.remove('hidden');
+  sendResize();
+}
+
+tabDevelop.addEventListener('click', (e) => { e.stopPropagation(); selectApp('develop'); });
+tabPick.addEventListener('click', (e) => { e.stopPropagation(); selectApp('pick'); });
+
+function enqueue(ev) {
+  queue.push(ev);
+  if (!flushing) flushQueue();
+}
+
+async function flushQueue() {
+  if (flushing || queue.length === 0) return;
+  flushing = true;
+  const base = apiBase();
+  while (queue.length > 0) {
+    const batch = queue.splice(0, 64);
+    try {
+      await fetch(base + '/api/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(batch),
+        keepalive: true
+      });
+    } catch (_) {
+      break;
+    }
+  }
+  flushing = false;
+}
+
+function sendResize() {
+  const w = Math.max(360, Math.min(1920, Math.round(window.innerWidth)));
+  const h = Math.max(240, Math.min(1200, Math.round(window.innerHeight)));
+  enqueue({ type: 'resize', width: w, height: h });
+}
+
+function mapCoords(clientX, clientY) {
+  const rect = screen.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return [0, 0];
+  const imgAspect = remoteW / Math.max(1, remoteH);
+  const boxAspect = rect.width / rect.height;
+  let drawW = rect.width, drawH = rect.height, offX = 0, offY = 0;
+  if (imgAspect > boxAspect) {
+    drawH = rect.width / imgAspect;
+    offY = (rect.height - drawH) * 0.5;
+  } else {
+    drawW = rect.height * imgAspect;
+    offX = (rect.width - drawW) * 0.5;
+  }
+  const rx = ((clientX - rect.left - offX) / Math.max(1, drawW)) * remoteW;
+  const ry = ((clientY - rect.top - offY) / Math.max(1, drawH)) * remoteH;
+  return [Math.max(0, Math.min(remoteW, rx)), Math.max(0, Math.min(remoteH, ry))];
+}
+
+screen.addEventListener('contextmenu', (e) => e.preventDefault());
+
+screen.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  screen.setPointerCapture(e.pointerId);
+  activePointers.set(e.pointerId, [e.clientX, e.clientY]);
+  if (activePointers.size === 2) {
+    const pts = [...activePointers.values()];
+    lastPinchDist = Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
+    return;
+  }
+  const [x, y] = mapCoords(e.clientX, e.clientY);
+  enqueue({ type: 'pointer_down', x, y, button: e.button || 0 });
+});
+
+screen.addEventListener('pointermove', (e) => {
+  e.preventDefault();
+  if (activePointers.has(e.pointerId)) {
+    activePointers.set(e.pointerId, [e.clientX, e.clientY]);
+  }
+  if (activePointers.size === 2) {
+    const pts = [...activePointers.values()];
+    const dist = Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
+    if (lastPinchDist !== null) {
+      const delta = (dist - lastPinchDist) * 1.5;
+      if (Math.abs(delta) > 0.5) {
+        enqueue({ type: 'wheel', dx: 0, dy: delta, ctrl: false, shift: false, alt: false });
+      }
+    }
+    lastPinchDist = dist;
+    return;
+  }
+  const [x, y] = mapCoords(e.clientX, e.clientY);
+  enqueue({ type: 'pointer_move', x, y });
+});
+
+function endPointer(e) {
+  e.preventDefault();
+  const wasTwo = activePointers.size >= 2;
+  activePointers.delete(e.pointerId);
+  if (activePointers.size < 2) lastPinchDist = null;
+  if (!wasTwo) {
+    const [x, y] = mapCoords(e.clientX, e.clientY);
+    enqueue({ type: 'pointer_up', x, y, button: e.button || 0 });
+  }
+}
+
+screen.addEventListener('pointerup', endPointer);
+screen.addEventListener('pointercancel', endPointer);
+screen.addEventListener('pointerleave', () => {
+  if (activePointers.size === 0) enqueue({ type: 'pointer_gone' });
+});
+
+screen.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  enqueue({
+    type: 'wheel',
+    dx: -e.deltaX,
+    dy: -e.deltaY,
+    ctrl: !!e.ctrlKey || !!e.metaKey,
+    shift: !!e.shiftKey,
+    alt: !!e.altKey
+  });
+}, { passive: false });
+
+function forwardKey(e, pressed) {
+  if (e.target === kbdInput && !e.ctrlKey && !e.metaKey && e.key.length === 1) return;
+  enqueue({
+    type: 'key',
+    key: e.key,
+    pressed,
+    ctrl: !!e.ctrlKey,
+    shift: !!e.shiftKey,
+    alt: !!e.altKey,
+    meta: !!e.metaKey
+  });
+}
+
+window.addEventListener('keydown', (e) => forwardKey(e, true));
+window.addEventListener('keyup', (e) => forwardKey(e, false));
+
+kbdBtn.addEventListener('click', (e) => { e.stopPropagation(); kbdInput.focus(); });
+kbdInput.addEventListener('input', () => {
+  if (kbdInput.value) {
+    enqueue({ type: 'text', text: kbdInput.value });
+    kbdInput.value = '';
+  }
+});
+window.addEventListener('resize', () => sendResize());
+
+async function pollApps() {
+  try {
+    const res = await fetch('/api/apps', { cache: 'no-store' });
+    if (res.ok) {
+      const apps = await res.json();
+      const map = Object.fromEntries(apps.map(a => [a.id, !!a.online]));
+      tabDevelop.classList.toggle('offline', !map.develop);
+      tabPick.classList.toggle('offline', !map.pick);
+      if (!map[currentApp]) {
+        const alt = apps.find(a => a.online);
+        if (alt) selectApp(alt.id);
+      }
+    }
+  } catch (_) {}
+  setTimeout(pollApps, 2000);
+}
+
+async function pollLoop() {
+  const base = apiBase();
+  try {
+    const res = await fetch(base + '/api/state', { cache: 'no-store' });
+    if (res.ok) {
+      const s = await res.json();
+      if (s.width > 0 && s.height > 0) {
+        remoteW = s.width;
+        remoteH = s.height;
+      }
+      if (s.has_image && s.frame_seq !== lastSeq && !fetchingFrame) {
+        fetchingFrame = true;
+        const seq = s.frame_seq;
+        const appAtStart = currentApp;
+        const fres = await fetch(base + '/api/frame.jpg?seq=' + seq, { cache: 'no-store' });
+        if (fres.ok && currentApp === appAtStart) {
+          const blob = await fres.blob();
+          const url = URL.createObjectURL(blob);
+          const prev = screen.dataset.blobUrl;
+          screen.onload = () => {
+            if (prev) URL.revokeObjectURL(prev);
+            statusEl.classList.add('hidden');
+          };
+          screen.dataset.blobUrl = url;
+          screen.src = url;
+          lastSeq = seq;
+        }
+        fetchingFrame = false;
+      }
+    }
+  } catch (_) {
+    fetchingFrame = false;
+  }
+  setTimeout(pollLoop, 33);
+}
+
+selectApp(currentApp);
+pollApps();
+pollLoop();
+</script>
+</body>
+</html>
+"##;
+
+pub struct LanShareRenderer {
+    pub ctx: egui::Context,
+    pub renderer: EguiRenderer,
+    pub width: u32,
+    pub height: u32,
+    pub target_tex: wgpu::Texture,
+    pub target_view: wgpu::TextureView,
+    pub icons: super::icons::Icons,
+    pub splash_logo: Option<egui::TextureHandle>,
+    pub modifiers: egui::Modifiers,
+    pub last_rendered_at: std::time::Instant,
+}
+
+impl LanShareRenderer {
+    pub fn new(render_state: &RenderState, width: u32, height: u32) -> Self {
+        let width = width.clamp(360, 1920);
+        let height = height.clamp(240, 1200);
+        let ctx = egui::Context::default();
+        super::apply_darkroom_theme(&ctx);
+        let icons = super::icons::Icons::load(&ctx);
+        let splash_logo = super::load_rgba_texture(&ctx, "rawsuite_pick_logo_remote", super::APP_ICON_512);
+        let mut renderer = EguiRenderer::new(
+            &render_state.device,
+            wgpu::TextureFormat::Rgba8Unorm,
+            RendererOptions::default(),
+        );
+        GpuViewportState::init_into_renderer(
+            &mut renderer,
+            render_state,
+            wgpu::TextureFormat::Rgba8Unorm,
+            ctx.clone(),
+        );
+        let (target_tex, target_view) = create_target_texture(&render_state.device, width, height);
+        Self {
+            ctx,
+            renderer,
+            width,
+            height,
+            target_tex,
+            target_view,
+            icons,
+            splash_logo,
+            modifiers: egui::Modifiers::NONE,
+            last_rendered_at: std::time::Instant::now() - Duration::from_secs(10),
+        }
+    }
+
+    pub fn resize_if_needed(&mut self, device: &wgpu::Device, width: u32, height: u32) -> bool {
+        let width = width.clamp(360, 1920);
+        let height = height.clamp(240, 1200);
+        if self.width == width && self.height == height {
+            return false;
+        }
+        let (tex, view) = create_target_texture(device, width, height);
+        self.target_tex = tex;
+        self.target_view = view;
+        self.width = width;
+        self.height = height;
+        true
+    }
+
+    pub fn render_and_encode_jpeg(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        full_output: egui::FullOutput,
+    ) -> Option<Vec<u8>> {
+        let textures_delta = full_output.textures_delta;
+        let clipped_primitives = self.ctx.tessellate(full_output.shapes, 1.0);
+        let screen_descriptor = ScreenDescriptor {
+            size_in_pixels: [self.width, self.height],
+            pixels_per_point: 1.0,
+        };
+        for (id, image_deltas) in &textures_delta.set {
+            for image_delta in image_deltas {
+                self.renderer
+                    .update_texture(device, queue, *id, image_delta);
+            }
+        }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("rawsuite_pick_lan_share_egui_encoder"),
+        });
+        let user_cmds = self.renderer.update_buffers(
+            device,
+            queue,
+            &mut encoder,
+            &clipped_primitives,
+            &screen_descriptor,
+        );
+        {
+            let rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("rawsuite_pick_lan_share_egui_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.target_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.04,
+                            g: 0.05,
+                            b: 0.08,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            let mut rpass = rpass.forget_lifetime();
+            self.renderer
+                .render(&mut rpass, &clipped_primitives, &screen_descriptor);
+        }
+        queue.submit(user_cmds.into_iter().chain(std::iter::once(encoder.finish())));
+        for id in &textures_delta.free {
+            self.renderer.free_texture(id);
+        }
+        let rgba = readback_rgba8(device, queue, &self.target_tex, self.width, self.height)?;
+        encode_rgba_jpeg_bytes(self.width, self.height, &rgba, 78)
+    }
+}
+
+fn create_target_texture(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("rawsuite_pick_lan_share_target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
+}
+
+fn readback_rgba8(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    width: u32,
+    height: u32,
+) -> Option<Vec<u8>> {
+    let unpadded_bytes_per_row = width * 4;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let padded_bytes_per_row = unpadded_bytes_per_row.div_ceil(align) * align;
+    let buffer_size = padded_bytes_per_row as u64 * height as u64;
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rawsuite_pick_lan_share_readback"),
+        size: buffer_size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("rawsuite_pick_lan_share_readback_encoder"),
+    });
+    encoder.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_bytes_per_row),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(std::iter::once(encoder.finish()));
+
+    let slice = staging.slice(..);
+    let (tx, rx) = mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        let _ = tx.send(res);
+    });
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    rx.recv().ok()?.ok()?;
+
+    let mapped = slice.get_mapped_range().ok()?;
+    let mut out = Vec::with_capacity((unpadded_bytes_per_row * height) as usize);
+    for row in 0..height as usize {
+        let start = row * padded_bytes_per_row as usize;
+        out.extend_from_slice(&mapped[start..start + unpadded_bytes_per_row as usize]);
+    }
+    drop(mapped);
+    staging.unmap();
+    Some(out)
+}
+
+fn encode_rgba_jpeg_bytes(width: u32, height: u32, rgba: &[u8], quality: u8) -> Option<Vec<u8>> {
+    let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())?;
+    let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
+    let mut out = Vec::new();
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100));
+    encoder.encode_image(&rgb).ok()?;
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn convert_remote_events_maps_pointer_resize_and_keys() {
+        let mut mods = egui::Modifiers::NONE;
+        let input = vec![
+            LanInputEvent::Resize {
+                width: 1194.0,
+                height: 834.0,
+            },
+            LanInputEvent::PointerDown {
+                x: 50.0,
+                y: 80.0,
+                button: 0,
+            },
+            LanInputEvent::Key {
+                key: "p".to_string(),
+                pressed: true,
+                ctrl: false,
+                shift: false,
+                alt: false,
+                meta: false,
+            },
+        ];
+        let (events, resize) = convert_remote_events(&input, &mut mods);
+        assert_eq!(resize, Some([1194, 834]));
+        assert!(matches!(events[0], egui::Event::PointerMoved(_)));
+        assert!(matches!(
+            events[1],
+            egui::Event::PointerButton { pressed: true, .. }
+        ));
+        assert!(matches!(
+            events[2],
+            egui::Event::Key {
+                key: egui::Key::P,
+                pressed: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn server_serves_hub_icons_manifest_and_batched_events() {
+        let server = LanShareServer::start(0).expect("start server");
+        let port = server.port();
+        server.publish_frame_jpeg(vec![0xFF, 0xD8, 0xFF, 0xD9], 1024, 768);
+
+        let http_call = |req: &str| {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            s.write_all(req.as_bytes()).expect("write");
+            let mut resp = Vec::new();
+            s.read_to_end(&mut resp).expect("read");
+            String::from_utf8_lossy(&resp).into_owned()
+        };
+
+        let index = http_call("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(index.starts_with("HTTP/1.1 200 OK"));
+        assert!(index.contains("apple-touch-icon"));
+        assert!(index.contains("/manifest.json"));
+        assert!(index.contains("tab-develop"));
+        assert!(index.contains("tab-pick"));
+
+        let icon = http_call("GET /pick/icon.png HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(icon.starts_with("HTTP/1.1 200 OK"));
+        assert!(icon.contains("Content-Type: image/png"));
+
+        let state = http_call("GET /pick/api/state HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(state.contains("\"width\":1024"));
+        assert!(state.contains("\"frame_seq\":1"));
+
+        let body = r#"[{"type":"pointer_move","x":42.5,"y":10.0}]"#;
+        let post = format!(
+            "POST /pick/api/events HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let resp = http_call(&post);
+        assert!(resp.contains("\"ok\":true"));
+        assert_eq!(server.drain_events().len(), 1);
+    }
+}

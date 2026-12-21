@@ -770,6 +770,58 @@ impl RawSuitePickApp {
                                         }
                                     });
                                     ui.add_space(10.0);
+                                    ui.label(
+                                        RichText::new("Local Network Fullscreen Share")
+                                            .strong()
+                                            .size(13.0),
+                                    );
+                                    ui.label(
+                                        RichText::new(
+                                            "Share a live fullscreen touch view to iPad or tablet browsers on your local network (same port 7878 as RawSuite: Develop).",
+                                        )
+                                        .size(11.5)
+                                        .weak(),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        if self.lan_share.is_some() {
+                                            if ui.button("Stop Sharing").clicked() {
+                                                self.lan_share = None;
+                                                self.lan_share_renderer = None;
+                                                self.lan_share_status = "Stopped.".to_string();
+                                            }
+                                            if let Some(server) = &self.lan_share {
+                                                let url = server.url();
+                                                ui.monospace(&url);
+                                                if ui.button("Copy URL").clicked() {
+                                                    ctx.copy_text(url.clone());
+                                                    self.lan_share_status = format!("Copied {url}");
+                                                }
+                                            }
+                                        } else if ui.button("Start Local Share").clicked() {
+                                            match super::lan_share::LanShareServer::start(
+                                                super::lan_share::DEFAULT_LAN_PORT,
+                                            ) {
+                                                Ok(server) => {
+                                                    self.lan_share_status =
+                                                        format!("Sharing at {}", server.url());
+                                                    self.lan_share = Some(server);
+                                                    self.lan_share_dirty = true;
+                                                }
+                                                Err(err) => {
+                                                    self.lan_share_status = err;
+                                                }
+                                            }
+                                        }
+                                    });
+                                    if !self.lan_share_status.is_empty() {
+                                        ui.label(
+                                            RichText::new(&self.lan_share_status)
+                                                .size(11.0)
+                                                .weak(),
+                                        );
+                                    }
+                                    ui.add_space(10.0);
                                     ui.label(RichText::new("Visible Panels").strong().size(13.0));
                                     ui.add_space(4.0);
                                     ui.checkbox(&mut self.show_tab_bar, "Tab bar");
