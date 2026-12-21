@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -349,11 +349,137 @@ struct SharedSnapshot {
     frame_jpeg: Option<Vec<u8>>,
 }
 
+struct FrameHub {
+    inner: Mutex<SharedSnapshot>,
+    cv: Condvar,
+}
+
+impl FrameHub {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(SharedSnapshot::default()),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn publish(&self, jpeg: Vec<u8>, width: u32, height: u32) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.frame_jpeg = Some(jpeg);
+            guard.state.width = width;
+            guard.state.height = height;
+            guard.state.frame_seq = guard.state.frame_seq.wrapping_add(1);
+            guard.state.has_image = true;
+            self.cv.notify_all();
+        }
+    }
+
+    fn notify_all(&self) {
+        self.cv.notify_all();
+    }
+
+    fn wait_next_frame(
+        &self,
+        last_seq: u64,
+        stop: &AtomicBool,
+        timeout: Duration,
+    ) -> Option<(u64, Vec<u8>)> {
+        let mut guard = self.inner.lock().ok()?;
+        let deadline = std::time::Instant::now() + timeout;
+        while !stop.load(Ordering::Acquire) {
+            if guard.state.frame_seq != last_seq
+                && let Some(jpeg) = guard.frame_jpeg.clone()
+            {
+                return Some((guard.state.frame_seq, jpeg));
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (next_guard, _) = self.cv.wait_timeout(guard, deadline - now).ok()?;
+            guard = next_guard;
+        }
+        None
+    }
+}
+
+struct RawFrameJob {
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+pub struct FrameEncoder {
+    slot: Arc<(Mutex<Option<RawFrameJob>>, Condvar)>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl FrameEncoder {
+    fn start(hub: Arc<FrameHub>) -> Self {
+        let slot: Arc<(Mutex<Option<RawFrameJob>>, Condvar)> =
+            Arc::new((Mutex::new(None), Condvar::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let bg_slot = Arc::clone(&slot);
+        let bg_stop = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("lan-share-pick-jpeg".into())
+            .spawn(move || {
+                while !bg_stop.load(Ordering::Acquire) {
+                    let job = {
+                        let (lock, cv) = &*bg_slot;
+                        let mut guard = match lock.lock() {
+                            Ok(g) => g,
+                            Err(_) => break,
+                        };
+                        while guard.is_none() && !bg_stop.load(Ordering::Acquire) {
+                            guard = match cv.wait_timeout(guard, Duration::from_millis(200)) {
+                                Ok((g, _)) => g,
+                                Err(_) => return,
+                            };
+                        }
+                        guard.take()
+                    };
+                    if let Some(job) = job
+                        && let Some(jpeg) =
+                            encode_rgba_jpeg_bytes(job.width, job.height, &job.rgba, 72)
+                    {
+                        hub.publish(jpeg, job.width, job.height);
+                    }
+                }
+            })
+            .ok();
+        Self { slot, stop, thread }
+    }
+
+    pub fn submit(&self, rgba: Vec<u8>, width: u32, height: u32) {
+        let (lock, cv) = &*self.slot;
+        if let Ok(mut guard) = lock.lock() {
+            *guard = Some(RawFrameJob {
+                rgba,
+                width,
+                height,
+            });
+            cv.notify_one();
+        }
+    }
+}
+
+impl Drop for FrameEncoder {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.slot.1.notify_all();
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 pub struct LanShareServer {
     hub_port: u16,
     local_ip: IpAddr,
     stop: Arc<AtomicBool>,
-    shared: Arc<RwLock<SharedSnapshot>>,
+    shared: Arc<FrameHub>,
+    encoder: FrameEncoder,
     event_rx: mpsc::Receiver<LanInputEvent>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -390,7 +516,8 @@ impl LanShareServer {
 
         let local_ip = detect_local_ipv4();
         let stop = Arc::new(AtomicBool::new(false));
-        let shared = Arc::new(RwLock::new(SharedSnapshot::default()));
+        let shared = Arc::new(FrameHub::new());
+        let encoder = FrameEncoder::start(Arc::clone(&shared));
         let (event_tx, event_rx) = mpsc::channel();
         let mut threads = Vec::new();
 
@@ -421,6 +548,7 @@ impl LanShareServer {
             local_ip,
             stop,
             shared,
+            encoder,
             event_rx,
             threads,
         })
@@ -435,14 +563,13 @@ impl LanShareServer {
         self.hub_port
     }
 
+    #[cfg(test)]
     pub fn publish_frame_jpeg(&self, jpeg: Vec<u8>, width: u32, height: u32) {
-        if let Ok(mut guard) = self.shared.write() {
-            guard.frame_jpeg = Some(jpeg);
-            guard.state.width = width;
-            guard.state.height = height;
-            guard.state.frame_seq = guard.state.frame_seq.wrapping_add(1);
-            guard.state.has_image = true;
-        }
+        self.shared.publish(jpeg, width, height);
+    }
+
+    pub fn submit_raw_frame(&self, rgba: Vec<u8>, width: u32, height: u32) {
+        self.encoder.submit(rgba, width, height);
     }
 
     pub fn drain_events(&self) -> Vec<LanInputEvent> {
@@ -457,6 +584,7 @@ impl LanShareServer {
 impl Drop for LanShareServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        self.shared.notify_all();
         remove_registry_if_self(APP_ID);
         for handle in self.threads.drain(..) {
             let _ = handle.join();
@@ -467,19 +595,27 @@ impl Drop for LanShareServer {
 fn serve_loop(
     listener: TcpListener,
     stop: &Arc<AtomicBool>,
-    shared: &Arc<RwLock<SharedSnapshot>>,
+    shared: &Arc<FrameHub>,
     event_tx: &mpsc::Sender<LanInputEvent>,
     is_hub: bool,
 ) {
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
+                let _ = stream.set_nodelay(true);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
-                handle_connection(stream, shared, event_tx, is_hub);
+                let s_stop = Arc::clone(stop);
+                let s_shared = Arc::clone(shared);
+                let s_tx = event_tx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("lan-share-conn".into())
+                    .spawn(move || {
+                        handle_connection(stream, &s_stop, &s_shared, &s_tx, is_hub);
+                    });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(8));
+                std::thread::sleep(Duration::from_millis(5));
             }
             Err(_) => std::thread::sleep(Duration::from_millis(25)),
         }
@@ -542,10 +678,11 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)
 
 fn handle_local_route(
     stream: &mut TcpStream,
+    stop: &Arc<AtomicBool>,
     method: &str,
     path: &str,
     body: &[u8],
-    shared: &Arc<RwLock<SharedSnapshot>>,
+    shared: &Arc<FrameHub>,
     event_tx: &mpsc::Sender<LanInputEvent>,
 ) {
     match (method, path) {
@@ -554,18 +691,45 @@ fn handle_local_route(
         }
         ("GET", "/api/state") => {
             let resp = shared
-                .read()
+                .inner
+                .lock()
                 .ok()
                 .and_then(|g| serde_json::to_vec(&g.state).ok())
                 .unwrap_or_else(|| b"{}".to_vec());
             let _ = write_response(stream, "200 OK", "application/json", &resp);
         }
         ("GET", "/api/frame.jpg") => {
-            let frame = shared.read().ok().and_then(|g| g.frame_jpeg.clone());
+            let frame = shared.inner.lock().ok().and_then(|g| g.frame_jpeg.clone());
             if let Some(jpeg) = frame {
                 let _ = write_response(stream, "200 OK", "image/jpeg", &jpeg);
             } else {
                 let _ = write_response(stream, "204 No Content", "text/plain", b"");
+            }
+        }
+        ("GET", "/api/stream") => {
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+            if stream.write_all(header.as_bytes()).is_err() || stream.flush().is_err() {
+                return;
+            }
+            let mut last_seq = u64::MAX;
+            while !stop.load(Ordering::Acquire) {
+                let Some((seq, jpeg)) =
+                    shared.wait_next_frame(last_seq, stop, Duration::from_secs(1))
+                else {
+                    continue;
+                };
+                last_seq = seq;
+                let part = format!(
+                    "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                    jpeg.len()
+                );
+                if stream.write_all(part.as_bytes()).is_err()
+                    || stream.write_all(&jpeg).is_err()
+                    || stream.write_all(b"\r\n").is_err()
+                    || stream.flush().is_err()
+                {
+                    break;
+                }
             }
         }
         ("POST", "/api/events") => {
@@ -617,7 +781,8 @@ fn proxy_to_peer(
         );
         return;
     };
-    let _ = upstream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = upstream.set_nodelay(true);
+    let _ = upstream.set_read_timeout(Some(Duration::from_secs(if sub_target.starts_with("/api/stream") { 10 } else { 3 })));
     let _ = upstream.set_write_timeout(Some(Duration::from_secs(2)));
     let header = format!(
         "{method} {sub_target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -627,18 +792,14 @@ fn proxy_to_peer(
         let _ = write_response(client, "502 Bad Gateway", "text/plain", b"Bad Gateway");
         return;
     }
-    let mut resp = Vec::new();
-    if upstream.read_to_end(&mut resp).is_ok() && !resp.is_empty() {
-        let _ = client.write_all(&resp);
-        let _ = client.flush();
-    } else {
-        let _ = write_response(client, "502 Bad Gateway", "text/plain", b"Bad Gateway");
-    }
+    let _ = std::io::copy(&mut upstream, client);
+    let _ = client.flush();
 }
 
 fn handle_connection(
     mut stream: TcpStream,
-    shared: &Arc<RwLock<SharedSnapshot>>,
+    stop: &Arc<AtomicBool>,
+    shared: &Arc<FrameHub>,
     event_tx: &mpsc::Sender<LanInputEvent>,
     is_hub: bool,
 ) {
@@ -648,7 +809,7 @@ fn handle_connection(
     let path = target.split('?').next().unwrap_or(&target);
 
     if !is_hub {
-        handle_local_route(&mut stream, &method, path, &body, shared, event_tx);
+        handle_local_route(&mut stream, stop, &method, path, &body, shared, event_tx);
         return;
     }
 
@@ -690,14 +851,14 @@ fn handle_connection(
         }
         _ if path.starts_with("/pick/") => {
             let sub = path.strip_prefix("/pick").unwrap_or("/");
-            handle_local_route(&mut stream, &method, sub, &body, shared, event_tx);
+            handle_local_route(&mut stream, stop, &method, sub, &body, shared, event_tx);
         }
         _ if path.starts_with("/develop/") => {
             let sub_target = target.strip_prefix("/develop").unwrap_or("/");
             proxy_to_peer(&mut stream, "develop", &method, sub_target, &body);
         }
         _ => {
-            handle_local_route(&mut stream, &method, path, &body, shared, event_tx);
+            handle_local_route(&mut stream, stop, &method, path, &body, shared, event_tx);
         }
     }
 }
@@ -858,15 +1019,34 @@ function selectApp(app) {
   statusLogo.src = iconUrl;
   statusText.textContent = 'Connecting to ' + name + '...';
   statusEl.classList.remove('hidden');
+  screen.onload = () => {
+    statusEl.classList.add('hidden');
+    if (screen.naturalWidth > 0 && screen.naturalHeight > 0) {
+      remoteW = screen.naturalWidth;
+      remoteH = screen.naturalHeight;
+    }
+  };
+  screen.src = '/' + app + '/api/stream?t=' + Date.now();
   sendResize();
 }
 
 tabDevelop.addEventListener('click', (e) => { e.stopPropagation(); selectApp('develop'); });
 tabPick.addEventListener('click', (e) => { e.stopPropagation(); selectApp('pick'); });
 
+let rafPending = false;
 function enqueue(ev) {
-  queue.push(ev);
-  if (!flushing) flushQueue();
+  if (ev.type === 'pointer_move' && queue.length > 0 && queue[queue.length - 1].type === 'pointer_move') {
+    queue[queue.length - 1] = ev;
+  } else {
+    queue.push(ev);
+  }
+  if (!rafPending) {
+    rafPending = true;
+    requestAnimationFrame(() => {
+      rafPending = false;
+      if (!flushing) flushQueue();
+    });
+  }
 }
 
 async function flushQueue() {
@@ -879,8 +1059,7 @@ async function flushQueue() {
       await fetch(base + '/api/events', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(batch),
-        keepalive: true
+        body: JSON.stringify(batch)
       });
     } catch (_) {
       break;
@@ -1020,45 +1199,8 @@ async function pollApps() {
   setTimeout(pollApps, 2000);
 }
 
-async function pollLoop() {
-  const base = apiBase();
-  try {
-    const res = await fetch(base + '/api/state', { cache: 'no-store' });
-    if (res.ok) {
-      const s = await res.json();
-      if (s.width > 0 && s.height > 0) {
-        remoteW = s.width;
-        remoteH = s.height;
-      }
-      if (s.has_image && s.frame_seq !== lastSeq && !fetchingFrame) {
-        fetchingFrame = true;
-        const seq = s.frame_seq;
-        const appAtStart = currentApp;
-        const fres = await fetch(base + '/api/frame.jpg?seq=' + seq, { cache: 'no-store' });
-        if (fres.ok && currentApp === appAtStart) {
-          const blob = await fres.blob();
-          const url = URL.createObjectURL(blob);
-          const prev = screen.dataset.blobUrl;
-          screen.onload = () => {
-            if (prev) URL.revokeObjectURL(prev);
-            statusEl.classList.add('hidden');
-          };
-          screen.dataset.blobUrl = url;
-          screen.src = url;
-          lastSeq = seq;
-        }
-        fetchingFrame = false;
-      }
-    }
-  } catch (_) {
-    fetchingFrame = false;
-  }
-  setTimeout(pollLoop, 33);
-}
-
 selectApp(currentApp);
 pollApps();
-pollLoop();
 </script>
 </body>
 </html>
@@ -1071,6 +1213,8 @@ pub struct LanShareRenderer {
     pub height: u32,
     pub target_tex: wgpu::Texture,
     pub target_view: wgpu::TextureView,
+    staging_buf: wgpu::Buffer,
+    padded_bytes_per_row: u32,
     pub icons: super::icons::Icons,
     pub splash_logo: Option<egui::TextureHandle>,
     pub modifiers: egui::Modifiers,
@@ -1096,7 +1240,8 @@ impl LanShareRenderer {
             wgpu::TextureFormat::Rgba8Unorm,
             ctx.clone(),
         );
-        let (target_tex, target_view) = create_target_texture(&render_state.device, width, height);
+        let (target_tex, target_view, staging_buf, padded_bytes_per_row) =
+            create_target_and_staging(&render_state.device, width, height);
         Self {
             ctx,
             renderer,
@@ -1104,6 +1249,8 @@ impl LanShareRenderer {
             height,
             target_tex,
             target_view,
+            staging_buf,
+            padded_bytes_per_row,
             icons,
             splash_logo,
             modifiers: egui::Modifiers::NONE,
@@ -1117,20 +1264,23 @@ impl LanShareRenderer {
         if self.width == width && self.height == height {
             return false;
         }
-        let (tex, view) = create_target_texture(device, width, height);
+        let (tex, view, staging, padded) = create_target_and_staging(device, width, height);
         self.target_tex = tex;
         self.target_view = view;
+        self.staging_buf = staging;
+        self.padded_bytes_per_row = padded;
         self.width = width;
         self.height = height;
         true
     }
 
-    pub fn render_and_encode_jpeg(
+    pub fn render_and_submit(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         full_output: egui::FullOutput,
-    ) -> Option<Vec<u8>> {
+        server: &LanShareServer,
+    ) {
         let textures_delta = full_output.textures_delta;
         let clipped_primitives = self.ctx.tessellate(full_output.shapes, 1.0);
         let screen_descriptor = ScreenDescriptor {
@@ -1179,20 +1329,57 @@ impl LanShareRenderer {
             self.renderer
                 .render(&mut rpass, &clipped_primitives, &screen_descriptor);
         }
+        encoder.copy_texture_to_buffer(
+            self.target_tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.staging_buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.padded_bytes_per_row),
+                    rows_per_image: Some(self.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
         queue.submit(user_cmds.into_iter().chain(std::iter::once(encoder.finish())));
         for id in &textures_delta.free {
             self.renderer.free_texture(id);
         }
-        let rgba = readback_rgba8(device, queue, &self.target_tex, self.width, self.height)?;
-        encode_rgba_jpeg_bytes(self.width, self.height, &rgba, 78)
+
+        let slice = self.staging_buf.slice(..);
+        let (tx, rx) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        if let Ok(Ok(())) = rx.recv()
+            && let Ok(mapped) = slice.get_mapped_range()
+        {
+            let unpadded = (self.width * 4) as usize;
+            let padded = self.padded_bytes_per_row as usize;
+            let mut rgba = Vec::with_capacity(unpadded * self.height as usize);
+            for row in 0..self.height as usize {
+                let start = row * padded;
+                rgba.extend_from_slice(&mapped[start..start + unpadded]);
+            }
+            drop(mapped);
+            self.staging_buf.unmap();
+            server.submit_raw_frame(rgba, self.width, self.height);
+        } else {
+            self.staging_buf.unmap();
+        }
     }
 }
 
-fn create_target_texture(
+fn create_target_and_staging(
     device: &wgpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
+) -> (wgpu::Texture, wgpu::TextureView, wgpu::Buffer, u32) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("rawsuite_pick_lan_share_target"),
         size: wgpu::Extent3d {
@@ -1208,64 +1395,16 @@ fn create_target_texture(
         view_formats: &[],
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    (tex, view)
-}
-
-fn readback_rgba8(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    tex: &wgpu::Texture,
-    width: u32,
-    height: u32,
-) -> Option<Vec<u8>> {
-    let unpadded_bytes_per_row = width * 4;
+    let unpadded = width * 4;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let padded_bytes_per_row = unpadded_bytes_per_row.div_ceil(align) * align;
-    let buffer_size = padded_bytes_per_row as u64 * height as u64;
+    let padded = unpadded.div_ceil(align) * align;
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("rawsuite_pick_lan_share_readback"),
-        size: buffer_size,
+        label: Some("rawsuite_pick_lan_share_staging"),
+        size: padded as u64 * height as u64,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("rawsuite_pick_lan_share_readback_encoder"),
-    });
-    encoder.copy_texture_to_buffer(
-        tex.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &staging,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded_bytes_per_row),
-                rows_per_image: Some(height),
-            },
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    queue.submit(std::iter::once(encoder.finish()));
-
-    let slice = staging.slice(..);
-    let (tx, rx) = mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |res| {
-        let _ = tx.send(res);
-    });
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    rx.recv().ok()?.ok()?;
-
-    let mapped = slice.get_mapped_range().ok()?;
-    let mut out = Vec::with_capacity((unpadded_bytes_per_row * height) as usize);
-    for row in 0..height as usize {
-        let start = row * padded_bytes_per_row as usize;
-        out.extend_from_slice(&mapped[start..start + unpadded_bytes_per_row as usize]);
-    }
-    drop(mapped);
-    staging.unmap();
-    Some(out)
+    (tex, view, staging, padded)
 }
 
 fn encode_rgba_jpeg_bytes(width: u32, height: u32, rgba: &[u8], quality: u8) -> Option<Vec<u8>> {
