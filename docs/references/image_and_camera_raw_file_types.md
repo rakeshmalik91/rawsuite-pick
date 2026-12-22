@@ -74,6 +74,7 @@ Native working files that store layers, masks, adjustment layers, and text.
 | `.pdn` | Paint.NET | Native layered format for Paint.NET |
 | `.ora` | OpenRaster | Open standard for exchanging layered raster images |
 | `.cpt` | Corel Photo-Paint | Native format for Corel Photo-Paint |
+| `.procreate` | Procreate | Native format for Procreate on iPad; stored as a ZIP container with a `Thumbnail.png` composite preview |
 
 ---
 

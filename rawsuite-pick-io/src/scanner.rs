@@ -19,7 +19,7 @@ const STANDARD_EXTENSIONS: &[&str] = &[
     // HDR & 3D/VFX
     "exr", "hdr", "rgbe", "pfm", "dpx", "cin", "dds", "ktx", "ktx2",
     // Design & layered project
-    "psd", "psb", "xcf", "afphoto", "kra", "clip", "pdn", "ora", "cpt",
+    "psd", "psb", "xcf", "afphoto", "kra", "clip", "pdn", "ora", "cpt", "procreate",
     // Specialized & scientific
     "ico", "cur", "icns", "qoi", "fits", "fit", "dcm", "dicom",
 ];
@@ -360,8 +360,8 @@ mod tests {
             "jpg", "jpeg", "jpe", "jfif", "png", "webp", "avif", "tif", "tiff", "bmp", "dib",
             "gif", "ico", "cur", "icns", "heic", "heif", "jp2", "j2k", "jpf", "jxl", "tga", "icb",
             "vda", "pcx", "ppm", "pgm", "pbm", "pnm", "svg", "svgz", "exr", "hdr", "rgbe", "pfm",
-            "dpx", "cin", "dds", "ktx", "ktx2", "psd", "ora", "kra", "qoi", "fits", "fit", "dcm",
-            "dicom",
+            "dpx", "cin",             "dds", "ktx", "ktx2", "psd", "ora", "kra", "qoi", "fits", "fit", "dcm",
+            "dicom", "procreate", "procreate",
         ] {
             assert!(is_supported_extension(extension), "{extension} must be supported");
             assert!(!is_raw_extension(extension));

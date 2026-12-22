@@ -26,7 +26,10 @@ pub fn decode_extended_image(
         "pfm" => decode_pfm(path).map(|img| Some((img, "PFM HDR Decode"))),
         "cur" => decode_cur(path).map(|img| Some((img, "CUR Decode"))),
         "icns" => decode_icns(path).map(|img| Some((img, "ICNS Decode"))),
-        "ora" | "kra" => decode_zip_preview_png(path).map(|img| Some((img, "Layered Preview"))),
+        "ora" | "kra" => decode_zip_preview_png(path, &["mergedimage.png", "preview.png"])
+            .map(|img| Some((img, "Layered Preview"))),
+        "procreate" => decode_zip_preview_png(path, &["Thumbnail.png"])
+            .map(|img| Some((img, "Procreate Thumbnail"))),
         "fits" | "fit" => decode_fits(path).map(|img| Some((img, "FITS Decode"))),
         _ => Ok(None),
     }
@@ -267,8 +270,11 @@ fn decode_icns(path: &Path) -> Result<DynamicImage, String> {
         .map_err(|e| format!("ICNS PNG decode error: {e}"))
 }
 
-/// Extracts `mergedimage.png` or `preview.png` from `.ora` / `.kra` ZIP containers.
-fn decode_zip_preview_png(path: &Path) -> Result<DynamicImage, String> {
+/// Extracts a preview PNG (e.g. `mergedimage.png`, `preview.png`, or Procreate's
+/// `Thumbnail.png`) from a ZIP container by walking its central directory.
+/// Entry names are matched case-insensitively; if no candidate name matches, the
+/// first `.png` entry in the archive is used as a fallback.
+fn decode_zip_preview_png(path: &Path, names: &[&str]) -> Result<DynamicImage, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Open error: {e}"))?;
     // Locate End of Central Directory (PK\x05\x06).
     let min_eocd = bytes.len().saturating_sub(65_557);
@@ -281,6 +287,8 @@ fn decode_zip_preview_png(path: &Path) -> Result<DynamicImage, String> {
     let mut pos = cd_offset;
     let cd_end = cd_offset.saturating_add(cd_size).min(bytes.len());
     let mut candidate: Option<(u16, u32, u32, usize)> = None;
+    let mut fallback: Option<(u16, u32, u32, usize)> = None;
+    let names_lower: Vec<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
     while pos + 46 <= cd_end && bytes[pos..pos + 4] == [0x50, 0x4B, 0x01, 0x02] {
         let method = u16::from_le_bytes(bytes[pos + 10..pos + 12].try_into().unwrap());
         let comp_size = u32::from_le_bytes(bytes[pos + 20..pos + 24].try_into().unwrap());
@@ -292,19 +300,25 @@ fn decode_zip_preview_png(path: &Path) -> Result<DynamicImage, String> {
         let name_start = pos + 46;
         let name_end = (name_start + name_len).min(cd_end);
         let name = String::from_utf8_lossy(&bytes[name_start..name_end]);
-        if name == "mergedimage.png" || name == "preview.png" {
-            let prefer = name == "mergedimage.png";
+        let name_lc = name.to_ascii_lowercase();
+        let is_png = name_lc.ends_with(".png");
+        let found = names_lower.iter().any(|n| name_lc.as_str() == n.as_str());
+        if found {
+            let prefer = name_lc == "mergedimage.png";
             if prefer || candidate.is_none() {
                 candidate = Some((method, comp_size, uncomp_size, local_off));
                 if prefer {
                     break;
                 }
             }
+        } else if is_png && fallback.is_none() {
+            fallback = Some((method, comp_size, uncomp_size, local_off));
         }
         pos = name_end + extra_len + comment_len;
     }
+    let chosen = candidate.or(fallback);
     let (method, comp_size, _uncomp_size, local_off) =
-        candidate.ok_or_else(|| "No mergedimage.png or preview.png in archive".to_string())?;
+        chosen.ok_or_else(|| "No matching preview entry in ZIP archive".to_string())?;
     if local_off + 30 > bytes.len() || bytes[local_off..local_off + 4] != [0x50, 0x4B, 0x03, 0x04] {
         return Err("Corrupt ZIP local header".to_string());
     }
@@ -402,4 +416,189 @@ fn decode_fits(path: &Path) -> Result<DynamicImage, String> {
     RgbaImage::from_raw(naxis1 as u32, naxis2 as u32, rgba)
         .map(DynamicImage::ImageRgba8)
         .ok_or_else(|| "FITS buffer mismatch".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFF;
+        for &byte in data {
+            crc ^= byte as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    fn chunk(tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = (data.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(tag);
+        out.extend_from_slice(data);
+        let mut crc_data = tag.to_vec();
+        crc_data.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&crc_data).to_be_bytes());
+        out
+    }
+
+    fn encode_png(w: u32, h: u32, px: &[u8; 3]) -> Vec<u8> {
+        let mut raw = Vec::with_capacity((h as usize) * (1 + w as usize * 3));
+        for _ in 0..h {
+            raw.push(0); // filter byte per row
+            for _ in 0..w {
+                raw.extend_from_slice(px);
+            }
+        }
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(&raw).unwrap();
+        let idat = enc.finish().unwrap();
+
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = vec![0u8; 8];
+        ihdr[0..4].copy_from_slice(&w.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
+        png.extend_from_slice(&chunk(b"IHDR", &ihdr));
+        png.extend_from_slice(&chunk(b"IDAT", &idat));
+        png.extend_from_slice(&chunk(b"IEND", &[]));
+        png
+    }
+
+    /// Builds a minimal stored-entry ZIP containing `name -> payload`.
+    fn build_zip(name: &[u8], payload: &[u8]) -> Vec<u8> {
+        let crc = crc32(payload);
+        let mut local = b"PK\x03\x04".to_vec();
+        local.extend_from_slice(&[20, 0]); // version needed
+        local.extend_from_slice(&[0, 0]); // flags
+        local.extend_from_slice(&[0, 0]); // method 0 = stored
+        local.extend_from_slice(&[0, 0, 0, 0]); // mod time/date
+        local.extend_from_slice(&crc.to_le_bytes());
+        local.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        local.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        local.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        local.extend_from_slice(&[0, 0]); // extra
+        local.extend_from_slice(name);
+        local.extend_from_slice(payload);
+
+        let mut cd = b"PK\x01\x02".to_vec();
+        cd.extend_from_slice(&[20, 0]); // version made by
+        cd.extend_from_slice(&[20, 0]); // version needed
+        cd.extend_from_slice(&[0, 0]); // flags
+        cd.extend_from_slice(&[0, 0]); // method
+        cd.extend_from_slice(&[0, 0, 0, 0]); // mod time/date
+        cd.extend_from_slice(&crc.to_le_bytes());
+        cd.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&[0, 0]); // extra
+        cd.extend_from_slice(&[0, 0]); // comment
+        cd.extend_from_slice(&[0, 0]); // disk start
+        cd.extend_from_slice(&[0, 0]); // internal attr
+        cd.extend_from_slice(&[0, 0, 0, 0]); // external attr
+        cd.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+        cd.extend_from_slice(name);
+
+        let cd_offset = local.len() as u32;
+        let cd_size = cd.len() as u32;
+        let mut eocd = b"PK\x05\x06".to_vec();
+        eocd.extend_from_slice(&[0, 0, 0, 0]);
+        eocd.extend_from_slice(&1u16.to_le_bytes());
+        eocd.extend_from_slice(&1u16.to_le_bytes());
+        eocd.extend_from_slice(&cd_size.to_le_bytes());
+        eocd.extend_from_slice(&cd_offset.to_le_bytes());
+        eocd.extend_from_slice(&[0, 0]);
+
+        let mut zip = local;
+        zip.extend_from_slice(&cd);
+        zip.extend_from_slice(&eocd);
+        zip
+    }
+
+    #[test]
+    fn decodes_procreate_thumbnail_from_zip() {
+        let png = encode_png(2, 2, &[200, 50, 30]);
+        let zip = build_zip(b"Thumbnail.png", &png);
+        let dir = std::env::temp_dir().join(format!(
+            "rawsuite_pick_procreate_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("art.procreate");
+        std::fs::write(&path, &zip).unwrap();
+
+        let img = decode_zip_preview_png(&path, &["Thumbnail.png"]).expect("decode thumbnail");
+        assert_eq!((img.width(), img.height()), (2, 2));
+        assert_eq!(img.into_rgba8().get_pixel(0, 0).0, [200, 50, 30, 255]);
+
+        let decoded = decode_extended_image(&path, "procreate", 0)
+            .expect("procreate maps to extended decoder")
+            .expect("Thumbnail.png present in archive");
+        assert_eq!(decoded.1, "Procreate Thumbnail");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn procreate_missing_thumbnail_returns_err() {
+        let zip = build_zip(b"data.json", b"{}");
+        let dir = std::env::temp_dir().join(format!(
+            "rawsuite_pick_procreate_bad_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("broken.procreate");
+        std::fs::write(&path, &zip).unwrap();
+        assert!(decode_zip_preview_png(&path, &["Thumbnail.png"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn procreate_case_insensitive_thumbnail_match() {
+        let png = encode_png(2, 2, &[10, 120, 60]);
+        let zip = build_zip(b"thumbnail.png", &png);
+        let dir = std::env::temp_dir().join(format!(
+            "rawsuite_pick_procreate_lower_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("art.procreate");
+        std::fs::write(&path, &zip).unwrap();
+
+        let img = decode_zip_preview_png(&path, &["Thumbnail.png"]).expect("decode lowercase thumbnail");
+        assert_eq!((img.width(), img.height()), (2, 2));
+        assert_eq!(img.into_rgba8().get_pixel(0, 0).0, [10, 120, 60, 255]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn procreate_any_png_entry_is_fallback_thumbnail() {
+        let png = encode_png(1, 1, &[7, 8, 9]);
+        // No candidate-named entry; only a differently-named PNG present.
+        let zip = build_zip(b"Preview Image.png", &png);
+        let dir = std::env::temp_dir().join(format!(
+            "rawsuite_pick_procreate_fallback_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("art.procreate");
+        std::fs::write(&path, &zip).unwrap();
+
+        let img = decode_zip_preview_png(&path, &["Thumbnail.png"]).expect("decode fallback PNG");
+        assert_eq!((img.width(), img.height()), (1, 1));
+        assert_eq!(img.into_rgba8().get_pixel(0, 0).0, [7, 8, 9, 255]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
