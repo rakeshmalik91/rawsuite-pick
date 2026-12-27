@@ -28,8 +28,12 @@ pub fn decode_extended_image(
         "icns" => decode_icns(path).map(|img| Some((img, "ICNS Decode"))),
         "ora" | "kra" => decode_zip_preview_png(path, &["mergedimage.png", "preview.png"])
             .map(|img| Some((img, "Layered Preview"))),
-        "procreate" => decode_zip_preview_png(path, &["Thumbnail.png"])
-            .map(|img| Some((img, "Procreate Thumbnail"))),
+        "procreate" => crate::procreate::decode_procreate(path)
+            .map(|img| Some((img, "Procreate Composite")))
+            .or_else(|_| {
+                decode_zip_preview_png(path, &["Thumbnail.png"])
+                    .map(|img| Some((img, "Procreate Thumbnail")))
+            }),
         "fits" | "fit" => decode_fits(path).map(|img| Some((img, "FITS Decode"))),
         _ => Ok(None),
     }

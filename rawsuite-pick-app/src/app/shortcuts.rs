@@ -83,7 +83,9 @@ impl RawSuitePickApp {
 
         if input.key_pressed(egui::Key::F5) {
             if let Some(folder) = self.tab().folder.clone() {
-                self.open_folder_in_active_tab(folder, ctx.clone());
+                let idx = self.active_tab_idx;
+                self.flush_tab_session(idx);
+                self.start_scan_in_tab_with_history(idx, folder, ctx.clone(), false);
             }
             return;
         }
@@ -243,6 +245,9 @@ impl RawSuitePickApp {
                     }
                 }
             } else {
+                if self.open_multi_compare_from_selection() {
+                    return;
+                }
                 if self.multi_compare_pins.is_empty()
                     && let Some(sel) = self.tab().selected_entry().cloned() {
                         self.add_multi_compare_pin(sel.path, sel.exif.focus_point);

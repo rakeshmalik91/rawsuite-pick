@@ -409,16 +409,24 @@ impl RawSuitePickApp {
                                 .is_some_and(|p| p.is_file());
                             if has_develop {
                                 ui.separator();
+                                let develop_supported = selected
+                                    .as_ref()
+                                    .is_some_and(|e| is_supported_by_develop(&e.path));
                                 let develop_button = egui::Button::new(self.icons.image("palette", 22.0, Color32::WHITE))
                                     .fill(Color32::from_rgb(30, 41, 59))
                                     .corner_radius(CornerRadius::same(10))
                                     .min_size(Vec2::new(112.0, 58.0));
-                                if ui
-                                    .add_enabled(has_selection, develop_button)
-                                    .on_hover_text(
+                                let resp = ui.add_enabled(develop_supported, develop_button);
+                                let resp = if has_selection && !develop_supported {
+                                    resp.on_disabled_hover_text(
+                                        "File format is not supported by RawSuite: Develop",
+                                    )
+                                } else {
+                                    resp.on_hover_text(
                                         "Open selected photo in RawSuite: Develop [Ctrl+E]",
                                     )
-                                    .clicked()
+                                };
+                                if resp.clicked()
                                     && let Some(entry) = selected.as_ref()
                                 {
                                     self.launch_rawsuite_develop(&entry.path);

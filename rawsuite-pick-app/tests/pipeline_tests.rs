@@ -26,8 +26,8 @@ fn scan_test_images_finds_raw_and_standard() {
     let fast_entries = scan_folder_fast(&dir, false);
     assert_eq!(
         fast_entries.len(),
-        60,
-        "expected 60 supported test files (10 RAW + 50 standard/vector/video)"
+        61,
+        "expected 61 supported test files (10 RAW + 51 standard/vector/video)"
     );
     let entries = scan_folder(&dir, false);
     assert_eq!(entries.len(), fast_entries.len());
@@ -39,8 +39,8 @@ fn scan_test_images_finds_raw_and_standard() {
         "expected 10 RAW files in test-images"
     );
     assert_eq!(
-        non_raw_count, 50,
-        "expected 50 standard/vector/video files in test-images"
+        non_raw_count, 51,
+        "expected 51 standard/vector/video files in test-images"
     );
     assert_eq!(
         video_count, 13,

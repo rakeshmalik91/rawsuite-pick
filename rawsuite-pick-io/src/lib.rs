@@ -9,6 +9,7 @@ pub mod focus_point;
 pub mod grouping;
 pub mod persistence;
 pub mod pipeline;
+pub mod procreate;
 pub mod raw_preview;
 pub mod scanner;
 pub mod trash_ops;

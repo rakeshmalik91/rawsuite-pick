@@ -181,7 +181,7 @@ impl RawSuitePickApp {
                             egui::Id::unique((
                                 "film_card",
                                 self.tabs[self.active_tab_idx].id,
-                                entry.id,
+                                &entry.path,
                             )),
                             Sense::click_and_drag(),
                         );

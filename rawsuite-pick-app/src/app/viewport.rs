@@ -1415,6 +1415,9 @@ if ui
                     self.set_toast(format!("{name} is already in Multi-Compare"), false);
                 }
             }
+            ThumbContextAction::MultiCompareSelected => {
+                self.open_multi_compare_from_selection();
+            }
             ThumbContextAction::EditInRawSuiteDevelop(path) => {
                 self.launch_rawsuite_develop(&path);
             }

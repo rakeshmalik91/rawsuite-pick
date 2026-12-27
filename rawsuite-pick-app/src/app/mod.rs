@@ -75,11 +75,30 @@ const MAX_GPU_THUMB_UPLOADS_PER_FRAME: usize = 6;
 const UI_THUMB_TEX_CAP: usize = 450;
 pub(super) const MAX_MULTI_COMPARE: usize = 5;
 
+pub(super) fn is_supported_by_develop(path: &Path) -> bool {
+    const DEVELOP_EXTS: &[&str] = &[
+        // RAW
+        "arw", "cr2", "cr3", "crw", "dng", "gpr", "erf", "fff", "iiq", "kdc", "dcr", "k25", "mef",
+        "mos", "mrw", "nef", "nrw", "orf", "ori", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf",
+        "srw", "x3f", "3fr",
+        // Raster / HDR / layered / scientific (no video, SVG, or procreate)
+        "jpg", "jpeg", "jpe", "jfif", "png", "gif", "webp", "avif", "heic", "heif", "bmp", "dib",
+        "tif", "tiff", "jp2", "j2k", "jpf", "jxl", "tga", "icb", "vda", "pcx", "ppm", "pgm", "pbm",
+        "pnm", "exr", "hdr", "rgbe", "pfm", "dpx", "cin", "dds", "ktx", "ktx2", "psd", "psb", "xcf",
+        "afphoto", "kra", "clip", "pdn", "ora", "cpt", "ico", "cur", "icns", "qoi", "fits", "fit",
+        "dcm", "dicom",
+    ];
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| DEVELOP_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
 enum ThumbContextAction {
     SetFlag(usize, CullFlag),
     SetRating(usize, u8),
     PinCompare(PathBuf, String),
     AddMultiCompare(PathBuf, String),
+    MultiCompareSelected,
     EditInRawSuiteDevelop(PathBuf),
     EditInLightroom(PathBuf),
     EditInGimp(PathBuf),
@@ -319,18 +338,34 @@ fn render_thumb_context_menu(
         ));
         ui.close();
     }
-    if has_develop
+    if move_target_count >= 2
         && ui
-            .button((
-                icons.image("palette", 16.0, Color32::WHITE),
-                " Open in RawSuite: Develop",
-            ))
+            .button(format!("Multi-Compare Selected ({move_target_count})  [S]"))
             .clicked()
     {
-        *out = Some(ThumbContextAction::EditInRawSuiteDevelop(
-            entry.path.clone(),
-        ));
+        *out = Some(ThumbContextAction::MultiCompareSelected);
         ui.close();
+    }
+    if has_develop {
+        let develop_supported = is_supported_by_develop(&entry.path);
+        let resp = ui.add_enabled(
+            develop_supported,
+            egui::Button::new((
+                icons.image("palette", 16.0, Color32::WHITE),
+                " Open in RawSuite: Develop",
+            )),
+        );
+        let resp = if develop_supported {
+            resp
+        } else {
+            resp.on_disabled_hover_text("File format is not supported by RawSuite: Develop")
+        };
+        if resp.clicked() {
+            *out = Some(ThumbContextAction::EditInRawSuiteDevelop(
+                entry.path.clone(),
+            ));
+            ui.close();
+        }
     }
     if has_lightroom
         && ui
@@ -715,7 +750,7 @@ impl FolderTab {
             && let Some(pos) = self
                 .visible_indices
                 .iter()
-                .position(|&idx| self.all_entries[idx].file_name == name)
+                .position(|&idx| self.all_entries[idx].file_name.eq_ignore_ascii_case(&name))
             {
                 self.selected_visible_pos = pos;
                 return;
@@ -1523,12 +1558,41 @@ impl RawSuitePickApp {
                 .unwrap_or(false)
         }) {
             if let Some(fname) = preferred_file {
-                if self.tabs[existing_idx].is_scanning || self.tabs[existing_idx].needs_scan {
-                    self.tabs[existing_idx].pending_select_file = Some(fname);
+                let tab = &mut self.tabs[existing_idx];
+                if tab.is_scanning || tab.needs_scan {
+                    tab.pending_select_file = Some(fname);
                 } else {
-                    self.tabs[existing_idx].rebuild_visible_list(Some(&fname));
-                    if existing_idx == self.active_tab_idx && !activate {
-                        self.trigger_current_decode();
+                    // Check whether the file is already known in this tab.
+                    let in_all = tab
+                        .all_entries
+                        .iter()
+                        .position(|e| e.file_name.eq_ignore_ascii_case(&fname));
+                    if let Some(entry_idx) = in_all {
+                        // Ensure active filters / search / collapsed stacks don't hide it.
+                        let in_vis = tab
+                            .visible_indices
+                            .iter()
+                            .any(|&i| tab.all_entries[i].file_name.eq_ignore_ascii_case(&fname));
+                        if !in_vis {
+                            tab.filter_mode = FilterMode::All;
+                            tab.search_query.clear();
+                            if tab.stack_groups
+                                && let Some(g) = &tab.grouping_result
+                                && let Some(a) = g.assignments.get(&tab.all_entries[entry_idx].path)
+                            {
+                                tab.expanded_stacks.insert(a.group_id);
+                            }
+                        }
+                        tab.rebuild_visible_list(Some(&fname));
+                        tab.clear_multi_selection_to_current();
+                        if existing_idx == self.active_tab_idx && !activate {
+                            self.scroll_filmstrip_to_selected = true;
+                            self.trigger_current_decode();
+                        }
+                    } else {
+                        // Newly created file not scanned yet — remember it and trigger a refresh.
+                        tab.pending_select_file = Some(fname);
+                        self.last_folder_watch = Instant::now() - Duration::from_secs(10);
                     }
                 }
             }
@@ -1598,12 +1662,20 @@ impl RawSuitePickApp {
             .unwrap_or_else(|| folder.to_string_lossy().to_string());
 
         let tab = &mut self.tabs[tab_idx];
+        let keep_sel = tab.pending_select_file.clone().or_else(|| {
+            if !record_history {
+                tab.selected_entry().map(|e| e.file_name.clone())
+            } else {
+                None
+            }
+        });
         tab.title = title;
         tab.folder = Some(folder.clone());
         if record_history {
             tab.folder_history.push(folder.clone());
         }
         tab.is_scanning = true;
+        tab.pending_select_file = keep_sel;
         tab.all_entries.clear();
         tab.visible_indices.clear();
         tab.duplicate_paths.clear();
@@ -2004,6 +2076,13 @@ impl RawSuitePickApp {
                     let prev_selected_path =
                         self.tabs[tab_pos].selected_entry().map(|e| e.path.clone());
 
+                    let mut next_id = self.tabs[tab_pos]
+                        .all_entries
+                        .iter()
+                        .map(|e| e.id)
+                        .max()
+                        .unwrap_or(0)
+                        .saturating_add(1);
                     let mut existing_map: HashMap<PathBuf, ImageEntry> = self.tabs[tab_pos]
                         .all_entries
                         .drain(..)
@@ -2018,10 +2097,15 @@ impl RawSuitePickApp {
                     let mut new_only: Vec<ImageEntry> = Vec::new();
                     let mut merged: Vec<ImageEntry> = Vec::with_capacity(scanned_entries.len());
 
-                    for entry in scanned_entries {
+                    for mut entry in scanned_entries {
                         if let Some(old_entry) = existing_map.remove(&entry.path) {
                             merged.push(old_entry);
                         } else {
+                            // Assign a globally unique id within this tab so egui
+                            // widget IDs never collide with existing cards (which
+                            // otherwise steals mouse clicks on newly added files).
+                            entry.id = next_id;
+                            next_id = next_id.saturating_add(1);
                             new_only.push(entry);
                         }
                     }
@@ -2040,7 +2124,13 @@ impl RawSuitePickApp {
                     self.tabs[tab_pos]
                         .duplicate_paths
                         .retain(|p| new_paths.contains(p));
-                    self.tabs[tab_pos].rebuild_visible_list(prev_selected_name.as_deref());
+                    let pending_name = self.tabs[tab_pos].pending_select_file.take();
+                    let target_name = pending_name.as_deref().or(prev_selected_name.as_deref());
+                    self.tabs[tab_pos].rebuild_visible_list(target_name);
+                    if pending_name.is_some() {
+                        self.tabs[tab_pos].clear_multi_selection_to_current();
+                        self.scroll_filmstrip_to_selected = true;
+                    }
 
                     if tab_pos == self.active_tab_idx {
                         let thumb_items: Vec<(usize, PathBuf, String)> = self.tabs[tab_pos]
@@ -2294,6 +2384,24 @@ impl RawSuitePickApp {
                     ),
                     false,
                 );
+                // Invalidate any partial thumbnail decoded while the export was still writing.
+                self.thumb_textures.pop(&res.out_path);
+                self.thumbs_loaded_for_tab.remove(&res.out_path);
+                if let Some((vis_idx, fp)) = {
+                    let tab = self.tab();
+                    tab.visible_indices
+                        .iter()
+                        .enumerate()
+                        .find_map(|(vi, &ei)| {
+                            let e = tab.all_entries.get(ei)?;
+                            (e.path == res.out_path).then(|| (vi, e.fingerprint()))
+                        })
+                } {
+                    self.pipeline
+                        .enqueue_thumbnails(self.thumb_epoch, &[(vis_idx, res.out_path.clone(), fp)]);
+                }
+                // Force an immediate background refresh so exported files appear right away.
+                self.last_folder_watch = Instant::now() - Duration::from_secs(10);
             }
         }
     }
@@ -2328,6 +2436,13 @@ impl RawSuitePickApp {
     }
 
     fn launch_rawsuite_develop(&mut self, image_path: &Path) {
+        if !is_supported_by_develop(image_path) {
+            self.set_toast(
+                "This file format is not supported by RawSuite: Develop.",
+                true,
+            );
+            return;
+        }
         let candidate = self
             .profile
             .rawsuite_develop_path
@@ -2806,6 +2921,45 @@ impl RawSuitePickApp {
     pub(super) fn remove_multi_compare_pin(&mut self, path: &Path) {
         self.multi_compare_pins.retain(|(p, _)| p != path);
         self.multi_compare_frames.remove(path);
+    }
+
+    pub(super) fn open_multi_compare_from_selection(&mut self) -> bool {
+        let selected: Vec<(PathBuf, Option<FocusPoint>)> = {
+            let tab = self.tab();
+            tab.visible_indices
+                .iter()
+                .filter_map(|&idx| tab.all_entries.get(idx))
+                .filter(|e| tab.selected_paths.contains(&e.path))
+                .take(MAX_MULTI_COMPARE)
+                .map(|e| (e.path.clone(), e.exif.focus_point))
+                .collect()
+        };
+        if selected.len() < 2 {
+            return false;
+        }
+        let total_selected = self.tab().selected_paths.len();
+        self.clear_multi_compare_pins();
+        for (path, fp) in selected {
+            self.add_multi_compare_pin(path, fp);
+        }
+        self.view_mode = ViewMode::MultiCompare;
+        if total_selected > MAX_MULTI_COMPARE {
+            self.set_toast(
+                format!(
+                    "Multi-Compare opened first {MAX_MULTI_COMPARE} of {total_selected} selected photos."
+                ),
+                false,
+            );
+        } else {
+            self.set_toast(
+                format!(
+                    "Multi-Compare opened with {} selected photos.",
+                    self.multi_compare_pins.len()
+                ),
+                false,
+            );
+        }
+        true
     }
 
     pub(super) fn clear_multi_compare_pins(&mut self) {
@@ -3721,12 +3875,26 @@ impl RawSuitePickApp {
                                 "export_overwrite",
                             );
                         }
-                        match export_image(&frame.rgba, w, h, format, &out_path_buf) {
+                        // Write to a non-image `.part` temp file first and rename
+                        // atomically so the background folder watcher never
+                        // scans or caches a half-written thumbnail.
+                        let mut tmp_name = out_path_buf.as_os_str().to_os_string();
+                        tmp_name.push(".rawsuite-export.part");
+                        let tmp_path = PathBuf::from(tmp_name);
+                        match export_image(&frame.rgba, w, h, format, &tmp_path) {
                             Ok(()) => {
-                                let _ = copy_exif_from_source(&source_path, &out_path_buf);
-                                (w, h, None)
+                                let _ = copy_exif_from_source(&source_path, &tmp_path);
+                                if let Err(e) = std::fs::rename(&tmp_path, &out_path_buf) {
+                                    let _ = std::fs::remove_file(&tmp_path);
+                                    (w, h, Some(format!("Failed to finalize export: {e}")))
+                                } else {
+                                    (w, h, None)
+                                }
                             }
-                            Err(e) => (w, h, Some(format!("Export encoding failed: {e}"))),
+                            Err(e) => {
+                                let _ = std::fs::remove_file(&tmp_path);
+                                (w, h, Some(format!("Export encoding failed: {e}")))
+                            }
                         }
                     }
                     Err(e) => (0, 0, Some(format!("Full-res decode failed: {e}"))),

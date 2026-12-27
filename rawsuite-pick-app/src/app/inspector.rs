@@ -443,17 +443,25 @@ impl RawSuitePickApp {
                         let selected_path_for_edit = self.tab().selected_entry().map(|e| e.path.clone());
                         let active_folder_for_stacker = self.tab().folder.clone();
                         if has_develop {
-                            if ui
-                                .add_enabled(
-                                    selected_path_for_edit.is_some(),
-                                    egui::Button::new((
+                            let develop_supported = selected_path_for_edit
+                                .as_deref()
+                                .is_some_and(is_supported_by_develop);
+                            let resp = ui.add_enabled(
+                                develop_supported,
+                                egui::Button::new((
                                     self.icons.image("palette", 16.0, Color32::WHITE),
                                     " Edit in RawSuite: Develop",
                                 ))
                                 .min_size(Vec2::new(ui.available_width(), 30.0)),
+                            );
+                            let resp = if selected_path_for_edit.is_some() && !develop_supported {
+                                resp.on_disabled_hover_text(
+                                    "File format is not supported by RawSuite: Develop",
                                 )
-                                .on_hover_text("Open selected photo in RawSuite: Develop [Ctrl+E]")
-                                .clicked()
+                            } else {
+                                resp.on_hover_text("Open selected photo in RawSuite: Develop [Ctrl+E]")
+                            };
+                            if resp.clicked()
                                 && let Some(p) = &selected_path_for_edit
                             {
                                 self.launch_rawsuite_develop(p);
