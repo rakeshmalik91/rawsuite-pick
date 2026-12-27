@@ -127,14 +127,18 @@ impl RawSuitePickApp {
                             )
                             .clicked()
                             {
-                                if self.multi_compare_pins.is_empty()
-                                    && let Some(selected) = self.tab().selected_entry().cloned() {
+                                if !self.open_multi_compare_from_selection() {
+                                    if self.multi_compare_pins.is_empty()
+                                        && let Some(selected) =
+                                            self.tab().selected_entry().cloned()
+                                    {
                                         self.add_multi_compare_pin(
                                             selected.path,
                                             selected.exif.focus_point,
                                         );
                                     }
-                                self.view_mode = ViewMode::MultiCompare;
+                                    self.view_mode = ViewMode::MultiCompare;
+                                }
                             }
 
                             let folders_icon = if self.fullscreen_panels.folders.open {

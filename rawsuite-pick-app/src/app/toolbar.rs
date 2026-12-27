@@ -286,11 +286,15 @@ impl RawSuitePickApp {
                 )
                 .on_hover_text("Multi-Slider Compare view (up to 5) [S]")
                 .clicked()
-                && self.multi_compare_pins.is_empty()
-                && let Some(sel) = self.tab().selected_entry().cloned()
             {
-                self.view_mode = ViewMode::MultiCompare;
-                self.add_multi_compare_pin(sel.path, sel.exif.focus_point);
+                if !self.open_multi_compare_from_selection() {
+                    if self.multi_compare_pins.is_empty()
+                        && let Some(sel) = self.tab().selected_entry().cloned()
+                    {
+                        self.add_multi_compare_pin(sel.path, sel.exif.focus_point);
+                    }
+                    self.view_mode = ViewMode::MultiCompare;
+                }
             }
 
             ui.separator();
