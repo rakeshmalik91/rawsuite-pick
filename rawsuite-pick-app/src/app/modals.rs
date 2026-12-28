@@ -437,6 +437,7 @@ impl RawSuitePickApp {
                             ui.add_space(4.0);
                             for (tab, label) in [
                                 (PrefsTab::Workspace, "Workspace"),
+                                (PrefsTab::FullscreenControls, "Fullscreen Controls"),
                                 (PrefsTab::ExternalEditors, "External Editors"),
                                 (PrefsTab::Shortcuts, "Shortcuts"),
                                 (PrefsTab::FileAssociations, "File Associations"),
@@ -974,6 +975,100 @@ impl RawSuitePickApp {
                                             rawsuite_pick_io::keybindings::ShortcutAction::ToggleInspector,
                                         ),
                                     );
+                                }
+                                PrefsTab::FullscreenControls => {
+                                    ui.label(
+                                        RichText::new("Fullscreen Controls")
+                                            .strong()
+                                            .size(18.0),
+                                    );
+                                    ui.label(
+                                        RichText::new(
+                                            "Choose the layout and visible buttons for the floating Controls panel in fullscreen mode.",
+                                        )
+                                        .size(12.0)
+                                        .color(Color32::from_rgb(148, 163, 184)),
+                                    );
+                                    ui.add_space(12.0);
+                                    card_frame().show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new("Shape").strong());
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            use rawsuite_pick_io::persistence::FullscreenControlsShape;
+                                            if ui
+                                                .radio_value(
+                                                    &mut self.profile.fullscreen_controls.shape,
+                                                    FullscreenControlsShape::Horizontal,
+                                                    "Horizontal list",
+                                                )
+                                                .changed()
+                                            {
+                                                self.profile_dirty = true;
+                                            }
+                                            if ui
+                                                .radio_value(
+                                                    &mut self.profile.fullscreen_controls.shape,
+                                                    FullscreenControlsShape::Circular,
+                                                    "Circular",
+                                                )
+                                                .changed()
+                                            {
+                                                self.profile_dirty = true;
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(10.0);
+                                    card_frame().show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new("Buttons").strong());
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui.button("Reset to Defaults").clicked() {
+                                                        self.profile.fullscreen_controls =
+                                                            rawsuite_pick_io::persistence::FullscreenControlsConfig::default();
+                                                        self.profile_dirty = true;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(6.0);
+                                        let mut selected =
+                                            self.profile.fullscreen_controls.buttons.clone();
+                                        let mut list_changed = false;
+                                        egui::Grid::new("pick_fullscreen_controls_buttons_grid")
+                                            .num_columns(3)
+                                            .spacing([18.0, 6.0])
+                                            .show(ui, |ui| {
+                                                for (i, &btn) in rawsuite_pick_io::persistence::FullscreenControlButton::ALL
+                                                    .iter()
+                                                    .enumerate()
+                                                {
+                                                    let mut is_on = selected.contains(&btn);
+                                                    if ui
+                                                        .checkbox(&mut is_on, btn.label())
+                                                        .changed()
+                                                    {
+                                                        if is_on && !selected.contains(&btn) {
+                                                            selected.push(btn);
+                                                            list_changed = true;
+                                                        } else if !is_on {
+                                                            selected.retain(|&b| b != btn);
+                                                            list_changed = true;
+                                                        }
+                                                    }
+                                                    if (i + 1) % 3 == 0 {
+                                                        ui.end_row();
+                                                    }
+                                                }
+                                            });
+                                        if list_changed {
+                                            self.profile.fullscreen_controls.buttons = selected;
+                                            self.profile_dirty = true;
+                                        }
+                                    });
                                 }
                                 PrefsTab::Shortcuts => {
                                     if shortcuts_ui::render_shortcuts_tab(

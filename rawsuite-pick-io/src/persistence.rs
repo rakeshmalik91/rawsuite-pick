@@ -79,6 +79,124 @@ pub struct FullscreenPanelGeometry {
     pub size: Option<[f32; 2]>,
 }
 
+/// Shape of the floating fullscreen Controls panel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FullscreenControlsShape {
+    Horizontal,
+    #[default]
+    Circular,
+}
+
+/// Configurable action buttons available in the fullscreen Controls panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FullscreenControlButton {
+    FitToggle,
+    Loupe,
+    Grid,
+    Compare,
+    MultiCompare,
+    Folders,
+    Inspector,
+    Filmstrip,
+    Workspaces,
+    Exit,
+    Prev,
+    Next,
+    Pick,
+    Unmark,
+    Reject,
+    OpenInDevelop,
+    FullRaw,
+    FocusPeaking,
+    Clipping,
+    Settings,
+}
+
+impl FullscreenControlButton {
+    pub const DEFAULT: &'static [Self] = &[
+        Self::FitToggle,
+        Self::Loupe,
+        Self::Grid,
+        Self::Compare,
+        Self::MultiCompare,
+        Self::Folders,
+        Self::Inspector,
+        Self::Filmstrip,
+        Self::Workspaces,
+        Self::Exit,
+    ];
+
+    pub const ALL: &'static [Self] = &[
+        Self::FitToggle,
+        Self::Loupe,
+        Self::Grid,
+        Self::Compare,
+        Self::MultiCompare,
+        Self::Prev,
+        Self::Next,
+        Self::Pick,
+        Self::Unmark,
+        Self::Reject,
+        Self::OpenInDevelop,
+        Self::FullRaw,
+        Self::FocusPeaking,
+        Self::Clipping,
+        Self::Folders,
+        Self::Inspector,
+        Self::Filmstrip,
+        Self::Workspaces,
+        Self::Settings,
+        Self::Exit,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FitToggle => "Fit / 100%",
+            Self::Loupe => "Loupe",
+            Self::Grid => "Grid",
+            Self::Compare => "Compare",
+            Self::MultiCompare => "Multi-Compare",
+            Self::Folders => "Folders",
+            Self::Inspector => "Inspector",
+            Self::Filmstrip => "Filmstrip",
+            Self::Workspaces => "Workspaces",
+            Self::Exit => "Exit Fullscreen",
+            Self::Prev => "Previous",
+            Self::Next => "Next",
+            Self::Pick => "Pick",
+            Self::Unmark => "Unmark",
+            Self::Reject => "Reject",
+            Self::OpenInDevelop => "Open in Develop",
+            Self::FullRaw => "Full RAW",
+            Self::FocusPeaking => "Focus Peaking",
+            Self::Clipping => "Clipping Overlay",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+/// Configuration for the floating fullscreen Controls panel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FullscreenControlsConfig {
+    #[serde(default)]
+    pub shape: FullscreenControlsShape,
+    #[serde(default = "default_fullscreen_control_buttons")]
+    pub buttons: Vec<FullscreenControlButton>,
+}
+
+fn default_fullscreen_control_buttons() -> Vec<FullscreenControlButton> {
+    FullscreenControlButton::DEFAULT.to_vec()
+}
+
+impl Default for FullscreenControlsConfig {
+    fn default() -> Self {
+        Self {
+            shape: FullscreenControlsShape::default(),
+            buttons: default_fullscreen_control_buttons(),
+        }
+    }
+}
+
 /// Persisted state, position, and size of all floating fullscreen panels.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
@@ -208,6 +326,9 @@ pub struct UserProfile {
     /// Customizable multi-binding keyboard shortcuts (missing entries use defaults).
     #[serde(default)]
     pub shortcuts: crate::keybindings::ShortcutMap,
+    /// Layout and visible buttons for the floating fullscreen Controls panel.
+    #[serde(default)]
+    pub fullscreen_controls: FullscreenControlsConfig,
 }
 
 impl Default for UserProfile {
@@ -261,6 +382,7 @@ impl Default for UserProfile {
             recent_move_folders: Vec::new(),
             recent_copy_folders: Vec::new(),
             shortcuts: crate::keybindings::ShortcutMap::default(),
+            fullscreen_controls: FullscreenControlsConfig::default(),
         }
     }
 }

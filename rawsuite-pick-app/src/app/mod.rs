@@ -531,6 +531,7 @@ enum ScanResultMsg {
 enum PrefsTab {
     ExternalEditors,
     Workspace,
+    FullscreenControls,
     Shortcuts,
     FileAssociations,
     Updates,

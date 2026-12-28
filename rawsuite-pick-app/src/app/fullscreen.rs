@@ -28,9 +28,17 @@ impl RawSuitePickApp {
     }
 
     fn render_fullscreen_controls(&mut self, ctx: &egui::Context, layout_switched: bool) {
+        if self.splash_logo.is_none() {
+            self.splash_logo = load_rgba_texture(ctx, "rawsuite_pick_logo", APP_ICON_512);
+        }
         let opacity = self.profile.fullscreen_panel_opacity;
         let overlay_alpha = fullscreen_overlay_alpha(opacity);
         let screen = ctx.content_rect();
+        if self.profile.fullscreen_controls.shape
+            == rawsuite_pick_io::persistence::FullscreenControlsShape::Circular
+        {
+            self.render_radial_fullscreen_controls(ctx);
+        } else {
         let init_pos = self
             .fullscreen_panels
             .controls_pos
@@ -41,9 +49,6 @@ impl RawSuitePickApp {
                     screen.top() + 10.0,
                 )
             });
-        if self.splash_logo.is_none() {
-            self.splash_logo = load_rgba_texture(ctx, "rawsuite_pick_logo", APP_ICON_512);
-        }
         let label_text = match self.tab().selected_entry() {
             Some(entry) => format!(
                 "{} / {} · {}",
@@ -80,111 +85,22 @@ impl RawSuitePickApp {
                 visuals.faint_bg_color = with_alpha(visuals.faint_bg_color, overlay_alpha);
                 visuals.extreme_bg_color = with_alpha(visuals.extreme_bg_color, overlay_alpha);
                 ui.horizontal_wrapped(|ui| {
-                            if let Some(icon_tex) = &self.splash_logo {
-                                ui.add(
-                                    egui::Image::new((icon_tex.id(), Vec2::splat(48.0)))
-                                        .corner_radius(CornerRadius::same(8)),
-                                )
-                                .on_hover_text("RawSuite: Pick");
-                            }
-                            use rawsuite_pick_io::keybindings::ShortcutAction;
-                            let fit_tip = if self.fit_mode {
-                                self.profile.shortcuts.tooltip("100%", ShortcutAction::ToggleZoom)
-                            } else {
-                                self.profile.shortcuts.tooltip("Fit", ShortcutAction::FitScreen)
-                            };
-                            if icon_button(ui, &self.icons, "maximize", &fit_tip, true, self.fit_mode).clicked() {
-                                if self.fit_mode {
-                                    self.toggle_100_percent_zoom(self.last_viewport_size);
-                                } else {
-                                    self.reset_viewport_zoom();
-                                    self.trigger_current_decode();
-                                }
-                            }
-
-                            let loupe_tip = self.profile.shortcuts.tooltip("Loupe", ShortcutAction::ViewLoupe);
-                            if icon_button(ui, &self.icons, "loupe", &loupe_tip, true, self.view_mode == ViewMode::Loupe).clicked() {
-                                self.view_mode = ViewMode::Loupe;
-                            }
-                            let grid_tip = self.profile.shortcuts.tooltip("Grid", ShortcutAction::ViewGrid);
-                            if icon_button(ui, &self.icons, "grid", &grid_tip, true, self.view_mode == ViewMode::Grid).clicked() {
-                                self.view_mode = ViewMode::Grid;
-                            }
-                            let cmp_tip = self.profile.shortcuts.tooltip("Compare", ShortcutAction::ViewCompare);
-                            if icon_button(ui, &self.icons, "compare", &cmp_tip, true, self.view_mode == ViewMode::Compare).clicked() {
-                                if self.pinned_compare_path.is_none()
-                                    && let Some(selected) = self.tab().selected_entry().cloned() {
-                                        self.pin_compare_image(
-                                            selected.path,
-                                            selected.exif.focus_point,
-                                        );
-                                    }
-                                self.view_mode = ViewMode::Compare;
-                            }
-                            let multi_tip = self.profile.shortcuts.tooltip("Multi-Compare", ShortcutAction::ViewMultiCompare);
-                            if icon_button(
-                                ui,
-                                &self.icons,
-                                "multi_compare",
-                                &multi_tip,
-                                true,
-                                self.view_mode == ViewMode::MultiCompare,
-                            )
-                            .clicked()
-                            {
-                                if !self.open_multi_compare_from_selection() {
-                                    if self.multi_compare_pins.is_empty()
-                                        && let Some(selected) =
-                                            self.tab().selected_entry().cloned()
-                                    {
-                                        self.add_multi_compare_pin(
-                                            selected.path,
-                                            selected.exif.focus_point,
-                                        );
-                                    }
-                                    self.view_mode = ViewMode::MultiCompare;
-                                }
-                            }
-
-                            let folders_icon = if self.fullscreen_panels.folders.open {
-                                "folder_open"
-                            } else {
-                                "folder"
-                            };
-                            panel_icon_button(
-                                ui,
-                                &self.icons,
-                                folders_icon,
-                                "Folders",
-                                &mut self.fullscreen_panels.folders.open,
-                            );
-                            let insp_tip = self.profile.shortcuts.tooltip("Inspector", ShortcutAction::ToggleInspector);
-                            panel_icon_button(
-                                ui,
-                                &self.icons,
-                                "info",
-                                &insp_tip,
-                                &mut self.fullscreen_panels.inspector.open,
-                            );
-                            let film_tip = self.profile.shortcuts.tooltip("Filmstrip", ShortcutAction::ToggleFilmstrip);
-                            panel_icon_button(
-                                ui,
-                                &self.icons,
-                                "filmstrip",
-                                &film_tip,
-                                &mut self.fullscreen_panels.filmstrip.open,
-                            );
-                            panel_icon_button(
-                                ui,
-                                &self.icons,
-                                "layers",
-                                "Workspaces",
-                                &mut self.fullscreen_panels.tabs.open,
-                            );
-                            if icon_button(ui, &self.icons, "x", "Exit [Esc]", true, false).clicked() {
-                                self.set_fullscreen(ctx, false);
-                            }
-                        });
+                    if let Some(icon_tex) = &self.splash_logo {
+                        ui.add(
+                            egui::Image::new((icon_tex.id(), Vec2::splat(48.0)))
+                                .corner_radius(CornerRadius::same(8)),
+                        )
+                        .on_hover_text("RawSuite: Pick");
+                    }
+                    let buttons = self.profile.fullscreen_controls.buttons.clone();
+                    for btn in buttons {
+                        let (icon_name, _label, tip, enabled, active) =
+                            self.fullscreen_control_meta(btn);
+                        if icon_button(ui, &self.icons, icon_name, &tip, enabled, active).clicked() {
+                            self.trigger_fullscreen_control_button(ctx, btn);
+                        }
+                    }
+                });
             })
         {
             let rect = ir.response.rect;
@@ -226,6 +142,7 @@ impl RawSuitePickApp {
                             });
                     });
             }
+        }
         }
 
         let saved_pos = self
@@ -494,6 +411,576 @@ impl RawSuitePickApp {
         strip.size = Some([frame_rect.width().max(1.0), frame_rect.height().max(1.0)]);
     }
 
+    fn render_radial_fullscreen_controls(&mut self, ctx: &egui::Context) {
+        use rawsuite_pick_io::persistence::FullscreenControlButton;
+        let screen = ctx.content_rect();
+        let opacity = self.profile.fullscreen_panel_opacity;
+        let overlay_alpha = fullscreen_overlay_alpha(opacity);
+        let controls_id = egui::Id::unique("pick_fullscreen_controls_radial");
+        let pinned_id = controls_id.with("pinned");
+        let hover_open_id = controls_id.with("hover_open");
+        let dragging_id = controls_id.with("dragging_hub");
+        let grab_offset_id = controls_id.with("grab_offset");
+
+        let buttons = self.profile.fullscreen_controls.buttons.clone();
+        let count = buttons.len();
+        let hub_r = 34.0_f32;
+        let inner_r = 46.0_f32;
+        let outer_r = if count <= 8 {
+            112.0
+        } else {
+            (112.0 + (count as f32 - 8.0) * 5.0).min(156.0)
+        };
+        let icon_r = (inner_r + outer_r) * 0.5;
+        let hub_size = hub_r * 2.0;
+
+        let default_center = Pos2::new(screen.left() + 80.0, screen.top() + 80.0);
+        let mut center = self
+            .fullscreen_panels
+            .controls_pos
+            .map(|[x, y]| Pos2::new(x + hub_r, y + hub_r))
+            .unwrap_or(default_center);
+        center.x = center.x.clamp(
+            screen.left() + hub_r + 8.0,
+            (screen.right() - hub_r - 8.0).max(screen.left() + hub_r + 8.0),
+        );
+        center.y = center.y.clamp(
+            screen.top() + hub_r + 8.0,
+            (screen.bottom() - hub_r - 8.0).max(screen.top() + hub_r + 8.0),
+        );
+
+        let mut pinned = ctx.data(|d| d.get_temp::<bool>(pinned_id).unwrap_or(false));
+        let mut hover_open = ctx.data(|d| d.get_temp::<bool>(hover_open_id).unwrap_or(false));
+        let mut dragging_hub = ctx.data(|d| d.get_temp::<bool>(dragging_id).unwrap_or(false));
+        let mut grab_offset = ctx.data(|d| d.get_temp::<Vec2>(grab_offset_id).unwrap_or(Vec2::ZERO));
+
+        let (pointer_pos, pointer_down) = ctx.input(|i| {
+            (
+                i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()),
+                i.pointer.primary_down(),
+            )
+        });
+
+        // Continue active hub drag unconditionally so fast cursor moves never drop the drag.
+        if dragging_hub {
+            if pointer_down {
+                if let Some(p) = pointer_pos {
+                    let new_cx = (p.x + grab_offset.x).clamp(
+                        screen.left() + hub_r + 8.0,
+                        (screen.right() - hub_r - 8.0).max(screen.left() + hub_r + 8.0),
+                    );
+                    let new_cy = (p.y + grab_offset.y).clamp(
+                        screen.top() + hub_r + 8.0,
+                        (screen.bottom() - hub_r - 8.0).max(screen.top() + hub_r + 8.0),
+                    );
+                    center = Pos2::new(new_cx, new_cy);
+                    let new_pos = [new_cx - hub_r, new_cy - hub_r];
+                    if self.fullscreen_panels.controls_pos != Some(new_pos) {
+                        self.fullscreen_panels.controls_pos = Some(new_pos);
+                        self.profile_dirty = true;
+                    }
+                }
+            } else {
+                dragging_hub = false;
+            }
+        }
+
+        let dist_from_center = pointer_pos.map(|p| p.distance(center));
+        let was_open = pinned || hover_open;
+
+        let dial_center = Pos2::new(
+            center.x.clamp(
+                screen.left() + outer_r + 8.0,
+                (screen.right() - outer_r - 8.0).max(screen.left() + outer_r + 8.0),
+            ),
+            center.y.clamp(
+                screen.top() + outer_r + 8.0,
+                (screen.bottom() - outer_r - 8.0).max(screen.top() + outer_r + 8.0),
+            ),
+        );
+        let active_center = if was_open { dial_center } else { center };
+        let dist_active = pointer_pos.map(|p| p.distance(active_center));
+
+        if !dragging_hub {
+            if !was_open {
+                if dist_from_center.is_some_and(|d| d <= hub_r + 2.0) {
+                    hover_open = true;
+                }
+            } else if dist_active.is_none_or(|d| d > outer_r + 12.0) {
+                hover_open = false;
+            }
+        }
+
+        let is_open = !dragging_hub && (pinned || hover_open);
+        let render_center = if is_open { dial_center } else { center };
+        let area_r = if is_open { outer_r + 6.0 } else { hub_r + 4.0 };
+        let area_rect = Rect::from_center_size(render_center, Vec2::splat(area_r * 2.0));
+
+        let mut clicked_btn: Option<FullscreenControlButton> = None;
+
+        egui::Area::new(controls_id)
+            .order(egui::Order::Foreground)
+            .fixed_pos(area_rect.min)
+            .show(ctx, |ui| {
+                let (_, resp) = ui.allocate_exact_size(
+                    Vec2::splat(area_r * 2.0),
+                    egui::Sense::click_and_drag(),
+                );
+                let c = resp.rect.center();
+                let painter = ui.painter();
+
+                let local_pointer =
+                    ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+                let hovered_wedge = if is_open && count > 0 {
+                    local_pointer.and_then(|p| radial_wedge_index(c, p, inner_r, outer_r, count))
+                } else {
+                    None
+                };
+                let pointer_in_hub = local_pointer
+                    .is_some_and(|p| p.distance(c) <= if is_open { inner_r } else { hub_r });
+                let press_origin = ui.input(|i| i.pointer.press_origin());
+                let press_in_hub = press_origin
+                    .is_some_and(|p| p.distance(c) <= if is_open { inner_r } else { hub_r });
+
+                if resp.drag_started() && (pointer_in_hub || press_in_hub) {
+                    if let Some(p) = press_origin.or(local_pointer) {
+                        grab_offset = center - p;
+                    } else {
+                        grab_offset = Vec2::ZERO;
+                    }
+                    dragging_hub = true;
+                } else if resp.drag_stopped() {
+                    dragging_hub = false;
+                } else if !dragging_hub && resp.clicked() {
+                    if let Some(idx) = hovered_wedge {
+                        let btn = buttons[idx];
+                        let (_, _, _, enabled, _) = self.fullscreen_control_meta(btn);
+                        if enabled {
+                            clicked_btn = Some(btn);
+                        }
+                    } else if pointer_in_hub {
+                        pinned = !pinned;
+                        if !pinned {
+                            hover_open = false;
+                        }
+                    }
+                }
+
+                if is_open
+                    && pinned
+                    && ui.input(|i| {
+                        i.pointer.primary_clicked()
+                            && i.pointer
+                                .interact_pos()
+                                .is_some_and(|p| p.distance(c) > outer_r + 4.0)
+                    })
+                {
+                    pinned = false;
+                    hover_open = false;
+                }
+
+                if is_open && count > 0 {
+                    painter.circle_filled(
+                        c + Vec2::new(0.0, 2.0),
+                        outer_r + 3.0,
+                        Color32::from_rgba_unmultiplied(
+                            0,
+                            0,
+                            0,
+                            (overlay_alpha as f32 * 0.45) as u8,
+                        ),
+                    );
+
+                    let step = std::f32::consts::TAU / count as f32;
+                    let start_base = -std::f32::consts::FRAC_PI_2 - step * 0.5;
+                    let gap = if count > 1 { 0.012 } else { 0.0 };
+                    let ring_bg =
+                        Color32::from_rgba_unmultiplied(8, 10, 14, overlay_alpha.max(220));
+                    let hover_bg =
+                        Color32::from_rgba_unmultiplied(30, 36, 46, overlay_alpha.max(230));
+                    let active_bg =
+                        Color32::from_rgba_unmultiplied(18, 28, 42, overlay_alpha.max(225));
+                    let accent = Color32::from_rgb(0, 120, 212);
+
+                    let positions = compute_circular_button_positions(count, icon_r);
+                    for (i, (&btn, offset)) in buttons.iter().zip(positions.iter()).enumerate() {
+                        let (icon_name, _, _, enabled, active) = self.fullscreen_control_meta(btn);
+                        let is_hovered = hovered_wedge == Some(i) && enabled;
+                        let a0 = start_base + step * i as f32 + gap * 0.5;
+                        let a1 = start_base + step * (i + 1) as f32 - gap * 0.5;
+
+                        let fill = if is_hovered {
+                            hover_bg
+                        } else if active {
+                            active_bg
+                        } else {
+                            ring_bg
+                        };
+                        draw_annular_wedge(painter, c, inner_r, outer_r, a0, a1, fill);
+
+                        if is_hovered {
+                            draw_outer_arc(painter, c, outer_r - 2.25, a0, a1, 4.5, accent);
+                        } else if active {
+                            draw_outer_arc(painter, c, outer_r - 1.5, a0, a1, 2.5, accent);
+                        }
+
+                        let icon_pos = c + Vec2::new(offset[0], offset[1]);
+                        let icon_rect = Rect::from_center_size(icon_pos, Vec2::splat(22.0));
+                        let tint = if !enabled {
+                            Color32::from_rgb(95, 108, 126)
+                        } else if is_hovered || active {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_rgb(220, 226, 234)
+                        };
+                        self.icons.paint(painter, icon_name, icon_rect, tint);
+                    }
+
+                    let disc_fill =
+                        Color32::from_rgba_unmultiplied(32, 34, 40, overlay_alpha.max(235));
+                    painter.circle_filled(c, inner_r, disc_fill);
+                    painter.circle_stroke(
+                        c,
+                        inner_r,
+                        Stroke::new(
+                            1.0,
+                            Color32::from_rgba_unmultiplied(55, 62, 74, overlay_alpha.max(220)),
+                        ),
+                    );
+
+                    if let Some(idx) = hovered_wedge {
+                        let (_, label, tooltip, enabled, _) =
+                            self.fullscreen_control_meta(buttons[idx]);
+                        let text_color = if enabled {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_rgb(130, 140, 155)
+                        };
+                        painter.text(
+                            c - Vec2::new(0.0, 6.0),
+                            egui::Align2::CENTER_CENTER,
+                            label,
+                            egui::FontId::proportional(13.0),
+                            text_color,
+                        );
+                        if let Some(bracket_start) = tooltip.find('[') {
+                            let shortcut_str = &tooltip[bracket_start..];
+                            painter.text(
+                                c + Vec2::new(0.0, 11.0),
+                                egui::Align2::CENTER_CENTER,
+                                shortcut_str,
+                                egui::FontId::proportional(10.0),
+                                Color32::from_rgb(148, 163, 184),
+                            );
+                        }
+                        if enabled {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                    } else if let Some(icon_tex) = &self.splash_logo {
+                        let logo_rect = Rect::from_center_size(c, Vec2::splat(46.0));
+                        painter.image(
+                            icon_tex.id(),
+                            logo_rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
+                } else {
+                    let disc_fill =
+                        Color32::from_rgba_unmultiplied(20, 22, 28, overlay_alpha.max(220));
+                    painter.circle_filled(
+                        c + Vec2::new(0.0, 2.0),
+                        hub_r + 1.0,
+                        Color32::from_rgba_unmultiplied(
+                            0,
+                            0,
+                            0,
+                            (overlay_alpha as f32 * 0.4) as u8,
+                        ),
+                    );
+                    painter.circle_filled(c, hub_r, disc_fill);
+                    painter.circle_stroke(
+                        c,
+                        hub_r,
+                        Stroke::new(
+                            1.2,
+                            Color32::from_rgba_unmultiplied(72, 82, 98, overlay_alpha.max(210)),
+                        ),
+                    );
+                    if let Some(icon_tex) = &self.splash_logo {
+                        let logo_rect = Rect::from_center_size(c, Vec2::splat(hub_size * 0.62));
+                        painter.image(
+                            icon_tex.id(),
+                            logo_rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
+                    if pointer_in_hub {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                }
+            });
+
+        ctx.data_mut(|d| {
+            d.insert_temp(pinned_id, pinned);
+            d.insert_temp(hover_open_id, hover_open);
+            d.insert_temp(dragging_id, dragging_hub);
+            d.insert_temp(grab_offset_id, grab_offset);
+        });
+
+        if let Some(btn) = clicked_btn {
+            self.trigger_fullscreen_control_button(ctx, btn);
+        }
+    }
+
+    fn fullscreen_control_meta(
+        &self,
+        btn: rawsuite_pick_io::persistence::FullscreenControlButton,
+    ) -> (&'static str, &'static str, String, bool, bool) {
+        use rawsuite_pick_io::keybindings::ShortcutAction;
+        use rawsuite_pick_io::persistence::FullscreenControlButton;
+        let s = &self.profile.shortcuts;
+        let selected = self.tab().selected_entry();
+        let has_sel = selected.is_some();
+        let selected_pos = self.tab().selected_visible_pos;
+        let visible_len = self.tab().visible_indices.len();
+        let flag = selected.map(|e| e.flag).unwrap_or(CullFlag::Unmarked);
+        let has_develop = self
+            .profile
+            .rawsuite_develop_path
+            .as_ref()
+            .is_some_and(|p| p.is_file());
+        match btn {
+            FullscreenControlButton::FitToggle => (
+                "maximize",
+                if self.fit_mode { "100%" } else { "Fit" },
+                if self.fit_mode {
+                    s.tooltip("100%", ShortcutAction::ToggleZoom)
+                } else {
+                    s.tooltip("Fit", ShortcutAction::FitScreen)
+                },
+                true,
+                self.fit_mode,
+            ),
+            FullscreenControlButton::Loupe => (
+                "loupe",
+                "Loupe",
+                s.tooltip("Loupe", ShortcutAction::ViewLoupe),
+                true,
+                self.view_mode == ViewMode::Loupe,
+            ),
+            FullscreenControlButton::Grid => (
+                "grid",
+                "Grid",
+                s.tooltip("Grid", ShortcutAction::ViewGrid),
+                true,
+                self.view_mode == ViewMode::Grid,
+            ),
+            FullscreenControlButton::Compare => (
+                "compare",
+                "Compare",
+                s.tooltip("Compare", ShortcutAction::ViewCompare),
+                true,
+                self.view_mode == ViewMode::Compare,
+            ),
+            FullscreenControlButton::MultiCompare => (
+                "multi_compare",
+                "Multi",
+                s.tooltip("Multi-Compare", ShortcutAction::ViewMultiCompare),
+                true,
+                self.view_mode == ViewMode::MultiCompare,
+            ),
+            FullscreenControlButton::Folders => (
+                if self.fullscreen_panels.folders.open {
+                    "folder_open"
+                } else {
+                    "folder"
+                },
+                "Folders",
+                "Folders".to_string(),
+                true,
+                self.fullscreen_panels.folders.open,
+            ),
+            FullscreenControlButton::Inspector => (
+                "info",
+                "Inspector",
+                s.tooltip("Inspector", ShortcutAction::ToggleInspector),
+                true,
+                self.fullscreen_panels.inspector.open,
+            ),
+            FullscreenControlButton::Filmstrip => (
+                "filmstrip",
+                "Filmstrip",
+                s.tooltip("Filmstrip", ShortcutAction::ToggleFilmstrip),
+                true,
+                self.fullscreen_panels.filmstrip.open,
+            ),
+            FullscreenControlButton::Workspaces => (
+                "layers",
+                "Tabs",
+                "Workspaces".to_string(),
+                true,
+                self.fullscreen_panels.tabs.open,
+            ),
+            FullscreenControlButton::Exit => (
+                "x",
+                "Exit",
+                "Exit [Esc]".to_string(),
+                true,
+                false,
+            ),
+            FullscreenControlButton::Prev => (
+                "arrow_left",
+                "Prev",
+                s.tooltip("Previous", ShortcutAction::PrevImage),
+                selected_pos > 0,
+                false,
+            ),
+            FullscreenControlButton::Next => (
+                "arrow_right",
+                "Next",
+                s.tooltip("Next", ShortcutAction::NextImage),
+                selected_pos + 1 < visible_len,
+                false,
+            ),
+            FullscreenControlButton::Pick => (
+                "check",
+                "Pick",
+                s.tooltip("Pick", ShortcutAction::Pick),
+                has_sel,
+                flag == CullFlag::Picked,
+            ),
+            FullscreenControlButton::Unmark => (
+                "circle",
+                "Clear",
+                s.tooltip("Clear", ShortcutAction::Unmark),
+                has_sel,
+                flag == CullFlag::Unmarked,
+            ),
+            FullscreenControlButton::Reject => (
+                "x",
+                "Reject",
+                s.tooltip("Reject", ShortcutAction::Reject),
+                has_sel,
+                flag == CullFlag::Rejected,
+            ),
+            FullscreenControlButton::OpenInDevelop => (
+                "palette",
+                "Develop",
+                s.tooltip("Open in RawSuite: Develop", ShortcutAction::OpenInDevelop),
+                has_develop && selected.is_some_and(|e| is_supported_by_develop(&e.path)),
+                false,
+            ),
+            FullscreenControlButton::FullRaw => (
+                "camera",
+                "Full RAW",
+                s.tooltip("Full RAW demosaic", ShortcutAction::ToggleFullRaw),
+                true,
+                self.full_raw_demosaic,
+            ),
+            FullscreenControlButton::FocusPeaking => (
+                "focus_peak",
+                "Peaking",
+                s.tooltip("Focus Peaking", ShortcutAction::ToggleFocusPeaking),
+                true,
+                self.inspection.focus_peaking,
+            ),
+            FullscreenControlButton::Clipping => (
+                "warning",
+                "Clipping",
+                s.tooltip("Clipping Overlay", ShortcutAction::ToggleClipping),
+                true,
+                self.inspection.show_clipping,
+            ),
+            FullscreenControlButton::Settings => (
+                "settings",
+                "Settings",
+                s.tooltip("Settings", ShortcutAction::OpenSettings),
+                true,
+                self.show_preferences_modal,
+            ),
+        }
+    }
+
+    fn trigger_fullscreen_control_button(
+        &mut self,
+        ctx: &egui::Context,
+        btn: rawsuite_pick_io::persistence::FullscreenControlButton,
+    ) {
+        use rawsuite_pick_io::persistence::FullscreenControlButton;
+        match btn {
+            FullscreenControlButton::FitToggle => {
+                if self.fit_mode {
+                    self.toggle_100_percent_zoom(self.last_viewport_size);
+                } else {
+                    self.reset_viewport_zoom();
+                    self.trigger_current_decode();
+                }
+            }
+            FullscreenControlButton::Loupe => self.view_mode = ViewMode::Loupe,
+            FullscreenControlButton::Grid => self.view_mode = ViewMode::Grid,
+            FullscreenControlButton::Compare => {
+                if self.pinned_compare_path.is_none()
+                    && let Some(selected) = self.tab().selected_entry().cloned()
+                {
+                    self.pin_compare_image(selected.path, selected.exif.focus_point);
+                }
+                self.view_mode = ViewMode::Compare;
+            }
+            FullscreenControlButton::MultiCompare => {
+                if !self.open_multi_compare_from_selection() {
+                    if self.multi_compare_pins.is_empty()
+                        && let Some(selected) = self.tab().selected_entry().cloned()
+                    {
+                        self.add_multi_compare_pin(selected.path, selected.exif.focus_point);
+                    }
+                    self.view_mode = ViewMode::MultiCompare;
+                }
+            }
+            FullscreenControlButton::Folders => {
+                self.fullscreen_panels.folders.open = !self.fullscreen_panels.folders.open;
+                self.profile_dirty = true;
+            }
+            FullscreenControlButton::Inspector => {
+                self.fullscreen_panels.inspector.open = !self.fullscreen_panels.inspector.open;
+                self.profile_dirty = true;
+            }
+            FullscreenControlButton::Filmstrip => {
+                self.fullscreen_panels.filmstrip.open = !self.fullscreen_panels.filmstrip.open;
+                self.profile_dirty = true;
+            }
+            FullscreenControlButton::Workspaces => {
+                self.fullscreen_panels.tabs.open = !self.fullscreen_panels.tabs.open;
+                self.profile_dirty = true;
+            }
+            FullscreenControlButton::Exit => self.set_fullscreen(ctx, false),
+            FullscreenControlButton::Prev => self.step_selection(-1),
+            FullscreenControlButton::Next => self.step_selection(1),
+            FullscreenControlButton::Pick => self.set_current_flag(CullFlag::Picked),
+            FullscreenControlButton::Unmark => self.set_current_flag(CullFlag::Unmarked),
+            FullscreenControlButton::Reject => self.set_current_flag(CullFlag::Rejected),
+            FullscreenControlButton::OpenInDevelop => {
+                if let Some(sel) = self.tab().selected_entry().cloned() {
+                    self.launch_rawsuite_develop(&sel.path);
+                }
+            }
+            FullscreenControlButton::FullRaw => {
+                self.full_raw_demosaic = !self.full_raw_demosaic;
+                self.trigger_current_decode();
+            }
+            FullscreenControlButton::FocusPeaking => {
+                self.inspection.focus_peaking = !self.inspection.focus_peaking;
+            }
+            FullscreenControlButton::Clipping => {
+                self.inspection.show_clipping = !self.inspection.show_clipping;
+            }
+            FullscreenControlButton::Settings => {
+                self.show_preferences_modal = !self.show_preferences_modal;
+            }
+        }
+    }
+
     fn render_fullscreen_panels(&mut self, ctx: &egui::Context, layout_switched: bool) {
         let screen = ctx.content_rect();
         let left = screen.left() + 16.0;
@@ -739,39 +1226,6 @@ fn icon_button(
     resp.on_hover_text(tooltip)
 }
 
-fn panel_icon_button(
-    ui: &mut egui::Ui,
-    icons: &Icons,
-    icon: &str,
-    tooltip: &str,
-    open: &mut bool,
-) -> bool {
-    let tint = if *open {
-        Color32::WHITE
-    } else {
-        Color32::from_rgb(226, 232, 240)
-    };
-    let fill = if *open {
-        Color32::from_rgb(71, 85, 105)
-    } else {
-        Color32::from_rgb(30, 41, 59)
-    };
-    let mut resp = ui.add(
-        egui::Button::new(icons.image(icon, 22.0, tint))
-            .selected(*open)
-            .fill(fill)
-            .corner_radius(CornerRadius::same(10))
-            .min_size(Vec2::new(40.0, 40.0)),
-    );
-    resp = resp.on_hover_text(tooltip);
-    if resp.clicked() {
-        *open = !*open;
-        true
-    } else {
-        false
-    }
-}
-
 #[cfg(test)]
 mod tests {
 use super::*;
@@ -884,4 +1338,96 @@ use super::*;
             Pos2::new(10.0, 20.0)
         );
     }
+
+    #[test]
+    fn radial_wedge_index_maps_angles_and_respects_ring_bounds() {
+        let c = Pos2::new(100.0, 100.0);
+        assert_eq!(radial_wedge_index(c, Pos2::new(100.0, 100.0), 40.0, 110.0, 4), None);
+        assert_eq!(radial_wedge_index(c, Pos2::new(100.0, 220.0), 40.0, 110.0, 4), None);
+        assert_eq!(radial_wedge_index(c, Pos2::new(100.0, 20.0), 40.0, 110.0, 4), Some(0));
+        assert_eq!(radial_wedge_index(c, Pos2::new(180.0, 100.0), 40.0, 110.0, 4), Some(1));
+        assert_eq!(radial_wedge_index(c, Pos2::new(100.0, 180.0), 40.0, 110.0, 4), Some(2));
+        assert_eq!(radial_wedge_index(c, Pos2::new(20.0, 100.0), 40.0, 110.0, 4), Some(3));
+    }
+}
+
+fn compute_circular_button_positions(count: usize, radius: f32) -> Vec<[f32; 2]> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let start_angle = -std::f32::consts::FRAC_PI_2;
+    let step = std::f32::consts::TAU / count as f32;
+    (0..count)
+        .map(|i| {
+            let angle = start_angle + step * i as f32;
+            [angle.cos() * radius, angle.sin() * radius]
+        })
+        .collect()
+}
+
+fn radial_wedge_index(
+    center: Pos2,
+    pointer: Pos2,
+    inner_r: f32,
+    outer_r: f32,
+    count: usize,
+) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let v = pointer - center;
+    let dist = v.length();
+    if dist < inner_r || dist > outer_r {
+        return None;
+    }
+    let step = std::f32::consts::TAU / count as f32;
+    let start_base = -std::f32::consts::FRAC_PI_2 - step * 0.5;
+    let rel = (v.y.atan2(v.x) - start_base).rem_euclid(std::f32::consts::TAU);
+    Some(((rel / step).floor() as usize).min(count - 1))
+}
+
+fn draw_annular_wedge(
+    painter: &egui::Painter,
+    center: Pos2,
+    inner_r: f32,
+    outer_r: f32,
+    start_angle: f32,
+    end_angle: f32,
+    fill: Color32,
+) {
+    let segs = ((end_angle - start_angle).abs() / 0.08).ceil().max(4.0) as usize;
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=segs {
+        let t = i as f32 / segs as f32;
+        let a = start_angle + (end_angle - start_angle) * t;
+        let dir = Vec2::new(a.cos(), a.sin());
+        mesh.colored_vertex(center + dir * inner_r, fill);
+        mesh.colored_vertex(center + dir * outer_r, fill);
+        if i > 0 {
+            let b = (i as u32 - 1) * 2;
+            mesh.add_triangle(b, b + 1, b + 2);
+            mesh.add_triangle(b + 1, b + 3, b + 2);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn draw_outer_arc(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    start_angle: f32,
+    end_angle: f32,
+    width: f32,
+    color: Color32,
+) {
+    let segs = ((end_angle - start_angle).abs() / 0.08).ceil().max(4.0) as usize;
+    let pts: Vec<Pos2> = (0..=segs)
+        .map(|i| {
+            let t = i as f32 / segs as f32;
+            let a = start_angle + (end_angle - start_angle) * t;
+            center + Vec2::new(a.cos(), a.sin()) * radius
+        })
+        .collect();
+    painter.add(egui::Shape::line(pts, Stroke::new(width, color)));
 }
