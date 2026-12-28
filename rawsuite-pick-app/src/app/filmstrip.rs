@@ -229,6 +229,7 @@ impl RawSuitePickApp {
                             render_thumb_context_menu(
                                 ui,
                                 &self.icons,
+                                &self.profile.shortcuts,
                                 entry_idx,
                                 entry,
                                 has_paste_file,

@@ -459,7 +459,10 @@ impl RawSuitePickApp {
                                     "File format is not supported by RawSuite: Develop",
                                 )
                             } else {
-                                resp.on_hover_text("Open selected photo in RawSuite: Develop [Ctrl+E]")
+                                resp.on_hover_text(self.profile.shortcuts.tooltip(
+                                    "Open selected photo in RawSuite: Develop",
+                                    rawsuite_pick_io::keybindings::ShortcutAction::OpenInDevelop,
+                                ))
                             };
                             if resp.clicked()
                                 && let Some(p) = &selected_path_for_edit
@@ -546,7 +549,10 @@ impl RawSuitePickApp {
                             can_export,
                             egui::Button::new((
                                 self.icons.image("export", 16.0, Color32::WHITE),
-                                " Export... [Ctrl+Shift+E]",
+                                self.profile.shortcuts.tooltip(
+                                    " Export...",
+                                    rawsuite_pick_io::keybindings::ShortcutAction::Export,
+                                ),
                             ))
                             .min_size(Vec2::new(ui.available_width(), 28.0)),
                         )
@@ -1030,7 +1036,10 @@ egui::Button::new(self.icons.image("arrow_left", 18.0, Color32::WHITE))
                     .min_size(Vec2::new(62.0, 48.0));
                     if ui
                         .add_enabled(has_selection, pick_btn)
-                        .on_hover_text("Flag / Pick [P]")
+                        .on_hover_text(self.profile.shortcuts.tooltip(
+                            "Flag / Pick",
+                            rawsuite_pick_io::keybindings::ShortcutAction::Pick,
+                        ))
                         .clicked()
                     {
                         self.set_current_flag(CullFlag::Picked);
@@ -1050,7 +1059,10 @@ egui::Button::new(self.icons.image("arrow_left", 18.0, Color32::WHITE))
                     .min_size(Vec2::new(52.0, 48.0));
                     if ui
                         .add_enabled(has_selection, unmark_btn)
-                        .on_hover_text("Unmark [U]")
+                        .on_hover_text(self.profile.shortcuts.tooltip(
+                            "Unmark",
+                            rawsuite_pick_io::keybindings::ShortcutAction::Unmark,
+                        ))
                         .clicked()
                     {
                         self.set_current_flag(CullFlag::Unmarked);
@@ -1081,7 +1093,10 @@ egui::Button::new(self.icons.image("arrow_left", 18.0, Color32::WHITE))
                     .min_size(Vec2::new(62.0, 48.0));
                     if ui
                         .add_enabled(has_selection, rej_btn)
-                        .on_hover_text("Reject [X]")
+                        .on_hover_text(self.profile.shortcuts.tooltip(
+                            "Reject",
+                            rawsuite_pick_io::keybindings::ShortcutAction::Reject,
+                        ))
                         .clicked()
                     {
                         self.set_current_flag(CullFlag::Rejected);
@@ -1206,7 +1221,10 @@ egui::Button::new(self.icons.image("arrow_left", 18.0, Color32::WHITE))
                     .corner_radius(CornerRadius::same(10))
                     .min_size(Vec2::new(52.0, 48.0));
                     let resp = ui.add(trash_cur_btn).on_hover_text(
-                        "Move current photo to OS Recycle Bin [Del] (never permanently deleted)",
+                        self.profile.shortcuts.tooltip(
+                            "Move current photo to OS Recycle Bin (never permanently deleted)",
+                            rawsuite_pick_io::keybindings::ShortcutAction::TrashCurrent,
+                        ),
                     );
                     if cur_enabled && resp.clicked() {
                         self.request_trash_modal(TrashBatchKind::CurrentOnly);
@@ -1235,8 +1253,9 @@ egui::Button::new(self.icons.image("arrow_left", 18.0, Color32::WHITE))
                     ))
                     .corner_radius(CornerRadius::same(10))
                     .min_size(Vec2::new(82.0, 48.0));
-                    let resp = ui.add(trash_rej_btn).on_hover_text(format!(
-                        "Move all Rejected photos ({rejected_count}) to Recycle Bin [Ctrl+Backspace]"
+                    let resp = ui.add(trash_rej_btn).on_hover_text(self.profile.shortcuts.tooltip(
+                        &format!("Move all Rejected photos ({rejected_count}) to Recycle Bin"),
+                        rawsuite_pick_io::keybindings::ShortcutAction::TrashRejected,
                     ));
                     if rej_enabled && resp.clicked() {
                         self.request_trash_modal(TrashBatchKind::Rejected);
@@ -1265,8 +1284,9 @@ egui::Button::new(self.icons.image("arrow_left", 18.0, Color32::WHITE))
                     ))
                     .corner_radius(CornerRadius::same(10))
                     .min_size(Vec2::new(82.0, 48.0));
-                    let resp = ui.add(trash_flagged_btn).on_hover_text(format!(
-                        "Move all Flagged photos ({picked_count}) to Recycle Bin [Ctrl+Shift+Backspace]"
+                    let resp = ui.add(trash_flagged_btn).on_hover_text(self.profile.shortcuts.tooltip(
+                        &format!("Move all Flagged photos ({picked_count}) to Recycle Bin"),
+                        rawsuite_pick_io::keybindings::ShortcutAction::TrashPicked,
                     ));
                     if flag_enabled && resp.clicked() {
                         self.request_trash_modal(TrashBatchKind::PickedFlagged);
@@ -1289,7 +1309,10 @@ egui::Button::new(self.icons.image("arrow_left", 18.0, Color32::WHITE))
                                 .corner_radius(CornerRadius::same(10))
                                 .min_size(Vec2::new(48.0, 48.0)),
                         )
-                        .on_hover_text("Fit to screen [F]")
+                        .on_hover_text(self.profile.shortcuts.tooltip(
+                            "Fit to screen",
+                            rawsuite_pick_io::keybindings::ShortcutAction::FitScreen,
+                        ))
                         .clicked()
                     {
                         self.reset_viewport_zoom();
@@ -1301,7 +1324,10 @@ egui::Button::new(self.icons.image("arrow_left", 18.0, Color32::WHITE))
                                 .corner_radius(CornerRadius::same(10))
                                 .min_size(Vec2::new(48.0, 48.0)),
                         )
-                        .on_hover_text("Toggle 100% zoom [Z]")
+                        .on_hover_text(self.profile.shortcuts.tooltip(
+                            "Toggle 100% zoom",
+                            rawsuite_pick_io::keybindings::ShortcutAction::ToggleZoom,
+                        ))
                         .clicked()
                     {
                         self.toggle_100_percent_zoom(viewport_size);
@@ -1313,7 +1339,10 @@ egui::Button::new(self.icons.image("arrow_left", 18.0, Color32::WHITE))
                                 .corner_radius(CornerRadius::same(10))
                                 .min_size(Vec2::new(56.0, 48.0)),
                         )
-                        .on_hover_text("Auto-advance after flagging or rating [A]")
+                        .on_hover_text(self.profile.shortcuts.tooltip(
+                            "Auto-advance after flagging or rating",
+                            rawsuite_pick_io::keybindings::ShortcutAction::ToggleAutoAdvance,
+                        ))
                         .clicked()
                     {
                         self.auto_advance = !self.auto_advance;

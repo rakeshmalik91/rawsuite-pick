@@ -7,6 +7,7 @@ pub mod export;
 pub mod extended_formats;
 pub mod focus_point;
 pub mod grouping;
+pub mod keybindings;
 pub mod persistence;
 pub mod pipeline;
 pub mod procreate;

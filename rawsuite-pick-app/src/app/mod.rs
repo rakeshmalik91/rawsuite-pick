@@ -57,6 +57,7 @@ mod inspector;
 mod lan_share;
 mod modals;
 mod shortcuts;
+mod shortcuts_ui;
 mod toolbar;
 mod tray;
 mod video;
@@ -266,6 +267,7 @@ fn render_selected_transfer_menu(
 fn render_thumb_context_menu(
     ui: &mut egui::Ui,
     icons: &icons::Icons,
+    shortcuts: &rawsuite_pick_io::keybindings::ShortcutMap,
     entry_idx: usize,
     entry: &ImageEntry,
     has_paste_file: bool,
@@ -278,12 +280,13 @@ fn render_thumb_context_menu(
     recent_copy_folders: &[PathBuf],
     out: &mut Option<ThumbContextAction>,
 ) {
+    use rawsuite_pick_io::keybindings::ShortcutAction;
     ui.label(RichText::new(&entry.file_name).strong().size(12.0));
     ui.separator();
     if ui
         .button((
             icons.image("check", 16.0, Color32::from_rgb(52, 211, 153)),
-            " Flag / Pick  [P]",
+            shortcuts.tooltip(" Flag / Pick", ShortcutAction::Pick),
         ))
         .clicked()
     {
@@ -293,7 +296,7 @@ fn render_thumb_context_menu(
     if ui
         .button((
             icons.image("x", 16.0, Color32::from_rgb(248, 113, 113)),
-            " Reject  [X]",
+            shortcuts.tooltip(" Reject", ShortcutAction::Reject),
         ))
         .clicked()
     {
@@ -303,7 +306,7 @@ fn render_thumb_context_menu(
     if ui
         .button((
             icons.image("circle", 16.0, Color32::from_rgb(226, 232, 240)),
-            " Unmark  [U]",
+            shortcuts.tooltip(" Unmark", ShortcutAction::Unmark),
         ))
         .clicked()
     {
@@ -331,7 +334,10 @@ fn render_thumb_context_menu(
         ));
         ui.close();
     }
-    if ui.button("Pin to Multi-Compare  [Shift+S]").clicked() {
+    if ui
+        .button(shortcuts.tooltip("Pin to Multi-Compare", ShortcutAction::PinMultiCompare))
+        .clicked()
+    {
         *out = Some(ThumbContextAction::AddMultiCompare(
             entry.path.clone(),
             entry.file_name.clone(),
@@ -340,7 +346,10 @@ fn render_thumb_context_menu(
     }
     if move_target_count >= 2
         && ui
-            .button(format!("Multi-Compare Selected ({move_target_count})  [S]"))
+            .button(shortcuts.tooltip(
+                &format!("Multi-Compare Selected ({move_target_count})"),
+                ShortcutAction::ViewMultiCompare,
+            ))
             .clicked()
     {
         *out = Some(ThumbContextAction::MultiCompareSelected);
@@ -390,14 +399,17 @@ fn render_thumb_context_menu(
         ui.close();
     }
     ui.separator();
-    if ui.button("Copy File  [Ctrl+C]").clicked() {
+    if ui
+        .button(shortcuts.tooltip("Copy File", ShortcutAction::CopyFile))
+        .clicked()
+    {
         *out = Some(ThumbContextAction::CopyFile(entry.path.clone()));
         ui.close();
     }
     if ui
         .add_enabled(
             has_paste_file && has_active_folder,
-            egui::Button::new("Paste File  [Ctrl+V]"),
+            egui::Button::new(shortcuts.tooltip("Paste File", ShortcutAction::PasteFile)),
         )
         .clicked()
     {
@@ -519,6 +531,7 @@ enum ScanResultMsg {
 enum PrefsTab {
     ExternalEditors,
     Workspace,
+    Shortcuts,
     FileAssociations,
     Updates,
 }
@@ -1069,6 +1082,7 @@ pub struct RawSuitePickApp {
     export_tx: crossbeam_channel::Sender<ExportJobResult>,
     export_rx: Receiver<ExportJobResult>,
     prefs_tab: PrefsTab,
+    shortcut_settings: shortcuts_ui::ShortcutSettingsState,
     rawsuite_develop_path_buf: String,
     rawsuite_starstacker_path_buf: String,
     lightroom_path_buf: String,
@@ -1376,6 +1390,7 @@ impl RawSuitePickApp {
             export_tx,
             export_rx,
             prefs_tab: PrefsTab::Workspace,
+            shortcut_settings: shortcuts_ui::ShortcutSettingsState::default(),
             rawsuite_develop_path_buf,
             rawsuite_starstacker_path_buf,
             lightroom_path_buf,

@@ -166,57 +166,179 @@ impl RawSuitePickApp {
                         .num_columns(2)
                         .spacing([18.0, 6.0])
                         .show(ui, |ui| {
-                            for (k, d) in [
-                                ("← / → / Space", "Previous / Next image"),
+                            use rawsuite_pick_io::keybindings::ShortcutAction;
+                            let s = &self.profile.shortcuts;
+                            let rows = [
                                 (
-                                    "Shift + ← / →",
-                                    "Extend / shrink multi-selection from the anchor thumbnail",
+                                    format!(
+                                        "{} / {}",
+                                        s.display_list(ShortcutAction::PrevImage),
+                                        s.display_list(ShortcutAction::NextImage)
+                                    ),
+                                    "Previous / Next image".to_string(),
                                 ),
                                 (
-                                    "PageUp / PageDown / Home / End",
-                                    "Jump 10 images or start/end",
-                                ),
-                                ("P / X / U", "Flag (Pick) / Reject / Unmark"),
-                                ("Shift + P / Shift + X", "Unpick / Unreject"),
-                                ("1 .. 5 / 0", "Set 1–5 star rating / Clear rating"),
-                                ("Delete / Backspace", "Move current image to Recycle Bin"),
-                                ("Ctrl + Backspace", "Move all Rejected to Recycle Bin"),
-                                (
-                                    "Ctrl + Shift + Backspace",
-                                    "Move all Flagged to Recycle Bin",
-                                ),
-                                ("Ctrl + Alt + Backspace", "Move all Unmarked to Recycle Bin"),
-                                (
-                                    "E / G / C / S",
-                                    "Loupe / Grid / 2-Up / Multi-Compare (up to 5)",
+                                    format!(
+                                        "{} / {}",
+                                        s.display_list(ShortcutAction::PrevImageExtend),
+                                        s.display_list(ShortcutAction::NextImageExtend)
+                                    ),
+                                    "Extend / shrink multi-selection from the anchor thumbnail"
+                                        .to_string(),
                                 ),
                                 (
-                                    "Shift + C / Shift + S",
-                                    "Pin current photo to 2-Up / Multi-Compare",
+                                    format!(
+                                        "{} / {} / {} / {}",
+                                        s.display_list(ShortcutAction::JumpBack10),
+                                        s.display_list(ShortcutAction::JumpForward10),
+                                        s.display_list(ShortcutAction::FirstImage),
+                                        s.display_list(ShortcutAction::LastImage),
+                                    ),
+                                    "Jump 10 images or start/end".to_string(),
                                 ),
                                 (
-                                    "Z / Double-click / F",
-                                    "Toggle 1:1 (100%) zoom / Fit screen",
-                                ),
-                                ("R", "Toggle Full RAW sensor demosaicing"),
-                                ("K / J", "Toggle GPU Focus Peaking / Clip Warning"),
-                                ("I / B / A", "Toggle Inspector / Filmstrip / Auto-Advance"),
-                                ("F11 / Esc", "Toggle Fullscreen / Exit Fullscreen"),
-                                ("F5", "Refresh active folder"),
-                                ("Swipe Left / Right", "Next / Previous image (when Fit)"),
-                                (
-                                    "Ctrl + O / Ctrl + T / Ctrl + W",
-                                    "Open in tab / New tab / Close tab",
+                                    s.display_list(ShortcutAction::SelectAll),
+                                    "Select all visible images".to_string(),
                                 ),
                                 (
-                                    "Ctrl + C",
-                                    "Copy active file for pasting in File Explorer (Windows)",
+                                    format!(
+                                        "{} / {} / {}",
+                                        s.display_list(ShortcutAction::Pick),
+                                        s.display_list(ShortcutAction::Reject),
+                                        s.display_list(ShortcutAction::Unmark),
+                                    ),
+                                    "Flag (Pick) / Reject / Unmark".to_string(),
                                 ),
                                 (
-                                    "Ctrl + E / Ctrl + ,",
-                                    "Edit in RawSuite: Develop / Settings",
+                                    format!(
+                                        "{} / {}",
+                                        s.display_list(ShortcutAction::Unpick),
+                                        s.display_list(ShortcutAction::Unreject),
+                                    ),
+                                    "Unpick / Unreject".to_string(),
                                 ),
-                            ] {
+                                (
+                                    format!(
+                                        "{}..{} / {}",
+                                        s.display_list(ShortcutAction::Rate1),
+                                        s.display_list(ShortcutAction::Rate5),
+                                        s.display_list(ShortcutAction::Rate0),
+                                    ),
+                                    "Set 1–5 star rating / Clear rating".to_string(),
+                                ),
+                                (
+                                    s.display_list(ShortcutAction::TrashCurrent),
+                                    "Move current image to Recycle Bin".to_string(),
+                                ),
+                                (
+                                    s.display_list(ShortcutAction::TrashRejected),
+                                    "Move all Rejected to Recycle Bin".to_string(),
+                                ),
+                                (
+                                    s.display_list(ShortcutAction::TrashPicked),
+                                    "Move all Flagged to Recycle Bin".to_string(),
+                                ),
+                                (
+                                    s.display_list(ShortcutAction::TrashUnmarked),
+                                    "Move all Unmarked to Recycle Bin".to_string(),
+                                ),
+                                (
+                                    format!(
+                                        "{} / {} / {} / {}",
+                                        s.display_list(ShortcutAction::ViewLoupe),
+                                        s.display_list(ShortcutAction::ViewGrid),
+                                        s.display_list(ShortcutAction::ViewCompare),
+                                        s.display_list(ShortcutAction::ViewMultiCompare),
+                                    ),
+                                    "Loupe / Grid / 2-Up / Multi-Compare (up to 5)".to_string(),
+                                ),
+                                (
+                                    format!(
+                                        "{} / {}",
+                                        s.display_list(ShortcutAction::PinCompare),
+                                        s.display_list(ShortcutAction::PinMultiCompare),
+                                    ),
+                                    "Pin current photo to 2-Up / Multi-Compare".to_string(),
+                                ),
+                                (
+                                    format!(
+                                        "{} / Double-click / {}",
+                                        s.display_list(ShortcutAction::ToggleZoom),
+                                        s.display_list(ShortcutAction::FitScreen),
+                                    ),
+                                    "Toggle 1:1 (100%) zoom / Fit screen".to_string(),
+                                ),
+                                (
+                                    s.display_list(ShortcutAction::ToggleFullRaw),
+                                    "Toggle Full RAW sensor demosaicing".to_string(),
+                                ),
+                                (
+                                    format!(
+                                        "{} / {}",
+                                        s.display_list(ShortcutAction::ToggleFocusPeaking),
+                                        s.display_list(ShortcutAction::ToggleClipping),
+                                    ),
+                                    "Toggle GPU Focus Peaking / Clip Warning".to_string(),
+                                ),
+                                (
+                                    format!(
+                                        "{} / {} / {}",
+                                        s.display_list(ShortcutAction::ToggleInspector),
+                                        s.display_list(ShortcutAction::ToggleFilmstrip),
+                                        s.display_list(ShortcutAction::ToggleAutoAdvance),
+                                    ),
+                                    "Toggle Inspector / Filmstrip / Auto-Advance".to_string(),
+                                ),
+                                (
+                                    format!(
+                                        "{} / Esc",
+                                        s.display_list(ShortcutAction::ToggleFullscreen)
+                                    ),
+                                    "Toggle Fullscreen / Exit Fullscreen".to_string(),
+                                ),
+                                (
+                                    s.display_list(ShortcutAction::RefreshFolder),
+                                    "Refresh active folder".to_string(),
+                                ),
+                                (
+                                    "Swipe Left / Right".to_string(),
+                                    "Next / Previous image (when Fit)".to_string(),
+                                ),
+                                (
+                                    format!(
+                                        "{} / {} / {}",
+                                        s.display_list(ShortcutAction::OpenFolder),
+                                        s.display_list(ShortcutAction::NewTab),
+                                        s.display_list(ShortcutAction::CloseTab),
+                                    ),
+                                    "Open in tab / New tab / Close tab".to_string(),
+                                ),
+                                (
+                                    format!(
+                                        "{} / {}",
+                                        s.display_list(ShortcutAction::CopyFile),
+                                        s.display_list(ShortcutAction::PasteFile),
+                                    ),
+                                    "Copy / Paste active file".to_string(),
+                                ),
+                                (
+                                    s.display_list(ShortcutAction::Export),
+                                    "Toggle Export modal".to_string(),
+                                ),
+                                (
+                                    format!(
+                                        "{} / {}",
+                                        s.display_list(ShortcutAction::OpenInDevelop),
+                                        s.display_list(ShortcutAction::OpenSettings),
+                                    ),
+                                    "Edit in RawSuite: Develop / Settings".to_string(),
+                                ),
+                                (
+                                    s.display_list(ShortcutAction::ToggleHelp),
+                                    "Toggle Keyboard Shortcuts".to_string(),
+                                ),
+                            ];
+                            for (k, d) in rows {
                                 ui.label(RichText::new(k).monospace().strong());
                                 ui.label(d);
                                 ui.end_row();
@@ -316,6 +438,7 @@ impl RawSuitePickApp {
                             for (tab, label) in [
                                 (PrefsTab::Workspace, "Workspace"),
                                 (PrefsTab::ExternalEditors, "External Editors"),
+                                (PrefsTab::Shortcuts, "Shortcuts"),
                                 (PrefsTab::FileAssociations, "File Associations"),
                                 (PrefsTab::Updates, "Updates"),
                             ] {
@@ -671,7 +794,10 @@ impl RawSuitePickApp {
                                         ui.set_width(ui.available_width());
                                         ui.checkbox(
                                             &mut self.auto_advance,
-                                            "Auto-advance to next photo after flagging or rating [A]",
+                                            self.profile.shortcuts.tooltip(
+                                                "Auto-advance to next photo after flagging or rating",
+                                                rawsuite_pick_io::keybindings::ShortcutAction::ToggleAutoAdvance,
+                                            ),
                                         );
                                         ui.label(
                                             RichText::new("Automatically moves selection to the next image after Pick (P), Reject (X), Unmark (U), or Star Rating (1–5).")
@@ -704,7 +830,10 @@ impl RawSuitePickApp {
                                     ui.add_space(6.0);
                                     ui.checkbox(
                                         &mut self.auto_advance,
-                                        "Auto-advance after flagging or rating [A]",
+                                        self.profile.shortcuts.tooltip(
+                                            "Auto-advance after flagging or rating",
+                                            rawsuite_pick_io::keybindings::ShortcutAction::ToggleAutoAdvance,
+                                        ),
                                     );
                                     ui.checkbox(
                                         &mut self.show_focus_point,
@@ -730,7 +859,10 @@ impl RawSuitePickApp {
                                     if ui
                                         .checkbox(
                                             &mut self.full_raw_demosaic,
-                                            "Full 16-bit RAW sensor demosaicing [R]",
+                                            self.profile.shortcuts.tooltip(
+                                                "Full 16-bit RAW sensor demosaicing",
+                                                rawsuite_pick_io::keybindings::ShortcutAction::ToggleFullRaw,
+                                            ),
                                         )
                                         .changed()
                                     {
@@ -828,8 +960,29 @@ impl RawSuitePickApp {
                                     ui.checkbox(&mut self.show_top_toolbar, "Toolbar");
                                     ui.checkbox(&mut self.show_action_dock, "Action dock");
                                     ui.checkbox(&mut self.show_folder_tree, "Folders tree");
-                                    ui.checkbox(&mut self.show_filmstrip, "Filmstrip [B]");
-                                    ui.checkbox(&mut self.show_inspector, "Inspector [I]");
+                                    ui.checkbox(
+                                        &mut self.show_filmstrip,
+                                        self.profile.shortcuts.tooltip(
+                                            "Filmstrip",
+                                            rawsuite_pick_io::keybindings::ShortcutAction::ToggleFilmstrip,
+                                        ),
+                                    );
+                                    ui.checkbox(
+                                        &mut self.show_inspector,
+                                        self.profile.shortcuts.tooltip(
+                                            "Inspector",
+                                            rawsuite_pick_io::keybindings::ShortcutAction::ToggleInspector,
+                                        ),
+                                    );
+                                }
+                                PrefsTab::Shortcuts => {
+                                    if shortcuts_ui::render_shortcuts_tab(
+                                        ui,
+                                        &mut self.profile.shortcuts,
+                                        &mut self.shortcut_settings,
+                                    ) {
+                                        self.profile_dirty = true;
+                                    }
                                 }
                                 PrefsTab::FileAssociations => {
                                     ui.label(

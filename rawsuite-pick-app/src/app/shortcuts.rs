@@ -22,52 +22,59 @@ impl RawSuitePickApp {
             return;
         }
 
+        if self.shortcut_settings.capturing.is_some() {
+            return;
+        }
+
         if ctx.egui_wants_keyboard_input() {
             return;
         }
 
+        use rawsuite_pick_io::keybindings::ShortcutAction;
         let input = ctx.input(|i| i.clone());
+        let s = self.profile.shortcuts.clone();
+        let s = &s;
 
         #[cfg(windows)]
         if input.events.iter().any(|e| matches!(e, egui::Event::Copy))
-            || (input.modifiers.command && input.key_pressed(egui::Key::C))
+            || shortcuts_ui::action_pressed(s, ShortcutAction::CopyFile, &input)
         {
             self.copy_active_file_to_clipboard();
             return;
         }
-        if input.modifiers.command && !input.modifiers.shift && input.key_pressed(egui::Key::V) {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::PasteFile, &input) {
             if let Some(folder) = self.tab().folder.clone() {
                 self.paste_file_to_folder(&folder, ctx);
             }
             return;
         }
-        if input.modifiers.command && input.key_pressed(egui::Key::O) {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::OpenFolder, &input) {
             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                 self.open_folder_in_active_tab(folder, ctx.clone());
             }
             return;
         }
-        if input.modifiers.command && input.key_pressed(egui::Key::T) {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::NewTab, &input) {
             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                 self.open_folder_tab(folder, true, ctx.clone());
             }
             return;
         }
-        if input.modifiers.command && input.key_pressed(egui::Key::W) {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::CloseTab, &input) {
             self.close_tab(self.active_tab_idx);
             return;
         }
-        if input.modifiers.command && input.modifiers.shift && input.key_pressed(egui::Key::E) {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::Export, &input) {
             self.show_export_modal = !self.show_export_modal;
             return;
         }
-        if input.modifiers.command && input.key_pressed(egui::Key::E) {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::OpenInDevelop, &input) {
             if let Some(sel) = self.tab().selected_entry().cloned() {
                 self.launch_rawsuite_develop(&sel.path);
             }
             return;
         }
-        if input.modifiers.command && input.key_pressed(egui::Key::Comma) {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::OpenSettings, &input) {
             self.show_preferences_modal = !self.show_preferences_modal;
             return;
         }
@@ -81,7 +88,7 @@ impl RawSuitePickApp {
             return;
         }
 
-        if input.key_pressed(egui::Key::F5) {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::RefreshFolder, &input) {
             if let Some(folder) = self.tab().folder.clone() {
                 let idx = self.active_tab_idx;
                 self.flush_tab_session(idx);
@@ -89,12 +96,10 @@ impl RawSuitePickApp {
             }
             return;
         }
-        if input.key_pressed(egui::Key::F1)
-            || (input.key_pressed(egui::Key::Slash) && input.modifiers.shift)
-        {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleHelp, &input) {
             self.show_help_modal = !self.show_help_modal;
         }
-        if input.key_pressed(egui::Key::F11) {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleFullscreen, &input) {
             self.set_fullscreen(ctx, !self.is_fullscreen);
         }
         if input.key_pressed(egui::Key::Escape) {
@@ -107,26 +112,28 @@ impl RawSuitePickApp {
             }
         }
 
-        if input.key_pressed(egui::Key::ArrowRight) && input.modifiers.shift {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::NextImageExtend, &input) {
             self.step_selection_extending(1);
-        } else if input.key_pressed(egui::Key::ArrowLeft) && input.modifiers.shift {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::PrevImageExtend, &input) {
             self.step_selection_extending(-1);
-        } else if input.key_pressed(egui::Key::ArrowRight) || input.key_pressed(egui::Key::Space) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::NextImage, &input) {
             self.step_selection(1);
-        } else if input.key_pressed(egui::Key::ArrowLeft) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::PrevImage, &input) {
             self.step_selection(-1);
-        } else if input.key_pressed(egui::Key::Home) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::FirstImage, &input) {
             self.select_pos(0, false);
-        } else if input.key_pressed(egui::Key::End) && !self.tab().visible_indices.is_empty() {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::LastImage, &input)
+            && !self.tab().visible_indices.is_empty()
+        {
             let last = self.tab().visible_indices.len() - 1;
             self.select_pos(last, false);
-        } else if input.key_pressed(egui::Key::PageDown) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::JumpForward10, &input) {
             self.step_selection(10);
-        } else if input.key_pressed(egui::Key::PageUp) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::JumpBack10, &input) {
             self.step_selection(-10);
         }
 
-        if input.modifiers.command && input.key_pressed(egui::Key::A) {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::SelectAll, &input) {
             self.tab_mut().select_all_visible();
             let n = self.tab().selected_paths.len();
             if n > 0 {
@@ -140,151 +147,143 @@ impl RawSuitePickApp {
             self.tab_mut().clear_multi_selection_to_current();
         }
 
-        if input.key_pressed(egui::Key::P) {
-            if input.modifiers.shift {
-                if self
-                    .tab()
-                    .selected_entry()
-                    .is_some_and(|e| e.flag == CullFlag::Picked)
-                {
-                    self.set_current_flag(CullFlag::Unmarked);
-                }
-            } else {
-                self.set_current_flag(CullFlag::Picked);
+        if shortcuts_ui::action_pressed(s, ShortcutAction::Unpick, &input) {
+            if self
+                .tab()
+                .selected_entry()
+                .is_some_and(|e| e.flag == CullFlag::Picked)
+            {
+                self.set_current_flag(CullFlag::Unmarked);
             }
-        } else if input.key_pressed(egui::Key::X) {
-            if input.modifiers.shift {
-                if self
-                    .tab()
-                    .selected_entry()
-                    .is_some_and(|e| e.flag == CullFlag::Rejected)
-                {
-                    self.set_current_flag(CullFlag::Unmarked);
-                }
-            } else {
-                self.set_current_flag(CullFlag::Rejected);
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::Pick, &input) {
+            self.set_current_flag(CullFlag::Picked);
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::Unreject, &input) {
+            if self
+                .tab()
+                .selected_entry()
+                .is_some_and(|e| e.flag == CullFlag::Rejected)
+            {
+                self.set_current_flag(CullFlag::Unmarked);
             }
-        } else if input.key_pressed(egui::Key::U) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::Reject, &input) {
+            self.set_current_flag(CullFlag::Rejected);
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::Unmark, &input) {
             self.set_current_flag(CullFlag::Unmarked);
         }
 
-        if input.key_pressed(egui::Key::Num0) {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::Rate0, &input) {
             self.set_current_rating(0);
-        } else if input.key_pressed(egui::Key::Num1) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::Rate1, &input) {
             self.set_current_rating(1);
-        } else if input.key_pressed(egui::Key::Num2) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::Rate2, &input) {
             self.set_current_rating(2);
-        } else if input.key_pressed(egui::Key::Num3) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::Rate3, &input) {
             self.set_current_rating(3);
-        } else if input.key_pressed(egui::Key::Num4) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::Rate4, &input) {
             self.set_current_rating(4);
-        } else if input.key_pressed(egui::Key::Num5) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::Rate5, &input) {
             self.set_current_rating(5);
         }
 
-        if input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace) {
-            if input.modifiers.command && input.modifiers.shift {
-                self.request_trash_modal(TrashBatchKind::PickedFlagged);
-            } else if input.modifiers.command && input.modifiers.alt {
-                self.request_trash_modal(TrashBatchKind::Unmarked);
-            } else if input.modifiers.command {
-                self.request_trash_modal(TrashBatchKind::Rejected);
-            } else {
-                self.request_trash_modal(TrashBatchKind::CurrentOnly);
-            }
+        if shortcuts_ui::action_pressed(s, ShortcutAction::TrashPicked, &input) {
+            self.request_trash_modal(TrashBatchKind::PickedFlagged);
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::TrashUnmarked, &input) {
+            self.request_trash_modal(TrashBatchKind::Unmarked);
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::TrashRejected, &input) {
+            self.request_trash_modal(TrashBatchKind::Rejected);
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::TrashCurrent, &input) {
+            self.request_trash_modal(TrashBatchKind::CurrentOnly);
         }
 
-        if input.key_pressed(egui::Key::G) {
+        if shortcuts_ui::action_pressed(s, ShortcutAction::ViewGrid, &input) {
             self.view_mode = if self.view_mode == ViewMode::Grid {
                 ViewMode::Loupe
             } else {
                 ViewMode::Grid
             };
-        } else if input.key_pressed(egui::Key::E) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::ViewLoupe, &input) {
             self.view_mode = ViewMode::Loupe;
-        } else if input.key_pressed(egui::Key::C) && !input.modifiers.command {
-            if input.modifiers.shift {
-                if let Some(sel) = self.tab().selected_entry().cloned() {
-                    self.pin_compare_image(sel.path, sel.exif.focus_point);
-                    self.set_toast(format!("Pinned {} for Compare", sel.file_name), false);
-                }
-            } else {
-                if self.pinned_compare_path.is_none()
-                    && let Some(sel) = self.tab().selected_entry().cloned() {
-                        self.pin_compare_image(sel.path, sel.exif.focus_point);
-                    }
-                self.view_mode = if self.view_mode == ViewMode::Compare {
-                    ViewMode::Loupe
-                } else {
-                    ViewMode::Compare
-                };
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::PinCompare, &input) {
+            if let Some(sel) = self.tab().selected_entry().cloned() {
+                self.pin_compare_image(sel.path, sel.exif.focus_point);
+                self.set_toast(format!("Pinned {} for Compare", sel.file_name), false);
             }
-        } else if input.key_pressed(egui::Key::S) && !input.modifiers.command {
-            if input.modifiers.shift {
-                if let Some(sel) = self.tab().selected_entry().cloned() {
-                    if self.add_multi_compare_pin(sel.path, sel.exif.focus_point) {
-                        self.set_toast(
-                            format!(
-                                "Pinned {} to Multi-Compare ({}/{})",
-                                sel.file_name,
-                                self.multi_compare_pins.len(),
-                                MAX_MULTI_COMPARE
-                            ),
-                            false,
-                        );
-                    } else if self.multi_compare_pins.len() >= MAX_MULTI_COMPARE {
-                        self.set_toast(
-                            format!("Multi-Compare is full (max {MAX_MULTI_COMPARE} images)"),
-                            true,
-                        );
-                    } else {
-                        self.set_toast(
-                            format!("{} is already in Multi-Compare", sel.file_name),
-                            false,
-                        );
-                    }
-                }
-            } else {
-                if self.open_multi_compare_from_selection() {
-                    return;
-                }
-                if self.multi_compare_pins.is_empty()
-                    && let Some(sel) = self.tab().selected_entry().cloned() {
-                        self.add_multi_compare_pin(sel.path, sel.exif.focus_point);
-                    }
-                self.view_mode = if self.view_mode == ViewMode::MultiCompare {
-                    ViewMode::Loupe
-                } else {
-                    ViewMode::MultiCompare
-                };
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::ViewCompare, &input) {
+            if self.pinned_compare_path.is_none()
+                && let Some(sel) = self.tab().selected_entry().cloned()
+            {
+                self.pin_compare_image(sel.path, sel.exif.focus_point);
             }
-        } else if input.key_pressed(egui::Key::Z) {
+            self.view_mode = if self.view_mode == ViewMode::Compare {
+                ViewMode::Loupe
+            } else {
+                ViewMode::Compare
+            };
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::PinMultiCompare, &input) {
+            if let Some(sel) = self.tab().selected_entry().cloned() {
+                if self.add_multi_compare_pin(sel.path, sel.exif.focus_point) {
+                    self.set_toast(
+                        format!(
+                            "Pinned {} to Multi-Compare ({}/{})",
+                            sel.file_name,
+                            self.multi_compare_pins.len(),
+                            MAX_MULTI_COMPARE
+                        ),
+                        false,
+                    );
+                } else if self.multi_compare_pins.len() >= MAX_MULTI_COMPARE {
+                    self.set_toast(
+                        format!("Multi-Compare is full (max {MAX_MULTI_COMPARE} images)"),
+                        true,
+                    );
+                } else {
+                    self.set_toast(
+                        format!("{} is already in Multi-Compare", sel.file_name),
+                        false,
+                    );
+                }
+            }
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::ViewMultiCompare, &input) {
+            if self.open_multi_compare_from_selection() {
+                return;
+            }
+            if self.multi_compare_pins.is_empty()
+                && let Some(sel) = self.tab().selected_entry().cloned()
+            {
+                self.add_multi_compare_pin(sel.path, sel.exif.focus_point);
+            }
+            self.view_mode = if self.view_mode == ViewMode::MultiCompare {
+                ViewMode::Loupe
+            } else {
+                ViewMode::MultiCompare
+            };
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleZoom, &input) {
             self.toggle_100_percent_zoom(viewport_size);
-        } else if input.key_pressed(egui::Key::F) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::FitScreen, &input) {
             self.reset_viewport_zoom();
             self.trigger_current_decode();
-        } else if input.key_pressed(egui::Key::R) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleFullRaw, &input) {
             self.full_raw_demosaic = !self.full_raw_demosaic;
             self.trigger_current_decode();
-        } else if input.key_pressed(egui::Key::K) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleFocusPeaking, &input) {
             self.inspection.focus_peaking = !self.inspection.focus_peaking;
-        } else if input.key_pressed(egui::Key::J) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleClipping, &input) {
             self.inspection.show_clipping = !self.inspection.show_clipping;
-        } else if input.key_pressed(egui::Key::I) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleInspector, &input) {
             if self.is_fullscreen {
                 self.fullscreen_panels.inspector.open = !self.fullscreen_panels.inspector.open;
                 self.profile_dirty = true;
             } else {
                 self.show_inspector = !self.show_inspector;
             }
-        } else if input.key_pressed(egui::Key::B) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleFilmstrip, &input) {
             if self.is_fullscreen {
                 self.fullscreen_panels.filmstrip.open = !self.fullscreen_panels.filmstrip.open;
                 self.profile_dirty = true;
             } else {
                 self.show_filmstrip = !self.show_filmstrip;
             }
-        } else if input.key_pressed(egui::Key::A) {
+        } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleAutoAdvance, &input) {
             self.auto_advance = !self.auto_advance;
         }
     }

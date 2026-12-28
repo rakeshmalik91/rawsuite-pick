@@ -160,7 +160,10 @@ impl RawSuitePickApp {
                                         .min_size(Vec2::new(22.0, 18.0))
                                         .corner_radius(CornerRadius::same(4)),
                                     )
-                                    .on_hover_text("Close tab (Ctrl+W)")
+                                    .on_hover_text(self.profile.shortcuts.tooltip(
+                                        "Close tab",
+                                        rawsuite_pick_io::keybindings::ShortcutAction::CloseTab,
+                                    ))
                                     .clicked()
                             {
                                 close_req = Some(idx);
@@ -181,7 +184,10 @@ impl RawSuitePickApp {
                     .min_size(Vec2::new(52.0, 20.0))
                     .corner_radius(CornerRadius::same(4)),
                 )
-                .on_hover_text("Open folder in new tab (Ctrl+T)")
+                .on_hover_text(self.profile.shortcuts.tooltip(
+                    "Open folder in new tab",
+                    rawsuite_pick_io::keybindings::ShortcutAction::NewTab,
+                ))
                 .clicked()
             {
                 add_tab_req = true;
@@ -227,7 +233,10 @@ impl RawSuitePickApp {
 
             if ui
                 .button(self.icons.image("folder_open", 18.0, Color32::WHITE))
-                .on_hover_text("Open folder in active tab (Ctrl+O)")
+                .on_hover_text(self.profile.shortcuts.tooltip(
+                    "Open folder in active tab",
+                    rawsuite_pick_io::keybindings::ShortcutAction::OpenFolder,
+                ))
                 .clicked()
             {
                 open_folder_clicked = true;
@@ -251,7 +260,10 @@ impl RawSuitePickApp {
                     self.view_mode == ViewMode::Loupe,
                     self.icons.image("loupe", 18.0, Color32::WHITE),
                 )
-                .on_hover_text("Loupe view [E]")
+                .on_hover_text(self.profile.shortcuts.tooltip(
+                    "Loupe view",
+                    rawsuite_pick_io::keybindings::ShortcutAction::ViewLoupe,
+                ))
                 .clicked()
             {
                 self.view_mode = ViewMode::Loupe;
@@ -261,7 +273,10 @@ impl RawSuitePickApp {
                     self.view_mode == ViewMode::Grid,
                     self.icons.image("grid", 18.0, Color32::WHITE),
                 )
-                .on_hover_text("Grid view [G]")
+                .on_hover_text(self.profile.shortcuts.tooltip(
+                    "Grid view",
+                    rawsuite_pick_io::keybindings::ShortcutAction::ViewGrid,
+                ))
                 .clicked()
             {
                 self.view_mode = ViewMode::Grid;
@@ -271,7 +286,10 @@ impl RawSuitePickApp {
                     self.view_mode == ViewMode::Compare,
                     self.icons.image("compare", 18.0, Color32::WHITE),
                 )
-                .on_hover_text("2-Up Compare view [C]")
+                .on_hover_text(self.profile.shortcuts.tooltip(
+                    "2-Up Compare view",
+                    rawsuite_pick_io::keybindings::ShortcutAction::ViewCompare,
+                ))
                 .clicked()
                 && self.pinned_compare_path.is_none()
                 && let Some(sel) = self.tab().selected_entry().cloned()
@@ -284,7 +302,10 @@ impl RawSuitePickApp {
                     self.view_mode == ViewMode::MultiCompare,
                     self.icons.image("multi_compare", 18.0, Color32::WHITE),
                 )
-                .on_hover_text("Multi-Slider Compare view (up to 5) [S]")
+                .on_hover_text(self.profile.shortcuts.tooltip(
+                    "Multi-Slider Compare view (up to 5)",
+                    rawsuite_pick_io::keybindings::ShortcutAction::ViewMultiCompare,
+                ))
                 .clicked()
             {
                 if !self.open_multi_compare_from_selection() {
@@ -469,7 +490,10 @@ impl RawSuitePickApp {
 
                 if ui
                     .toggle_value(&mut self.full_raw_demosaic, "RAW")
-                    .on_hover_text("Full 16-bit RAW sensor demosaicing [R]")
+                    .on_hover_text(self.profile.shortcuts.tooltip(
+                        "Full 16-bit RAW sensor demosaicing",
+                        rawsuite_pick_io::keybindings::ShortcutAction::ToggleFullRaw,
+                    ))
                     .changed()
                 {
                     raw_toggled = true;
@@ -479,7 +503,10 @@ impl RawSuitePickApp {
                         peak_on,
                         (self.icons.image("focus_peak", 14.0, tint(peak_on)), ""),
                     )
-                    .on_hover_text("GPU Sobel Focus Peaking overlay [K]")
+                    .on_hover_text(self.profile.shortcuts.tooltip(
+                        "GPU Sobel Focus Peaking overlay",
+                        rawsuite_pick_io::keybindings::ShortcutAction::ToggleFocusPeaking,
+                    ))
                     .clicked()
                 {
                     self.inspection.focus_peaking = !self.inspection.focus_peaking;
@@ -489,7 +516,10 @@ impl RawSuitePickApp {
                         clip_on,
                         (self.icons.image("warning", 14.0, tint(clip_on)), ""),
                     )
-                    .on_hover_text("Highlight & Shadow clipping overlay [J]")
+                    .on_hover_text(self.profile.shortcuts.tooltip(
+                        "Highlight & Shadow clipping overlay",
+                        rawsuite_pick_io::keybindings::ShortcutAction::ToggleClipping,
+                    ))
                     .clicked()
                 {
                     self.inspection.show_clipping = !self.inspection.show_clipping;
@@ -531,14 +561,20 @@ impl RawSuitePickApp {
                         strip_on,
                         (self.icons.image("filmstrip", 14.0, tint(strip_on)), ""),
                     )
-                    .on_hover_text("Toggle bottom filmstrip [B]")
+                    .on_hover_text(self.profile.shortcuts.tooltip(
+                        "Toggle bottom filmstrip",
+                        rawsuite_pick_io::keybindings::ShortcutAction::ToggleFilmstrip,
+                    ))
                     .clicked()
                 {
                     self.show_filmstrip = !self.show_filmstrip;
                 }
                 if ui
                     .selectable_label(info_on, (self.icons.image("info", 14.0, tint(info_on)), ""))
-                    .on_hover_text("Toggle right inspector panel [I]")
+                    .on_hover_text(self.profile.shortcuts.tooltip(
+                        "Toggle right inspector panel",
+                        rawsuite_pick_io::keybindings::ShortcutAction::ToggleInspector,
+                    ))
                     .clicked()
                 {
                     self.show_inspector = !self.show_inspector;
@@ -551,7 +587,10 @@ impl RawSuitePickApp {
                             "",
                         ),
                     )
-                    .on_hover_text("Toggle Fullscreen [F11]")
+                    .on_hover_text(self.profile.shortcuts.tooltip(
+                        "Toggle Fullscreen",
+                        rawsuite_pick_io::keybindings::ShortcutAction::ToggleFullscreen,
+                    ))
                     .clicked()
                 {
                     self.set_fullscreen(ctx, !self.is_fullscreen);
@@ -617,7 +656,10 @@ impl RawSuitePickApp {
                             RichText::new(" Help"),
                         ),
                     )
-                    .on_hover_text("Keyboard shortcuts (F1)")
+                    .on_hover_text(self.profile.shortcuts.tooltip(
+                        "Keyboard shortcuts",
+                        rawsuite_pick_io::keybindings::ShortcutAction::ToggleHelp,
+                    ))
                     .clicked()
                 {
                     self.show_help_modal = !self.show_help_modal;
@@ -630,7 +672,10 @@ impl RawSuitePickApp {
                             RichText::new(" Settings"),
                         ),
                     )
-                    .on_hover_text("Settings (Ctrl+,)")
+                    .on_hover_text(self.profile.shortcuts.tooltip(
+                        "Settings",
+                        rawsuite_pick_io::keybindings::ShortcutAction::OpenSettings,
+                    ))
                     .clicked()
                 {
                     self.show_preferences_modal = !self.show_preferences_modal;

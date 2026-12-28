@@ -87,12 +87,13 @@ impl RawSuitePickApp {
                                 )
                                 .on_hover_text("RawSuite: Pick");
                             }
+                            use rawsuite_pick_io::keybindings::ShortcutAction;
                             let fit_tip = if self.fit_mode {
-                                "100% [Z]"
+                                self.profile.shortcuts.tooltip("100%", ShortcutAction::ToggleZoom)
                             } else {
-                                "Fit [F]"
+                                self.profile.shortcuts.tooltip("Fit", ShortcutAction::FitScreen)
                             };
-                            if icon_button(ui, &self.icons, "maximize", fit_tip, true, self.fit_mode).clicked() {
+                            if icon_button(ui, &self.icons, "maximize", &fit_tip, true, self.fit_mode).clicked() {
                                 if self.fit_mode {
                                     self.toggle_100_percent_zoom(self.last_viewport_size);
                                 } else {
@@ -101,13 +102,16 @@ impl RawSuitePickApp {
                                 }
                             }
 
-                            if icon_button(ui, &self.icons, "loupe", "Loupe [E]", true, self.view_mode == ViewMode::Loupe).clicked() {
+                            let loupe_tip = self.profile.shortcuts.tooltip("Loupe", ShortcutAction::ViewLoupe);
+                            if icon_button(ui, &self.icons, "loupe", &loupe_tip, true, self.view_mode == ViewMode::Loupe).clicked() {
                                 self.view_mode = ViewMode::Loupe;
                             }
-                            if icon_button(ui, &self.icons, "grid", "Grid [G]", true, self.view_mode == ViewMode::Grid).clicked() {
+                            let grid_tip = self.profile.shortcuts.tooltip("Grid", ShortcutAction::ViewGrid);
+                            if icon_button(ui, &self.icons, "grid", &grid_tip, true, self.view_mode == ViewMode::Grid).clicked() {
                                 self.view_mode = ViewMode::Grid;
                             }
-                            if icon_button(ui, &self.icons, "compare", "Compare [C]", true, self.view_mode == ViewMode::Compare).clicked() {
+                            let cmp_tip = self.profile.shortcuts.tooltip("Compare", ShortcutAction::ViewCompare);
+                            if icon_button(ui, &self.icons, "compare", &cmp_tip, true, self.view_mode == ViewMode::Compare).clicked() {
                                 if self.pinned_compare_path.is_none()
                                     && let Some(selected) = self.tab().selected_entry().cloned() {
                                         self.pin_compare_image(
@@ -117,11 +121,12 @@ impl RawSuitePickApp {
                                     }
                                 self.view_mode = ViewMode::Compare;
                             }
+                            let multi_tip = self.profile.shortcuts.tooltip("Multi-Compare", ShortcutAction::ViewMultiCompare);
                             if icon_button(
                                 ui,
                                 &self.icons,
                                 "multi_compare",
-                                "Multi-Compare [S]",
+                                &multi_tip,
                                 true,
                                 self.view_mode == ViewMode::MultiCompare,
                             )
@@ -153,18 +158,20 @@ impl RawSuitePickApp {
                                 "Folders",
                                 &mut self.fullscreen_panels.folders.open,
                             );
+                            let insp_tip = self.profile.shortcuts.tooltip("Inspector", ShortcutAction::ToggleInspector);
                             panel_icon_button(
                                 ui,
                                 &self.icons,
                                 "info",
-                                "Inspector [I]",
+                                &insp_tip,
                                 &mut self.fullscreen_panels.inspector.open,
                             );
+                            let film_tip = self.profile.shortcuts.tooltip("Filmstrip", ShortcutAction::ToggleFilmstrip);
                             panel_icon_button(
                                 ui,
                                 &self.icons,
                                 "filmstrip",
-                                "Filmstrip [B]",
+                                &film_tip,
                                 &mut self.fullscreen_panels.filmstrip.open,
                             );
                             panel_icon_button(
@@ -285,9 +292,13 @@ impl RawSuitePickApp {
                             .fill(prev_fill)
                             .corner_radius(CornerRadius::same(10))
                             .min_size(Vec2::new(58.0, 58.0));
+                            let prev_tip = self.profile.shortcuts.tooltip(
+                                "Previous",
+                                rawsuite_pick_io::keybindings::ShortcutAction::PrevImage,
+                            );
                             if ui
                                 .add_enabled(prev_enabled, prev_button)
-                                .on_hover_text("Previous [←]")
+                                .on_hover_text(&prev_tip)
                                 .clicked()
                             {
                                 self.step_selection(-1);
@@ -302,24 +313,36 @@ impl RawSuitePickApp {
                                 .unwrap_or(CullFlag::Unmarked);
                             let rating = selected.as_ref().map(|entry| entry.rating).unwrap_or(0);
 
+                            let pick_tip = self.profile.shortcuts.tooltip(
+                                "Pick",
+                                rawsuite_pick_io::keybindings::ShortcutAction::Pick,
+                            );
+                            let clear_tip = self.profile.shortcuts.tooltip(
+                                "Clear",
+                                rawsuite_pick_io::keybindings::ShortcutAction::Unmark,
+                            );
+                            let rej_tip = self.profile.shortcuts.tooltip(
+                                "Reject",
+                                rawsuite_pick_io::keybindings::ShortcutAction::Reject,
+                            );
                             for (icon, value, color, tip) in [
                                 (
                                     "check",
                                     CullFlag::Picked,
                                     Color32::from_rgb(16, 185, 129),
-                                    "Pick [P]",
+                                    pick_tip.as_str(),
                                 ),
                                 (
                                     "circle",
                                     CullFlag::Unmarked,
                                     Color32::from_rgb(71, 85, 105),
-                                    "Clear [U]",
+                                    clear_tip.as_str(),
                                 ),
                                 (
                                     "x",
                                     CullFlag::Rejected,
                                     Color32::from_rgb(220, 38, 38),
-                                    "Reject [X]",
+                                    rej_tip.as_str(),
                                 ),
                             ] {
                                 let selected = flag == value;
@@ -426,9 +449,10 @@ impl RawSuitePickApp {
                                         "File format is not supported by RawSuite: Develop",
                                     )
                                 } else {
-                                    resp.on_hover_text(
-                                        "Open selected photo in RawSuite: Develop [Ctrl+E]",
-                                    )
+                                    resp.on_hover_text(self.profile.shortcuts.tooltip(
+                                        "Open selected photo in RawSuite: Develop",
+                                        rawsuite_pick_io::keybindings::ShortcutAction::OpenInDevelop,
+                                    ))
                                 };
                                 if resp.clicked()
                                     && let Some(entry) = selected.as_ref()
@@ -437,11 +461,15 @@ impl RawSuitePickApp {
                                 }
                             }
                             ui.separator();
+                            let next_tip = self.profile.shortcuts.tooltip(
+                                "Next",
+                                rawsuite_pick_io::keybindings::ShortcutAction::NextImage,
+                            );
                             if icon_button(
                                 ui,
                                 &self.icons,
                                 "arrow_right",
-                                "Next [→]",
+                                &next_tip,
                                 selected_pos + 1 < visible_len,
                                 false,
                             )

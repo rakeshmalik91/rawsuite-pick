@@ -205,6 +205,9 @@ pub struct UserProfile {
     /// **Recent folders** lists destinations browsed to by that action.
     #[serde(default)]
     pub recent_copy_folders: Vec<PathBuf>,
+    /// Customizable multi-binding keyboard shortcuts (missing entries use defaults).
+    #[serde(default)]
+    pub shortcuts: crate::keybindings::ShortcutMap,
 }
 
 impl Default for UserProfile {
@@ -257,6 +260,7 @@ impl Default for UserProfile {
             associated_extensions: None,
             recent_move_folders: Vec::new(),
             recent_copy_folders: Vec::new(),
+            shortcuts: crate::keybindings::ShortcutMap::default(),
         }
     }
 }
