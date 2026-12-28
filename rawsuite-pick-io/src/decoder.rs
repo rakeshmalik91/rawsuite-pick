@@ -349,6 +349,7 @@ pub fn decode_main_image_with_scale(
 }
 
 /// Decodes an image file (RAW or standard) into an oriented RGBA8 buffer bounded by `max_edge`.
+#[allow(clippy::too_many_arguments)]
 fn decode_to_rgba_bounded(
     path: &Path,
     max_edge: u32,

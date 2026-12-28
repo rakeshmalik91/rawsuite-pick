@@ -343,7 +343,7 @@ fn build_cam_to_srgb_matrix(raw_image: &rawler::RawImage) -> ([f32; 4], [f32; 4]
     let srgb_to_xyz = [
         [0.4124564f32, 0.3575761, 0.1804375],
         [0.2126729, 0.7151522, 0.0721750],
-        [0.0193339, 0.1191920, 0.9503041],
+        [0.0193339, 0.119_192, 0.9503041],
     ];
     // srgb_to_cam = xyz_to_cam * srgb_to_xyz
     let mut s2c = [[0.0f32; 3]; 3];

@@ -1210,6 +1210,87 @@ fn icon_button(
     resp.on_hover_text(tooltip)
 }
 
+fn compute_circular_button_positions(count: usize, radius: f32) -> Vec<[f32; 2]> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let start_angle = -std::f32::consts::FRAC_PI_2;
+    let step = std::f32::consts::TAU / count as f32;
+    (0..count)
+        .map(|i| {
+            let angle = start_angle + step * i as f32;
+            [angle.cos() * radius, angle.sin() * radius]
+        })
+        .collect()
+}
+
+fn radial_wedge_index(
+    center: Pos2,
+    pointer: Pos2,
+    inner_r: f32,
+    outer_r: f32,
+    count: usize,
+) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let v = pointer - center;
+    let dist = v.length();
+    if dist < inner_r || dist > outer_r {
+        return None;
+    }
+    let step = std::f32::consts::TAU / count as f32;
+    let start_base = -std::f32::consts::FRAC_PI_2 - step * 0.5;
+    let rel = (v.y.atan2(v.x) - start_base).rem_euclid(std::f32::consts::TAU);
+    Some(((rel / step).floor() as usize).min(count - 1))
+}
+
+fn draw_annular_wedge(
+    painter: &egui::Painter,
+    center: Pos2,
+    inner_r: f32,
+    outer_r: f32,
+    start_angle: f32,
+    end_angle: f32,
+    fill: Color32,
+) {
+    let segs = ((end_angle - start_angle).abs() / 0.08).ceil().max(4.0) as usize;
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=segs {
+        let t = i as f32 / segs as f32;
+        let a = start_angle + (end_angle - start_angle) * t;
+        let dir = Vec2::new(a.cos(), a.sin());
+        mesh.colored_vertex(center + dir * inner_r, fill);
+        mesh.colored_vertex(center + dir * outer_r, fill);
+        if i > 0 {
+            let b = (i as u32 - 1) * 2;
+            mesh.add_triangle(b, b + 1, b + 2);
+            mesh.add_triangle(b + 1, b + 3, b + 2);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn draw_outer_arc(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    start_angle: f32,
+    end_angle: f32,
+    width: f32,
+    color: Color32,
+) {
+    let segs = ((end_angle - start_angle).abs() / 0.08).ceil().max(4.0) as usize;
+    let pts: Vec<Pos2> = (0..=segs)
+        .map(|i| {
+            let t = i as f32 / segs as f32;
+            let a = start_angle + (end_angle - start_angle) * t;
+            center + Vec2::new(a.cos(), a.sin()) * radius
+        })
+        .collect();
+    painter.add(egui::Shape::line(pts, Stroke::new(width, color)));
+}
+
 #[cfg(test)]
 mod tests {
 use super::*;
@@ -1333,85 +1414,4 @@ use super::*;
         assert_eq!(radial_wedge_index(c, Pos2::new(100.0, 180.0), 40.0, 110.0, 4), Some(2));
         assert_eq!(radial_wedge_index(c, Pos2::new(20.0, 100.0), 40.0, 110.0, 4), Some(3));
     }
-}
-
-fn compute_circular_button_positions(count: usize, radius: f32) -> Vec<[f32; 2]> {
-    if count == 0 {
-        return Vec::new();
-    }
-    let start_angle = -std::f32::consts::FRAC_PI_2;
-    let step = std::f32::consts::TAU / count as f32;
-    (0..count)
-        .map(|i| {
-            let angle = start_angle + step * i as f32;
-            [angle.cos() * radius, angle.sin() * radius]
-        })
-        .collect()
-}
-
-fn radial_wedge_index(
-    center: Pos2,
-    pointer: Pos2,
-    inner_r: f32,
-    outer_r: f32,
-    count: usize,
-) -> Option<usize> {
-    if count == 0 {
-        return None;
-    }
-    let v = pointer - center;
-    let dist = v.length();
-    if dist < inner_r || dist > outer_r {
-        return None;
-    }
-    let step = std::f32::consts::TAU / count as f32;
-    let start_base = -std::f32::consts::FRAC_PI_2 - step * 0.5;
-    let rel = (v.y.atan2(v.x) - start_base).rem_euclid(std::f32::consts::TAU);
-    Some(((rel / step).floor() as usize).min(count - 1))
-}
-
-fn draw_annular_wedge(
-    painter: &egui::Painter,
-    center: Pos2,
-    inner_r: f32,
-    outer_r: f32,
-    start_angle: f32,
-    end_angle: f32,
-    fill: Color32,
-) {
-    let segs = ((end_angle - start_angle).abs() / 0.08).ceil().max(4.0) as usize;
-    let mut mesh = egui::Mesh::default();
-    for i in 0..=segs {
-        let t = i as f32 / segs as f32;
-        let a = start_angle + (end_angle - start_angle) * t;
-        let dir = Vec2::new(a.cos(), a.sin());
-        mesh.colored_vertex(center + dir * inner_r, fill);
-        mesh.colored_vertex(center + dir * outer_r, fill);
-        if i > 0 {
-            let b = (i as u32 - 1) * 2;
-            mesh.add_triangle(b, b + 1, b + 2);
-            mesh.add_triangle(b + 1, b + 3, b + 2);
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
-}
-
-fn draw_outer_arc(
-    painter: &egui::Painter,
-    center: Pos2,
-    radius: f32,
-    start_angle: f32,
-    end_angle: f32,
-    width: f32,
-    color: Color32,
-) {
-    let segs = ((end_angle - start_angle).abs() / 0.08).ceil().max(4.0) as usize;
-    let pts: Vec<Pos2> = (0..=segs)
-        .map(|i| {
-            let t = i as f32 / segs as f32;
-            let a = start_angle + (end_angle - start_angle) * t;
-            center + Vec2::new(a.cos(), a.sin()) * radius
-        })
-        .collect();
-    painter.add(egui::Shape::line(pts, Stroke::new(width, color)));
 }

@@ -111,7 +111,7 @@ pub fn decode_procreate_bytes(bytes: &[u8]) -> Result<DynamicImage, String> {
 
     // Procreate stores premultiplied RGBA; un-premultiply so colors and
     // transparency render identically to procreate_to_jpg.py.
-    for px in canvas.as_mut().chunks_exact_mut(4) {
+    for px in canvas.as_mut().as_chunks_mut::<4>().0 {
         let a = px[3];
         if a > 0 && a < 255 {
             let af = a as f32 / 255.0;
@@ -574,8 +574,10 @@ fn parse_document_archive(data: &[u8]) -> Result<ProcreateMeta, String> {
                     return Err("bplist00 truncated utf16 string".to_string());
                 }
                 let units: Vec<u16> = data[pos..pos + byte_len]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[b0, b1]| u16::from_be_bytes([b0, b1]))
                     .collect();
                 PlistVal::String(String::from_utf16_lossy(&units))
             }

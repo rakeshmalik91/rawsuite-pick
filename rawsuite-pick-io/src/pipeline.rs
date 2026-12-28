@@ -74,7 +74,8 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
         let keys: Vec<K> = self
             .lru
             .iter()
-            .filter_map(|(k, _)| predicate(k).then(|| k.clone()))
+            .filter(|(k, _)| predicate(k))
+            .map(|(k, _)| k.clone())
             .collect();
         for key in keys {
             self.pop(&key);

@@ -451,10 +451,7 @@ mod tests {
     fn encode_png(w: u32, h: u32, px: &[u8; 3]) -> Vec<u8> {
         let mut raw = Vec::with_capacity((h as usize) * (1 + w as usize * 3));
         for _ in 0..h {
-            raw.push(0); // filter byte per row
-            for _ in 0..w {
-                raw.extend_from_slice(px);
-            }
+            raw.extend(std::iter::once(0u8).chain((0..w).flat_map(|_| *px)));
         }
         let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         enc.write_all(&raw).unwrap();
