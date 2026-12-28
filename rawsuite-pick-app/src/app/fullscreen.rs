@@ -434,20 +434,26 @@ impl RawSuitePickApp {
         let icon_r = (inner_r + outer_r) * 0.5;
         let hub_size = hub_r * 2.0;
 
-        let default_center = Pos2::new(screen.left() + 80.0, screen.top() + 80.0);
+        let default_center = Pos2::new(screen.left() + outer_r + 24.0, screen.top() + outer_r + 24.0);
+        let clamp_margin = outer_r + 8.0;
+        let clamp_center = |p: Pos2| -> Pos2 {
+            Pos2::new(
+                p.x.clamp(
+                    screen.left() + clamp_margin,
+                    (screen.right() - clamp_margin).max(screen.left() + clamp_margin),
+                ),
+                p.y.clamp(
+                    screen.top() + clamp_margin,
+                    (screen.bottom() - clamp_margin).max(screen.top() + clamp_margin),
+                ),
+            )
+        };
         let mut center = self
             .fullscreen_panels
             .controls_pos
             .map(|[x, y]| Pos2::new(x + hub_r, y + hub_r))
             .unwrap_or(default_center);
-        center.x = center.x.clamp(
-            screen.left() + hub_r + 8.0,
-            (screen.right() - hub_r - 8.0).max(screen.left() + hub_r + 8.0),
-        );
-        center.y = center.y.clamp(
-            screen.top() + hub_r + 8.0,
-            (screen.bottom() - hub_r - 8.0).max(screen.top() + hub_r + 8.0),
-        );
+        center = clamp_center(center);
 
         let mut pinned = ctx.data(|d| d.get_temp::<bool>(pinned_id).unwrap_or(false));
         let mut hover_open = ctx.data(|d| d.get_temp::<bool>(hover_open_id).unwrap_or(false));
@@ -465,16 +471,8 @@ impl RawSuitePickApp {
         if dragging_hub {
             if pointer_down {
                 if let Some(p) = pointer_pos {
-                    let new_cx = (p.x + grab_offset.x).clamp(
-                        screen.left() + hub_r + 8.0,
-                        (screen.right() - hub_r - 8.0).max(screen.left() + hub_r + 8.0),
-                    );
-                    let new_cy = (p.y + grab_offset.y).clamp(
-                        screen.top() + hub_r + 8.0,
-                        (screen.bottom() - hub_r - 8.0).max(screen.top() + hub_r + 8.0),
-                    );
-                    center = Pos2::new(new_cx, new_cy);
-                    let new_pos = [new_cx - hub_r, new_cy - hub_r];
+                    center = clamp_center(p + grab_offset);
+                    let new_pos = [center.x - hub_r, center.y - hub_r];
                     if self.fullscreen_panels.controls_pos != Some(new_pos) {
                         self.fullscreen_panels.controls_pos = Some(new_pos);
                         self.profile_dirty = true;
@@ -488,31 +486,18 @@ impl RawSuitePickApp {
         let dist_from_center = pointer_pos.map(|p| p.distance(center));
         let was_open = pinned || hover_open;
 
-        let dial_center = Pos2::new(
-            center.x.clamp(
-                screen.left() + outer_r + 8.0,
-                (screen.right() - outer_r - 8.0).max(screen.left() + outer_r + 8.0),
-            ),
-            center.y.clamp(
-                screen.top() + outer_r + 8.0,
-                (screen.bottom() - outer_r - 8.0).max(screen.top() + outer_r + 8.0),
-            ),
-        );
-        let active_center = if was_open { dial_center } else { center };
-        let dist_active = pointer_pos.map(|p| p.distance(active_center));
-
         if !dragging_hub {
             if !was_open {
                 if dist_from_center.is_some_and(|d| d <= hub_r + 2.0) {
                     hover_open = true;
                 }
-            } else if dist_active.is_none_or(|d| d > outer_r + 12.0) {
+            } else if dist_from_center.is_none_or(|d| d > outer_r + 12.0) {
                 hover_open = false;
             }
         }
 
         let is_open = !dragging_hub && (pinned || hover_open);
-        let render_center = if is_open { dial_center } else { center };
+        let render_center = center;
         let area_r = if is_open { outer_r + 6.0 } else { hub_r + 4.0 };
         let area_rect = Rect::from_center_size(render_center, Vec2::splat(area_r * 2.0));
 
