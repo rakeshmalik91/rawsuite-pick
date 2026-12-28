@@ -317,7 +317,11 @@ impl ImagePipeline {
 
         {
             let (m_lock, _) = &*self.main_queue;
-            m_lock.lock().pending.clear();
+            let mut m_state = m_lock.lock();
+            m_state.pending.clear();
+            for flag in m_state.in_flight.values() {
+                flag.store(true, Ordering::Relaxed);
+            }
         }
 
         if let Some(prev) = self.current_cancel.lock().take() {
@@ -340,7 +344,11 @@ impl ImagePipeline {
         }
         self.active_generation.fetch_add(1, Ordering::Relaxed);
         let (lock, _) = &*self.main_queue;
-        lock.lock().pending.clear();
+        let mut state = lock.lock();
+        state.pending.clear();
+        for flag in state.in_flight.values() {
+            flag.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Evicts cached references for a trashed or closed-tab file path.
@@ -425,21 +433,32 @@ impl ImagePipeline {
         max_gpu_dim: u32,
         preview_cap: u32,
     ) -> u64 {
-        if let Some(prev) = self.current_cancel.lock().take() {
-            prev.store(true, Ordering::Relaxed);
+        let prefetch_tier = if tier == DecodeTier::FullRaw {
+            DecodeTier::Preview
+        } else {
+            tier
+        };
+
+        // Keep in-flight decodes alive for the new current selection and its lookahead
+        // neighbors so rapid navigation/rejection never cancels work we immediately need.
+        let mut wanted: HashSet<(PathBuf, DecodeTier)> = HashSet::with_capacity(lookahead.len() + 1);
+        wanted.insert((current.clone(), tier));
+        for path in &lookahead {
+            wanted.insert((path.clone(), prefetch_tier));
         }
-        if let Some(prev) = self.lookahead_cancel.lock().take() {
-            prev.store(true, Ordering::Relaxed);
-        }
+
         let generation_id = self.active_generation.fetch_add(1, Ordering::Relaxed) + 1;
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        let lookahead_flag = Arc::new(AtomicBool::new(false));
-        *self.current_cancel.lock() = Some(Arc::clone(&cancel_flag));
-        *self.lookahead_cancel.lock() = Some(Arc::clone(&lookahead_flag));
 
         let (lock, cvar) = &*self.main_queue;
         let mut state = lock.lock();
         state.pending.clear();
+
+        // Cancel only in-flight tasks that are no longer wanted.
+        for (key, flag) in &state.in_flight {
+            if !wanted.contains(key) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
 
         let mc = self.main_cache.read();
         let current_in_flight = state
@@ -447,6 +466,8 @@ impl ImagePipeline {
             .get(&(current.clone(), tier))
             .is_some_and(|flag| !flag.load(Ordering::Relaxed));
         if !mc.contains(&(current.clone(), tier)) && !current_in_flight {
+            let cancel_flag = Arc::new(AtomicBool::new(false));
+            *self.current_cancel.lock() = Some(Arc::clone(&cancel_flag));
             state.pending.push_back(MainTask {
                 generation: generation_id,
                 priority: 0,
@@ -454,15 +475,10 @@ impl ImagePipeline {
                 tier,
                 max_gpu_dim,
                 preview_cap,
-                cancel_flag: Arc::clone(&cancel_flag),
+                cancel_flag,
             });
         }
 
-        let prefetch_tier = if tier == DecodeTier::FullRaw {
-            DecodeTier::Preview
-        } else {
-            tier
-        };
         for (idx, path) in lookahead.into_iter().enumerate() {
             let prefetch_in_flight = state
                 .in_flight
@@ -478,7 +494,7 @@ impl ImagePipeline {
                 tier: prefetch_tier,
                 max_gpu_dim,
                 preview_cap,
-                cancel_flag: Arc::clone(&lookahead_flag),
+                cancel_flag: Arc::new(AtomicBool::new(false)),
             });
         }
 

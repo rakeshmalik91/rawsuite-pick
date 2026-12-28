@@ -294,6 +294,12 @@ pub fn decode_main_image(
     };
     let full_raw = tier == DecodeTier::FullRaw;
     let require_full_res_raw = tier == DecodeTier::FullRes;
+    // Use the smaller embedded quick-look JPEG (e.g. Sony 1616x1080) for fast fit-view
+    // previews during rapid navigation/culling; reserve full-size JpgFromRaw for FullRes zoom.
+    let raw_target = match tier {
+        DecodeTier::Preview => EmbeddedJpegTarget::FastThumb,
+        _ => EmbeddedJpegTarget::Largest,
+    };
 
     let (rgba, src_w, src_h, source_kind) = decode_to_rgba_bounded(
         path,
@@ -301,7 +307,7 @@ pub fn decode_main_image(
         full_raw,
         require_full_res_raw,
         false,
-        EmbeddedJpegTarget::Largest,
+        raw_target,
         cancel_flag,
     )?;
 

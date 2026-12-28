@@ -3076,10 +3076,10 @@ impl RawSuitePickApp {
         let tab = self.tab();
         let len = tab.visible_indices.len();
         if len > 1 {
-            let offsets: [isize; 5] = if tab.nav_direction >= 0 {
-                [1, 2, -1, 3, 4]
+            let offsets: [isize; 7] = if tab.nav_direction >= 0 {
+                [1, 2, 3, -1, 4, 5, -2]
             } else {
-                [-1, -2, 1, -3, -4]
+                [-1, -2, -3, 1, -4, -5, 2]
             };
             for off in offsets {
                 let target = tab.selected_visible_pos as isize + off;

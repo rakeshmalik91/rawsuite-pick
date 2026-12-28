@@ -11,8 +11,8 @@ RawSuite: Pick separates thumbnail generation, screen-fit preview decoding, full
 
 Reading an entire 70 MB `.ARW` file or decoding a 60 MP `JpgFromRaw` just for a 320 px thumbnail wastes huge I/O and RAM. Instead, `extract_embedded_jpeg` reads **only the first 256 KB header** (`HEADER_PROBE_BYTES`), collects all TIFF IFD/SubIFD/RAF candidate JPEG offsets, and seeks directly (`SeekFrom::Start` + `read_exact`) to the exact bytes needed:
 
-- **`EmbeddedJpegTarget::FastThumb`**: Selects the smallest embedded preview `>= 48 KB` (for Sony 61 MP `.ARW` files, this hits the `1616 × 1080` ~150–600 KB `IFD0` preview instead of the 12 MB `9504 × 6336` JPEG — **>20× less disk I/O and >30× faster decode**).
-- **`EmbeddedJpegTarget::Largest`**: Selects the largest embedded JPEG (e.g., Sony's full `9504 × 6336` `JpgFromRaw`) for razor-sharp `Preview` (3200 px) and `1:1` (`FullRes`) inspection, still skipping ~60 MB of raw sensor payload via targeted seek.
+- **`EmbeddedJpegTarget::FastThumb`**: Selects the smallest embedded preview `>= 48 KB` (for Sony 61 MP `.ARW` files, this hits the `1616 × 1080` ~150–600 KB `IFD0` preview instead of the 12 MB `9504 × 6336` JPEG — **>20× less disk I/O and >30× faster decode**). Used for both thumbnails and fit-view `DecodeTier::Preview` so rapid navigation and culling stay snappy.
+- **`EmbeddedJpegTarget::Largest`**: Selects the largest embedded JPEG (e.g., Sony's full `9504 × 6336` `JpgFromRaw`) for razor-sharp `1:1` (`FullRes`) inspection, still skipping ~60 MB of raw sensor payload via targeted seek.
 - **CR3 / Stream Fallback**: Scans up to a bounded 24 MB prefix if no TIFF/RAF IFD tag is present.
 - **`rawler` Full RAW Demosaic**: Used when no embedded JPEG exists or when the user enables **Full RAW (`R`)**.
 
@@ -30,3 +30,4 @@ Thumbnails are cached under `%LOCALAPPDATA%\rawsuite-pick\cache\thumbs\` as `<bl
 
 - `scan_folder_fast` traverses directories and collects `ImageEntry` file metadata in tens of milliseconds even on 5,000+ photo shoots.
 - `sc-exif-bg` then hydrates EXIF metadata in background batches of 40 using **bounded 256 KB header reads** (`file.take(262_144)`), avoiding full-file memory maps while keeping UI and preview workers completely uncontended.
+- **Selective Lookahead Cancellation**: `ImagePipeline::request_selection` tracks a per-task `cancel_flag` and cancels only in-flight decodes that fall outside the new `{current} ∪ lookahead` window (7 directional neighbors: `[+1, +2, +3, -1, +4, +5, -2]` forward, mirrored backward), so rapid navigation or rejection never kills work for the image you are moving to.

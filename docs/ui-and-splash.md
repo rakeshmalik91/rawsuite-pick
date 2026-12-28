@@ -49,13 +49,15 @@ On launch (unless `--no-splash` is passed), `RawSuitePickApp::render_splash_over
 | `Delete` / `Backspace` | Move current image to OS Recycle Bin (with confirmation) |
 | `E` / `G` / `C` | Loupe / Grid / 2-Up Compare view |
 | `Shift + C` | Pin current image as Compare A |
-| `Z` / Double-click / `F` | Toggle `1:1` (100%) zoom / Fit to screen |
+| `Z` / Double-click | Toggle `1:1` (100%) zoom (Fit to screen is unbound by default) |
 | Two-finger pinch | Zoom around the pinch center in Loupe and Compare views |
 | `R` | Toggle Full RAW sensor demosaicing |
 | `K` / `J` | Toggle GPU Focus Peaking / Highlight & Shadow Clipping |
-| `I` / `A` | Toggle Inspector / Auto-Advance |
-| `F11` / `Esc` | Enter fullscreen / exit fullscreen |
+| `I` / `Shift + F` / `A` | Toggle Inspector / Filmstrip / Auto-Advance |
+| `F` / `F11` / `Esc` | Enter fullscreen / exit fullscreen |
 | `F1` / `?` | Toggle keyboard shortcut modal |
 | Settings → Workspace | Enable horizontal swipe navigation (off by default), fullscreen floating panel opacity |
+| Settings → Fullscreen Controls | Choose radial dial (default) or horizontal list, and customize visible buttons |
+| Settings → Shortcuts | Customize single or multiple bindings per action (updates tooltips, menus, and Help modal live) |
 | Settings → File Associations | Explorer folder context menu & per-extension Windows file associations |
 | Settings → Updates | Startup update check toggle & manual check/install |
