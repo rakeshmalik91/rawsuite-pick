@@ -259,32 +259,88 @@ impl RawSuitePickApp {
             };
         } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleZoom, &input) {
             self.toggle_100_percent_zoom(viewport_size);
+            self.set_toast(
+                if self.fit_mode {
+                    "Zoom: Fit"
+                } else {
+                    "Zoom: 1:1 (100%)"
+                },
+                false,
+            );
         } else if shortcuts_ui::action_pressed(s, ShortcutAction::FitScreen, &input) {
             self.reset_viewport_zoom();
             self.trigger_current_decode();
+            self.set_toast("Zoom: Fit", false);
         } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleFullRaw, &input) {
-            self.full_raw_demosaic = !self.full_raw_demosaic;
-            self.trigger_current_decode();
+            self.toggle_raw_view_mode();
+            self.set_toast(
+                format!("RAW Mode: {}", self.profile.raw_view_mode.label()),
+                false,
+            );
         } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleFocusPeaking, &input) {
             self.inspection.focus_peaking = !self.inspection.focus_peaking;
+            self.set_toast(
+                if self.inspection.focus_peaking {
+                    "Focus Peaking: On"
+                } else {
+                    "Focus Peaking: Off"
+                },
+                false,
+            );
         } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleClipping, &input) {
             self.inspection.show_clipping = !self.inspection.show_clipping;
+            self.set_toast(
+                if self.inspection.show_clipping {
+                    "Clipping Warning: On"
+                } else {
+                    "Clipping Warning: Off"
+                },
+                false,
+            );
         } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleInspector, &input) {
-            if self.is_fullscreen {
+            let shown = if self.is_fullscreen {
                 self.fullscreen_panels.inspector.open = !self.fullscreen_panels.inspector.open;
                 self.profile_dirty = true;
+                self.fullscreen_panels.inspector.open
             } else {
                 self.show_inspector = !self.show_inspector;
-            }
+                self.show_inspector
+            };
+            self.set_toast(
+                if shown {
+                    "Inspector: Shown"
+                } else {
+                    "Inspector: Hidden"
+                },
+                false,
+            );
         } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleFilmstrip, &input) {
-            if self.is_fullscreen {
+            let shown = if self.is_fullscreen {
                 self.fullscreen_panels.filmstrip.open = !self.fullscreen_panels.filmstrip.open;
                 self.profile_dirty = true;
+                self.fullscreen_panels.filmstrip.open
             } else {
                 self.show_filmstrip = !self.show_filmstrip;
-            }
+                self.show_filmstrip
+            };
+            self.set_toast(
+                if shown {
+                    "Filmstrip: Shown"
+                } else {
+                    "Filmstrip: Hidden"
+                },
+                false,
+            );
         } else if shortcuts_ui::action_pressed(s, ShortcutAction::ToggleAutoAdvance, &input) {
             self.auto_advance = !self.auto_advance;
+            self.set_toast(
+                if self.auto_advance {
+                    "Auto-Advance: On"
+                } else {
+                    "Auto-Advance: Off"
+                },
+                false,
+            );
         }
     }
 

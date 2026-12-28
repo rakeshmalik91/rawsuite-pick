@@ -68,6 +68,66 @@ pub enum ThumbDoubleClickTarget {
     LoupeView,
 }
 
+/// Controls how RAW files are decoded for main-viewport viewing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RawViewMode {
+    /// Fast embedded quick-look JPEG (e.g. Sony 1616x1080 IFD0 preview).
+    #[default]
+    QuickLook,
+    /// 25% of full sensor resolution via RAW demosaic.
+    Raw25,
+    /// 50% of full sensor resolution via RAW demosaic.
+    Raw50,
+    /// 75% of full sensor resolution via RAW demosaic.
+    Raw75,
+    /// 100% full 16-bit RAW sensor demosaic.
+    Raw100,
+}
+
+impl RawViewMode {
+    pub const ALL: &'static [Self] = &[
+        Self::QuickLook,
+        Self::Raw25,
+        Self::Raw50,
+        Self::Raw75,
+        Self::Raw100,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::QuickLook => "Quick Look",
+            Self::Raw25 => "RAW 25%",
+            Self::Raw50 => "RAW 50%",
+            Self::Raw75 => "RAW 75%",
+            Self::Raw100 => "RAW 100%",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::QuickLook => "Quick",
+            Self::Raw25 => "RAW 25%",
+            Self::Raw50 => "RAW 50%",
+            Self::Raw75 => "RAW 75%",
+            Self::Raw100 => "RAW 100%",
+        }
+    }
+
+    pub fn is_raw(self) -> bool {
+        !matches!(self, Self::QuickLook)
+    }
+
+    pub fn scale_pct(self) -> u8 {
+        match self {
+            Self::QuickLook => 0,
+            Self::Raw25 => 25,
+            Self::Raw50 => 50,
+            Self::Raw75 => 75,
+            Self::Raw100 => 100,
+        }
+    }
+}
+
 /// Persisted open state, position, and size of a single floating fullscreen panel.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
@@ -329,6 +389,9 @@ pub struct UserProfile {
     /// Layout and visible buttons for the floating fullscreen Controls panel.
     #[serde(default)]
     pub fullscreen_controls: FullscreenControlsConfig,
+    /// Persisted RAW viewport decoding mode (Quick Look vs RAW 25%/50%/75%/100%).
+    #[serde(default)]
+    pub raw_view_mode: RawViewMode,
 }
 
 impl Default for UserProfile {
@@ -383,6 +446,7 @@ impl Default for UserProfile {
             recent_copy_folders: Vec::new(),
             shortcuts: crate::keybindings::ShortcutMap::default(),
             fullscreen_controls: FullscreenControlsConfig::default(),
+            raw_view_mode: RawViewMode::default(),
         }
     }
 }

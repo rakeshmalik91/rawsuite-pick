@@ -49,6 +49,7 @@ pub fn decode_thumbnail(
             path,
             max_edge,
             false,
+            100,
             false,
             true,
             EmbeddedJpegTarget::FastThumb,
@@ -282,6 +283,17 @@ pub fn decode_main_image(
     preview_cap: u32,
     cancel_flag: Option<&Arc<AtomicBool>>,
 ) -> Result<DecodedFrame, String> {
+    decode_main_image_with_scale(path, tier, max_gpu_dim, preview_cap, 100, cancel_flag)
+}
+
+pub fn decode_main_image_with_scale(
+    path: &Path,
+    tier: DecodeTier,
+    max_gpu_dim: u32,
+    preview_cap: u32,
+    raw_scale_pct: u8,
+    cancel_flag: Option<&Arc<AtomicBool>>,
+) -> Result<DecodedFrame, String> {
     let start = Instant::now();
     if cancel_flag.is_some_and(|c| c.load(Ordering::Relaxed)) {
         return Err("Cancelled".to_string());
@@ -305,6 +317,7 @@ pub fn decode_main_image(
         path,
         target_cap,
         full_raw,
+        raw_scale_pct,
         require_full_res_raw,
         false,
         raw_target,
@@ -340,6 +353,7 @@ fn decode_to_rgba_bounded(
     path: &Path,
     max_edge: u32,
     full_raw: bool,
+    raw_scale_pct: u8,
     require_full_res_raw: bool,
     fast_resize: bool,
     raw_target: EmbeddedJpegTarget,
@@ -381,11 +395,57 @@ fn decode_to_rgba_bounded(
                 (oriented, ow, oh, note.to_string())
             }
         } else {
-            let (dyn_img, orient, note) = decode_via_rawler(path, true)?;
-            let (orig_w, orig_h) = dyn_img.dimensions();
-            let oriented = apply_orientation_rgba(dyn_img.into_rgba8(), orient);
-            let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
-            (oriented, ow, oh, note.to_string())
+            let pct = raw_scale_pct.clamp(1, 100);
+            if pct < 100 {
+                // For sub-100% RAW preview steps, decode the camera's embedded JPEG via SIMD
+                // instead of paying the full 100% rawler sensor demosaic cost only to downsample.
+                let target = if pct <= 25 {
+                    EmbeddedJpegTarget::FastThumb
+                } else {
+                    EmbeddedJpegTarget::Largest
+                };
+                if let Some((rgba, orig_w, orig_h, orient, note)) =
+                    extract_embedded_jpeg(path, target).and_then(|preview| {
+                        decode_jpeg_bytes_rgba(&preview.jpeg_bytes, cancel_flag)
+                            .ok()
+                            .map(|(rgba, w, h)| {
+                                (rgba, w, h, preview.orientation, preview.source_note)
+                            })
+                    })
+                {
+                    let oriented = apply_orientation_rgba(rgba, orient);
+                    let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
+                    let src_long = ow.max(oh) as f64;
+                    let dst_long = (src_long * (pct as f64 / 100.0)).round().max(1.0);
+                    let resized = if target == EmbeddedJpegTarget::Largest
+                        && (orig_w.max(orig_h) as f64) > dst_long
+                    {
+                        let scale = dst_long / orig_w.max(orig_h) as f64;
+                        let dst_w = ((ow as f64 * scale).round() as u32).max(1);
+                        let dst_h = ((oh as f64 * scale).round() as u32).max(1);
+                        simd_resize_rgba(oriented, dst_w, dst_h, false)?
+                    } else {
+                        oriented
+                    };
+                    (resized, ow, oh, format!("{note} ({pct}%)"))
+                } else {
+                    let (dyn_img, orient, note) = decode_via_rawler(path, true)?;
+                    let (orig_w, orig_h) = dyn_img.dimensions();
+                    let oriented = apply_orientation_rgba(dyn_img.into_rgba8(), orient);
+                    let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
+                    let scale = pct as f64 / 100.0;
+                    let dst_w = ((ow as f64 * scale).round() as u32).max(1);
+                    let dst_h = ((oh as f64 * scale).round() as u32).max(1);
+                    let resized = simd_resize_rgba(oriented, dst_w, dst_h, false)?;
+                    (resized, ow, oh, format!("{note} ({pct}%)"))
+                }
+            } else {
+                let (dyn_img, orient, note) = decode_via_rawler(path, true)?;
+                let (orig_w, orig_h) = dyn_img.dimensions();
+                let oriented = apply_orientation_rgba(dyn_img.into_rgba8(), orient);
+                let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
+                (oriented, ow, oh, note.to_string())
+            }
         }
     } else if ext == "jpg" || ext == "jpeg" {
         if fast_resize
@@ -1347,5 +1407,39 @@ mod tests {
         assert!(try_read_disk_thumb(&dir, "tiny", &src_path, Instant::now()).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "Manual RAW view mode benchmark on DSC00706.ARW"]
+    fn bench_dsc00706_raw_view_modes() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../resources/test-images/DSC00706.ARW");
+        assert!(path.is_file(), "missing {}", path.display());
+
+        let t = Instant::now();
+        let f_quick = decode_main_image_with_scale(&path, DecodeTier::Preview, 8192, 3200, 0, None).unwrap();
+        let ms_quick = t.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "Quick Look (FastThumb): {}x{} (src {}x{}) in {:.1} ms [{}]",
+            f_quick.width, f_quick.height, f_quick.source_width, f_quick.source_height, ms_quick, f_quick.source_kind
+        );
+
+        let t = Instant::now();
+        let f_largest = decode_main_image_with_scale(&path, DecodeTier::FullRes, 8192, 3200, 100, None).unwrap();
+        let ms_largest = t.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "Embedded Largest (FullRes): {}x{} (src {}x{}) in {:.1} ms [{}]",
+            f_largest.width, f_largest.height, f_largest.source_width, f_largest.source_height, ms_largest, f_largest.source_kind
+        );
+
+        for pct in [25u8, 50, 75, 100] {
+            let t = Instant::now();
+            let f = decode_main_image_with_scale(&path, DecodeTier::FullRaw, 8192, 3200, pct, None).unwrap();
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "RAW {pct}%: {}x{} (src {}x{}) in {:.1} ms [{}]",
+                f.width, f.height, f.source_width, f.source_height, ms, f.source_kind
+            );
+        }
     }
 }

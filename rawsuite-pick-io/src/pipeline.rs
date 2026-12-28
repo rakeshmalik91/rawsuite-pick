@@ -2,7 +2,7 @@
 //! thumbnail priority queue, generation-cancelled main decoding, directional lookahead
 //! prefetching, heavy-decode concurrency gating, and lazy background EXIF hydration.
 
-use crate::decoder::{decode_main_image, decode_thumbnail};
+use crate::decoder::{decode_main_image_with_scale, decode_thumbnail};
 use crate::scanner::extract_exif_summary;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use lru::LruCache;
@@ -13,7 +13,7 @@ use std::hash::Hash;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 /// Hard RAM cap for decoded 320px thumbnails (256 MB ≈ ~950 RGBA thumbnails; disk cache reloads evicted ones in <1 ms).
 pub const MAX_THUMB_RAM_BYTES: usize = 256 * 1024 * 1024;
@@ -67,6 +67,17 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
     pub fn pop(&mut self, key: &K) {
         if let Some(removed) = self.lru.pop(key) {
             self.current_bytes = self.current_bytes.saturating_sub(removed.byte_size());
+        }
+    }
+
+    pub fn remove_where(&mut self, mut predicate: impl FnMut(&K) -> bool) {
+        let keys: Vec<K> = self
+            .lru
+            .iter()
+            .filter_map(|(k, _)| predicate(k).then(|| k.clone()))
+            .collect();
+        for key in keys {
+            self.pop(&key);
         }
     }
 
@@ -181,6 +192,7 @@ pub struct ImagePipeline {
     thumb_bytes_mirror: Arc<AtomicUsize>,
     main_bytes_mirror: Arc<AtomicUsize>,
     active_generation: Arc<AtomicU64>,
+    raw_scale_pct: Arc<AtomicU8>,
     current_cancel: Mutex<Option<Arc<AtomicBool>>>,
     lookahead_cancel: Mutex<Option<Arc<AtomicBool>>>,
     worker_count_total: usize,
@@ -209,6 +221,7 @@ impl ImagePipeline {
         let thumb_bytes_mirror = Arc::new(AtomicUsize::new(0));
         let main_bytes_mirror = Arc::new(AtomicUsize::new(0));
         let active_generation = Arc::new(AtomicU64::new(1));
+        let raw_scale_pct = Arc::new(AtomicU8::new(100));
 
         for worker_id in 0..thumb_threads {
             let queue = Arc::clone(&thumb_queue);
@@ -234,10 +247,13 @@ impl ImagePipeline {
             let mirror = Arc::clone(&main_bytes_mirror);
             let ctx = egui_ctx.clone();
             let gen_ref = Arc::clone(&active_generation);
+            let scale_ref = Arc::clone(&raw_scale_pct);
 
             std::thread::Builder::new()
                 .name(format!("sc-main-{worker_id}"))
-                .spawn(move || Self::main_worker_loop(queue, gate, tx, cache, mirror, ctx, gen_ref))
+                .spawn(move || {
+                    Self::main_worker_loop(queue, gate, tx, cache, mirror, ctx, gen_ref, scale_ref)
+                })
                 .expect("spawn main worker");
         }
 
@@ -263,6 +279,7 @@ impl ImagePipeline {
             thumb_bytes_mirror,
             main_bytes_mirror,
             active_generation,
+            raw_scale_pct,
             current_cancel: Mutex::new(None),
             lookahead_cancel: Mutex::new(None),
             worker_count_total: thumb_threads + main_threads + 1,
@@ -332,6 +349,28 @@ impl ImagePipeline {
         }
         self.active_generation.fetch_add(1, Ordering::Relaxed);
         new_epoch
+    }
+
+    /// Sets the target percentage scale (`25`, `50`, `75`, `100`) used for
+    /// [`DecodeTier::FullRaw`] decodes. If changed, clears cached `FullRaw` frames.
+    pub fn set_raw_scale_pct(&self, pct: u8) {
+        let normalized = if pct == 0 { 100 } else { pct.clamp(1, 100) };
+        let prev = self.raw_scale_pct.swap(normalized, Ordering::Relaxed);
+        if prev != normalized {
+            let mut mc = self.main_cache.write();
+            mc.remove_where(|(_, tier)| *tier == DecodeTier::FullRaw);
+            self.main_bytes_mirror
+                .store(mc.current_bytes(), Ordering::Relaxed);
+            drop(mc);
+            let (lock, _) = &*self.main_queue;
+            let mut state = lock.lock();
+            state.pending.retain(|t| t.tier != DecodeTier::FullRaw);
+            for ((_, tier), flag) in &state.in_flight {
+                if *tier == DecodeTier::FullRaw {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }
+        }
     }
 
     /// Cancels pending and in-flight main-image decodes without resetting thumbnails or EXIF.
@@ -569,6 +608,7 @@ impl ImagePipeline {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn main_worker_loop(
         queue: Arc<(Mutex<MainQueueState>, Condvar)>,
         heavy_gate: Arc<(Mutex<usize>, Condvar)>,
@@ -577,6 +617,7 @@ impl ImagePipeline {
         mirror: Arc<AtomicUsize>,
         ctx: eframe::egui::Context,
         active_generation: Arc<AtomicU64>,
+        raw_scale_pct: Arc<AtomicU8>,
     ) {
         loop {
             let task = {
@@ -614,11 +655,13 @@ impl ImagePipeline {
                         None
                     };
 
-                match decode_main_image(
+                let pct = raw_scale_pct.load(Ordering::Relaxed);
+                match decode_main_image_with_scale(
                     &task.path,
                     task.tier,
                     task.max_gpu_dim,
                     task.preview_cap,
+                    pct,
                     Some(&task.cancel_flag),
                 ) {
                     Ok(frame) => {

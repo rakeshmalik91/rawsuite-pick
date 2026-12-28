@@ -1293,6 +1293,8 @@ impl RawSuitePickApp {
         let grouping_include_ungrouped = profile.grouping_include_ungrouped;
         let export_settings = profile.export_settings.clone();
 
+        let initial_raw_view_mode = profile.raw_view_mode;
+        pipeline.set_raw_scale_pct(initial_raw_view_mode.scale_pct());
         let (dir_tree_tx, dir_tree_rx) = crossbeam_channel::unbounded();
         let (drive_roots_tx, drive_roots_rx) = crossbeam_channel::unbounded();
         let mut app = Self {
@@ -1409,7 +1411,7 @@ impl RawSuitePickApp {
             swipe_triggered: false,
             last_wheel_swipe_at: Instant::now(),
             swipe_navigation_enabled,
-            full_raw_demosaic: false,
+            full_raw_demosaic: initial_raw_view_mode.is_raw(),
             load_full_res_on_zoom,
             inspection: InspectionSettings {
                 checkerboard_alpha: true,
@@ -3102,6 +3104,30 @@ impl RawSuitePickApp {
         );
     }
 
+    fn set_raw_view_mode(&mut self, mode: rawsuite_pick_io::persistence::RawViewMode) {
+        if self.profile.raw_view_mode == mode
+            && self.full_raw_demosaic == mode.is_raw()
+        {
+            return;
+        }
+        self.profile.raw_view_mode = mode;
+        self.full_raw_demosaic = mode.is_raw();
+        self.profile_dirty = true;
+        self.pipeline.set_raw_scale_pct(mode.scale_pct());
+        self.trigger_current_decode();
+    }
+
+    fn toggle_raw_view_mode(&mut self) {
+        use rawsuite_pick_io::persistence::RawViewMode;
+        let all = RawViewMode::ALL;
+        let cur_idx = all
+            .iter()
+            .position(|&m| m == self.profile.raw_view_mode)
+            .unwrap_or(0);
+        let next = all[(cur_idx + 1) % all.len()];
+        self.set_raw_view_mode(next);
+    }
+
     fn restart_video(&mut self) {
         let Some(path) = self.active_video_path.clone() else {
             return;
@@ -4179,6 +4205,7 @@ impl eframe::App for RawSuitePickApp {
         if let Some(toast) = &self.toast {
             if Instant::now() < toast.expires_at {
                 egui::Area::new(egui::Id::unique("toast_banner"))
+                    .order(egui::Order::Tooltip)
                     .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 76.0))
                     .show(&ctx, |ui| {
                         let bg = if toast.is_error {

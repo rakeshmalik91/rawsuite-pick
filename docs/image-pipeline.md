@@ -31,3 +31,22 @@ Thumbnails are cached under `%LOCALAPPDATA%\rawsuite-pick\cache\thumbs\` as `<bl
 - `scan_folder_fast` traverses directories and collects `ImageEntry` file metadata in tens of milliseconds even on 5,000+ photo shoots.
 - `sc-exif-bg` then hydrates EXIF metadata in background batches of 40 using **bounded 256 KB header reads** (`file.take(262_144)`), avoiding full-file memory maps while keeping UI and preview workers completely uncontended.
 - **Selective Lookahead Cancellation**: `ImagePipeline::request_selection` tracks a per-task `cancel_flag` and cancels only in-flight decodes that fall outside the new `{current} ∪ lookahead` window (7 directional neighbors: `[+1, +2, +3, -1, +4, +5, -2]` forward, mirrored backward), so rapid navigation or rejection never kills work for the image you are moving to.
+
+## RAW View Mode Benchmark (`DSC00706.ARW`)
+
+Measured in `--release` mode on `resources/test-images/DSC00706.ARW` (`29.6 MB`, `6240 × 4160` Sony `.ARW`) using the `#[ignore]` test `decoder::tests::bench_dsc00706_raw_view_modes`:
+
+```powershell
+cargo test --release -p rawsuite-pick-io bench_dsc00706_raw_view_modes -- --ignored --nocapture
+```
+
+| Mode | Output | Source | Before (all `rawler` demosaic) | After (SIMD embedded JPEG <100%) | Speedup |
+| :--- | :--- | :--- | ---: | ---: | ---: |
+| **Quick Look** | `1616 × 1080` | `FastThumb` (`IFD0` JPEG) | `8.8 ms` | **`8.2 ms`** | — |
+| **Embedded Largest (`FullRes`)** | `6240 × 4160` | `JpgFromRaw` (seek + SIMD) | `97.2 ms` | **`102.1 ms`** | — |
+| **RAW 25%** | `1616 × 1080` | `FastThumb` (fallback: `rawler`) | `1615.4 ms` | **`8.3 ms`** | **~195× faster** |
+| **RAW 50%** | `3120 × 2080` | `JpgFromRaw` → 50% SIMD resize | `1563.4 ms` | **`118.7 ms`** | **~13× faster** |
+| **RAW 75%** | `4680 × 3120` | `JpgFromRaw` → 75% SIMD resize | `1542.8 ms` | **`140.1 ms`** | **~11× faster** |
+| **RAW 100%** | `6240 × 4160` | Full 16-bit `rawler` demosaic | `1392.5 ms` | **`1609.2 ms`** | — |
+
+Previously, `RAW 25%` was slower than `RAW 100%` because it performed a full 100% `rawler` sensor demosaic and then downsampled the RGBA output. Sub-100% modes now decode the camera's embedded JPEG via `zune_jpeg` SIMD (falling back to `rawler` if no embedded JPEG exists), while `RAW 100%` continues to run true full 16-bit sensor demosaicing.

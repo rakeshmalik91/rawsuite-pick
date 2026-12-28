@@ -951,8 +951,7 @@ impl RawSuitePickApp {
                 }
             }
             FullscreenControlButton::FullRaw => {
-                self.full_raw_demosaic = !self.full_raw_demosaic;
-                self.trigger_current_decode();
+                self.toggle_raw_view_mode();
             }
             FullscreenControlButton::FocusPeaking => {
                 self.inspection.focus_peaking = !self.inspection.focus_peaking;

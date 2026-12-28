@@ -857,17 +857,29 @@ impl RawSuitePickApp {
                                     {
                                         self.trigger_current_decode();
                                     }
-                                    if ui
-                                        .checkbox(
-                                            &mut self.full_raw_demosaic,
+                                    let prev_raw_mode = self.profile.raw_view_mode;
+                                    let mut next_raw_mode = prev_raw_mode;
+                                    ui.horizontal(|ui| {
+                                        ui.label(
                                             self.profile.shortcuts.tooltip(
-                                                "Full 16-bit RAW sensor demosaicing",
+                                                "RAW viewport mode",
                                                 rawsuite_pick_io::keybindings::ShortcutAction::ToggleFullRaw,
                                             ),
-                                        )
-                                        .changed()
-                                    {
-                                        self.trigger_current_decode();
+                                        );
+                                        egui::ComboBox::from_id_salt("settings_raw_view_mode_combo")
+                                            .selected_text(next_raw_mode.label())
+                                            .show_ui(ui, |ui| {
+                                                for &mode in rawsuite_pick_io::persistence::RawViewMode::ALL {
+                                                    ui.selectable_value(
+                                                        &mut next_raw_mode,
+                                                        mode,
+                                                        mode.label(),
+                                                    );
+                                                }
+                                            });
+                                    });
+                                    if next_raw_mode != prev_raw_mode {
+                                        self.set_raw_view_mode(next_raw_mode);
                                     }
                                     ui.add_space(6.0);
                                     let mut opacity_pct =

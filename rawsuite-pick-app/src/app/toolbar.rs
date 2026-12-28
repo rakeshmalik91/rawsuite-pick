@@ -488,14 +488,24 @@ impl RawSuitePickApp {
                 let muted = Color32::from_rgb(140, 150, 160);
                 let tint = |on: bool| if on { Color32::WHITE } else { muted };
 
-                if ui
-                    .toggle_value(&mut self.full_raw_demosaic, "RAW")
-                    .on_hover_text(self.profile.shortcuts.tooltip(
-                        "Full 16-bit RAW sensor demosaicing",
-                        rawsuite_pick_io::keybindings::ShortcutAction::ToggleFullRaw,
-                    ))
-                    .changed()
-                {
+                let current_raw_mode = self.profile.raw_view_mode;
+                let mut next_raw_mode = current_raw_mode;
+                let raw_tip = self.profile.shortcuts.tooltip(
+                    "RAW viewport decoding mode (Quick Look vs sensor demosaic %)",
+                    rawsuite_pick_io::keybindings::ShortcutAction::ToggleFullRaw,
+                );
+                egui::ComboBox::from_id_salt("raw_view_mode_combo")
+                    .width(72.0)
+                    .selected_text(current_raw_mode.short_label())
+                    .show_ui(ui, |ui| {
+                        for &mode in rawsuite_pick_io::persistence::RawViewMode::ALL {
+                            ui.selectable_value(&mut next_raw_mode, mode, mode.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(raw_tip);
+                if next_raw_mode != current_raw_mode {
+                    self.set_raw_view_mode(next_raw_mode);
                     raw_toggled = true;
                 }
                 if ui
