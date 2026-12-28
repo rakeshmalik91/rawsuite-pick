@@ -5,6 +5,13 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=RAWSUITE_VERSION");
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    for rel in ["../.git/HEAD", "../.git/refs/tags", "../.git/packed-refs"] {
+        let p = manifest_dir.join(rel);
+        if p.exists() {
+            println!("cargo:rerun-if-changed={}", p.display());
+        }
+    }
 
     let mut build_version: Option<String> = None;
     if let Ok(ver) = env::var("RAWSUITE_VERSION") {
@@ -39,7 +46,6 @@ fn main() {
         return;
     }
 
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let ico_path = manifest_dir.join("../resources/icons/rawsuite-pick.ico");
     if !ico_path.is_file() {
         return;
