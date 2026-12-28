@@ -6,6 +6,7 @@ license = "MIT"
 
 [dependencies]
 rawsuite-pick-core = { path = "../rawsuite-pick-core" }
+rawsuite-pick-gpu = { path = "../rawsuite-pick-gpu" }
 blake3 = "1.8"
 crossbeam-channel = "0.5"
 directories = "6.0"

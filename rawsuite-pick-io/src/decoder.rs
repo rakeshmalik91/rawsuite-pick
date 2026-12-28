@@ -439,6 +439,13 @@ fn decode_to_rgba_bounded(
                     let resized = simd_resize_rgba(oriented, dst_w, dst_h, false)?;
                     (resized, ow, oh, format!("{note} ({pct}%)"))
                 }
+            } else if let Ok(Some((rgba, orient, note))) =
+                crate::raw_preview::try_gpu_demosaic_rgba(path)
+            {
+                let (orig_w, orig_h) = rgba.dimensions();
+                let oriented = apply_orientation_rgba(rgba, orient);
+                let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
+                (oriented, ow, oh, note.to_string())
             } else {
                 let (dyn_img, orient, note) = decode_via_rawler(path, true)?;
                 let (orig_w, orig_h) = dyn_img.dimensions();
@@ -1440,6 +1447,58 @@ mod tests {
                 "RAW {pct}%: {}x{} (src {}x{}) in {:.1} ms [{}]",
                 f.width, f.height, f.source_width, f.source_height, ms, f.source_kind
             );
+        }
+
+        // Phase breakdown for full RAW 100% (unpack vs CPU demosaic/develop vs DynamicImage convert)
+        let t0 = Instant::now();
+        let raw_source = rawler::rawsource::RawSource::new(&path).unwrap();
+        let decoder = rawler::get_decoder(&raw_source).unwrap();
+        let t_open = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = Instant::now();
+        let raw_image = decoder
+            .raw_image(&raw_source, &rawler::decoders::RawDecodeParams::default(), false)
+            .unwrap();
+        let t_unpack = t1.elapsed().as_secs_f64() * 1000.0;
+
+        let t2 = Instant::now();
+        let intermediate = rawler::imgop::develop::RawDevelop::default()
+            .develop_intermediate(&raw_image)
+            .unwrap();
+        let t_develop = t2.elapsed().as_secs_f64() * 1000.0;
+
+        let t3 = Instant::now();
+        let dyn_img = intermediate.to_dynamic_image().unwrap();
+        let t_convert = t3.elapsed().as_secs_f64() * 1000.0;
+
+        println!(
+            "RAW 100% CPU breakdown: open={:.1} ms, unpack={:.1} ms, develop/demosaic={:.1} ms, to_dynamic_image={:.1} ms (total {:.1} ms, {}x{})",
+            t_open,
+            t_unpack,
+            t_develop,
+            t_convert,
+            t_open + t_unpack + t_develop + t_convert,
+            dyn_img.width(),
+            dyn_img.height()
+        );
+
+        // GPU demosaic warmup + steady-state timing
+        let t_gpu_init = Instant::now();
+        let _ = crate::raw_preview::try_gpu_demosaic_rgba(&path).unwrap();
+        let ms_gpu_cold = t_gpu_init.elapsed().as_secs_f64() * 1000.0;
+        let t_gpu_warm = Instant::now();
+        if let Some((rgba, _, note)) = crate::raw_preview::try_gpu_demosaic_rgba(&path).unwrap() {
+            let ms_gpu_warm = t_gpu_warm.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "RAW 100% GPU: {}x{} cold={:.1} ms, warm={:.1} ms [{}]",
+                rgba.width(),
+                rgba.height(),
+                ms_gpu_cold,
+                ms_gpu_warm,
+                note
+            );
+        } else {
+            println!("RAW 100% GPU: unavailable on this machine");
         }
     }
 }

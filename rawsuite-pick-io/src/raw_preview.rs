@@ -190,6 +190,203 @@ pub fn decode_via_rawler(
     Ok((dyn_img, orientation, "Full RAW Demosaic (rawler)"))
 }
 
+/// Attempts GPU-accelerated Bayer RAW demosaicing via `wgpu` compute shader.
+/// Returns `Ok(Some((rgba, orientation, note)))` on success, `Ok(None)` if the image
+/// is not a supported 16-bit Bayer RAW or no GPU is available, so callers fall back
+/// cleanly to CPU `decode_via_rawler`.
+pub fn try_gpu_demosaic_rgba(
+    path: &Path,
+) -> Result<Option<(image::RgbaImage, Orientation, &'static str)>, String> {
+    let Some(gpu_mutex) = rawsuite_pick_gpu::GpuRawDemosaic::shared() else {
+        return Ok(None);
+    };
+
+    let raw_source = RawSource::new(path).map_err(|e| format!("RawSource open error: {e}"))?;
+    let decoder =
+        rawler::get_decoder(&raw_source).map_err(|e| format!("RAW decoder lookup failed: {e}"))?;
+    let params = RawDecodeParams::default();
+
+    let orientation = decoder
+        .raw_metadata(&raw_source, &params)
+        .ok()
+        .and_then(|m| m.exif.orientation)
+        .map(Orientation::from_u16)
+        .unwrap_or(Orientation::Normal);
+
+    let raw_image = decoder
+        .raw_image(&raw_source, &params, false)
+        .map_err(|e| format!("RAW decode failed: {e}"))?;
+
+    if raw_image.cpp != 1 || raw_image.camera.cfa.width != 2 || raw_image.camera.cfa.height != 2 {
+        return Ok(None);
+    }
+
+    let raw_u16 = match &raw_image.data {
+        rawler::RawImageData::Integer(data) => data,
+        rawler::RawImageData::Float(_) => return Ok(None),
+    };
+
+    let crop = raw_image.crop_area;
+    let (crop_x, crop_y, out_w, out_h) = match crop {
+        Some(rect) => (
+            rect.p.x as u32,
+            rect.p.y as u32,
+            rect.d.w as u32,
+            rect.d.h as u32,
+        ),
+        None => (0, 0, raw_image.width as u32, raw_image.height as u32),
+    };
+    if out_w == 0 || out_h == 0 {
+        return Ok(None);
+    }
+
+    // CFA color index (0=R, 1=G, 2=B) for (even,even), (odd,even), (even,odd), (odd,odd).
+    let cfa_at = |x: usize, y: usize| -> u32 {
+        match raw_image.camera.cfa.color_at(y, x) {
+            0 => 0, // R
+            2 => 2, // B
+            _ => 1, // G
+        }
+    };
+    let cfa = [cfa_at(0, 0), cfa_at(1, 0), cfa_at(0, 1), cfa_at(1, 1)];
+
+    let mut black_level = [0.0f32; 4];
+    let mut inv_range = [1.0f32; 4];
+    let bl = &raw_image.blacklevel;
+    let wl = &raw_image.whitelevel;
+    for phase in 0..4usize {
+        let b = if !bl.levels.is_empty() {
+            let r = bl.levels[phase % bl.levels.len()];
+            if r.d != 0 {
+                r.n as f32 / r.d as f32
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let w = if !wl.0.is_empty() {
+            wl.0[phase % wl.0.len()] as f32
+        } else {
+            16383.0
+        };
+        black_level[phase] = b;
+        inv_range[phase] = 1.0 / (w - b).max(1.0);
+    }
+
+    let g_wb = if raw_image.wb_coeffs[1].is_finite() && raw_image.wb_coeffs[1] > 1e-4 {
+        raw_image.wb_coeffs[1]
+    } else {
+        1.0
+    };
+    let wb_r = if raw_image.wb_coeffs[0].is_finite() && raw_image.wb_coeffs[0] > 1e-4 {
+        raw_image.wb_coeffs[0] / g_wb
+    } else {
+        1.0
+    };
+    let wb_b = if raw_image.wb_coeffs[2].is_finite() && raw_image.wb_coeffs[2] > 1e-4 {
+        raw_image.wb_coeffs[2] / g_wb
+    } else {
+        1.0
+    };
+    let wb_coeffs = [wb_r, 1.0, wb_b, 1.0];
+
+    // Build camera -> sRGB 3x3 matrix from rawler's D65 XYZ->cam matrix (if available).
+    let (ccm0, ccm1, ccm2) = build_cam_to_srgb_matrix(&raw_image);
+
+    let gpu_params = rawsuite_pick_gpu::RawDemosaicParams {
+        raw_width: raw_image.width as u32,
+        raw_height: raw_image.height as u32,
+        crop_x,
+        crop_y,
+        out_width: out_w,
+        out_height: out_h,
+        _pad0: 0,
+        _pad1: 0,
+        cfa,
+        black_level,
+        inv_range,
+        wb_coeffs,
+        ccm0,
+        ccm1,
+        ccm2,
+    };
+
+    let rgba_bytes = gpu_mutex.lock().demosaic_u16(raw_u16, &gpu_params)?;
+    let img = image::RgbaImage::from_raw(out_w, out_h, rgba_bytes)
+        .ok_or_else(|| "Failed to build RgbaImage from GPU output".to_string())?;
+    Ok(Some((img, orientation, "Full RAW Demosaic (GPU wgpu)")))
+}
+
+fn build_cam_to_srgb_matrix(raw_image: &rawler::RawImage) -> ([f32; 4], [f32; 4], [f32; 4]) {
+    let identity = (
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    );
+    let Some(xyz_to_cam) = raw_image
+        .color_matrix
+        .get(&rawler::imgop::xyz::Illuminant::D65)
+        .or_else(|| raw_image.color_matrix.values().next())
+    else {
+        return identity;
+    };
+    if xyz_to_cam.len() < 9 {
+        return identity;
+    }
+    let m = [
+        [xyz_to_cam[0], xyz_to_cam[1], xyz_to_cam[2]],
+        [xyz_to_cam[3], xyz_to_cam[4], xyz_to_cam[5]],
+        [xyz_to_cam[6], xyz_to_cam[7], xyz_to_cam[8]],
+    ];
+    // sRGB -> XYZ D65 matrix
+    let srgb_to_xyz = [
+        [0.4124564f32, 0.3575761, 0.1804375],
+        [0.2126729, 0.7151522, 0.0721750],
+        [0.0193339, 0.1191920, 0.9503041],
+    ];
+    // srgb_to_cam = xyz_to_cam * srgb_to_xyz
+    let mut s2c = [[0.0f32; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            s2c[i][j] =
+                m[i][0] * srgb_to_xyz[0][j] + m[i][1] * srgb_to_xyz[1][j] + m[i][2] * srgb_to_xyz[2][j];
+        }
+    }
+    // Invert 3x3 s2c -> cam_to_srgb
+    let det = s2c[0][0] * (s2c[1][1] * s2c[2][2] - s2c[1][2] * s2c[2][1])
+        - s2c[0][1] * (s2c[1][0] * s2c[2][2] - s2c[1][2] * s2c[2][0])
+        + s2c[0][2] * (s2c[1][0] * s2c[2][1] - s2c[1][1] * s2c[2][0]);
+    if det.abs() < 1e-6 || !det.is_finite() {
+        return identity;
+    }
+    let inv_det = 1.0 / det;
+    let inv = [
+        [
+            (s2c[1][1] * s2c[2][2] - s2c[1][2] * s2c[2][1]) * inv_det,
+            (s2c[0][2] * s2c[2][1] - s2c[0][1] * s2c[2][2]) * inv_det,
+            (s2c[0][1] * s2c[1][2] - s2c[0][2] * s2c[1][1]) * inv_det,
+        ],
+        [
+            (s2c[1][2] * s2c[2][0] - s2c[1][0] * s2c[2][2]) * inv_det,
+            (s2c[0][0] * s2c[2][2] - s2c[0][2] * s2c[2][0]) * inv_det,
+            (s2c[0][2] * s2c[1][0] - s2c[0][0] * s2c[1][2]) * inv_det,
+        ],
+        [
+            (s2c[1][0] * s2c[2][1] - s2c[1][1] * s2c[2][0]) * inv_det,
+            (s2c[0][1] * s2c[2][0] - s2c[0][0] * s2c[2][1]) * inv_det,
+            (s2c[0][0] * s2c[1][1] - s2c[0][1] * s2c[1][0]) * inv_det,
+        ],
+    ];
+    // Normalize rows so neutral gray (1, 1, 1) stays neutral.
+    let norm_row = |row: [f32; 3]| -> [f32; 4] {
+        let sum = row[0] + row[1] + row[2];
+        let s = if sum.abs() > 1e-4 { 1.0 / sum } else { 1.0 };
+        [row[0] * s, row[1] * s, row[2] * s, 0.0]
+    };
+    (norm_row(inv[0]), norm_row(inv[1]), norm_row(inv[2]))
+}
+
 /// Extracts EXIF metadata quickly using ONLY a bounded 256 KB header read (never full-file mmap).
 pub fn read_raw_exif_summary(path: &Path) -> ExifSummary {
     let mut summary = ExifSummary::default();

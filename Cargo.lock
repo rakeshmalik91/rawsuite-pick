@@ -4021,6 +4021,7 @@ dependencies = [
  "parking_lot",
  "rawler",
  "rawsuite-pick-core",
+ "rawsuite-pick-gpu",
  "rayon",
  "resvg",
  "serde",
