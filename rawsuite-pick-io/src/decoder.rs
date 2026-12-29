@@ -1436,9 +1436,46 @@ mod tests {
         let f_largest = decode_main_image_with_scale(&path, DecodeTier::FullRes, 8192, 3200, 100, None).unwrap();
         let ms_largest = t.elapsed().as_secs_f64() * 1000.0;
         println!(
-            "Embedded Largest (FullRes): {}x{} (src {}x{}) in {:.1} ms [{}]",
+            "Embedded Full-Res JPEG (FullRes 100%): {}x{} (src {}x{}) in {:.1} ms [{}]",
             f_largest.width, f_largest.height, f_largest.source_width, f_largest.source_height, ms_largest, f_largest.source_kind
         );
+
+        let t_export = Instant::now();
+        let f_export = decode_for_export(&path, None).unwrap();
+        let ms_export = t_export.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "Embedded Full-Res JPEG (decode_for_export): {}x{} (src {}x{}) in {:.1} ms [{}]",
+            f_export.width, f_export.height, f_export.source_width, f_export.source_height, ms_export, f_export.source_kind
+        );
+
+        if let Some(p_fast) = extract_embedded_jpeg(&path, EmbeddedJpegTarget::FastThumb) {
+            let t_ex = Instant::now();
+            let (rgba, w, h) = decode_jpeg_bytes_rgba(&p_fast.jpeg_bytes, None).unwrap();
+            let ms_dec = t_ex.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "Raw extract+decode FastThumb: {} bytes ({:.1} KB) -> {}x{} in {:.1} ms",
+                p_fast.jpeg_bytes.len(),
+                p_fast.jpeg_bytes.len() as f64 / 1024.0,
+                w,
+                h,
+                ms_dec
+            );
+            drop(rgba);
+        }
+        if let Some(p_full) = extract_embedded_jpeg(&path, EmbeddedJpegTarget::Largest) {
+            let t_ex = Instant::now();
+            let (rgba, w, h) = decode_jpeg_bytes_rgba(&p_full.jpeg_bytes, None).unwrap();
+            let ms_dec = t_ex.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "Raw extract+decode Largest JPEG: {} bytes ({:.2} MB) -> {}x{} in {:.1} ms",
+                p_full.jpeg_bytes.len(),
+                p_full.jpeg_bytes.len() as f64 / (1024.0 * 1024.0),
+                w,
+                h,
+                ms_dec
+            );
+            drop(rgba);
+        }
 
         for pct in [25u8, 50, 75, 100] {
             let t = Instant::now();

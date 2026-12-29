@@ -211,6 +211,7 @@ pub(super) fn paint_focus_point_box(
     );
 }
 
+#[cfg(test)]
 pub(super) fn compute_main_decode_tier(
     full_raw_demosaic: bool,
     load_full_res_on_zoom: bool,

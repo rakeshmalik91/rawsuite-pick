@@ -340,7 +340,7 @@ impl ShortcutAction {
             Self::PinMultiCompare => vec![KeyBinding::shift("S")],
             Self::ToggleZoom => vec![KeyBinding::simple("Z")],
             Self::FitScreen => vec![],
-            Self::ToggleFullRaw => vec![KeyBinding::simple("A"), KeyBinding::simple("R")],
+            Self::ToggleFullRaw => vec![KeyBinding::simple("R")],
             Self::ToggleFocusPeaking => vec![KeyBinding::simple("K")],
             Self::ToggleClipping => vec![KeyBinding::simple("J")],
             Self::ToggleInspector => vec![KeyBinding::simple("I")],

@@ -862,7 +862,7 @@ impl RawSuitePickApp {
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             self.profile.shortcuts.tooltip(
-                                                "RAW viewport mode",
+                                                "RAW navigating mode",
                                                 rawsuite_pick_io::keybindings::ShortcutAction::ToggleFullRaw,
                                             ),
                                         );
@@ -880,6 +880,25 @@ impl RawSuitePickApp {
                                     });
                                     if next_raw_mode != prev_raw_mode {
                                         self.set_raw_view_mode(next_raw_mode);
+                                    }
+                                    let prev_zoom_mode = self.profile.raw_zoom_mode;
+                                    let mut next_zoom_mode = prev_zoom_mode;
+                                    ui.horizontal(|ui| {
+                                        ui.label("RAW on zoom mode");
+                                        egui::ComboBox::from_id_salt("settings_raw_zoom_mode_combo")
+                                            .selected_text(next_zoom_mode.label())
+                                            .show_ui(ui, |ui| {
+                                                for &mode in rawsuite_pick_io::persistence::RawZoomMode::ALL {
+                                                    ui.selectable_value(
+                                                        &mut next_zoom_mode,
+                                                        mode,
+                                                        mode.label(),
+                                                    );
+                                                }
+                                            });
+                                    });
+                                    if next_zoom_mode != prev_zoom_mode {
+                                        self.set_raw_zoom_mode(next_zoom_mode);
                                     }
                                     ui.add_space(6.0);
                                     let mut opacity_pct =

@@ -40,19 +40,19 @@ Measured in `--release` mode on `resources/test-images/DSC00706.ARW` (`29.6 MB`,
 cargo test --release -p rawsuite-pick-io bench_dsc00706_raw_view_modes -- --ignored --nocapture
 ```
 
-| Mode | Output | Source | Before (CPU `rawler` demosaic) | After | Speedup |
-| :--- | :--- | :--- | ---: | ---: | ---: |
-| **Quick Look** | `1616 × 1080` | `FastThumb` (`IFD0` JPEG) | `8.8 ms` | **`8.5 ms`** | — |
-| **Embedded Largest (`FullRes`)** | `6240 × 4160` | `JpgFromRaw` (seek + SIMD) | `97.2 ms` | **`110.3 ms`** | — |
-| **RAW 25%** | `1616 × 1080` | `FastThumb` (fallback: `rawler`) | `1615.4 ms` | **`9.2 ms`** | **~175× faster** |
-| **RAW 50%** | `3120 × 2080` | `JpgFromRaw` → 50% SIMD resize | `1563.4 ms` | **`128.5 ms`** | **~12× faster** |
-| **RAW 75%** | `4680 × 3120` | `JpgFromRaw` → 75% SIMD resize | `1542.8 ms` | **`129.2 ms`** | **~12× faster** |
-| **RAW 100%** (CPU `rawler`) | `6240 × 4160` | Full 16-bit `rawler` demosaic | `1403.6 ms` | — | baseline |
-| **RAW 100%** (GPU `wgpu` warm) | `6240 × 4160` | WGSL Bayer demosaic + CCM + sRGB | `1403.6 ms` | **`80.9 ms`** | **~17.3× faster** |
+| Mode | Output | Source (Byte Size) | Load Time | Notes |
+| :--- | :--- | :--- | ---: | :--- |
+| **Quick Look** | `1616 × 1080` | `FastThumb` (`208.3 KB`) | **`8.9 ms`** | Raw JPEG decode alone: `7.4 ms` |
+| **Embedded Full-Res (`decode_for_export`)** | `6240 × 4160` | `JpgFromRaw` (`2.70 MB`) | **`97.1 ms`** | Full-res export path (no resize/stats) |
+| **Embedded Full-Res (`FullRes 100%`)** | `6240 × 4160` | `JpgFromRaw` (`2.70 MB`) | **`104.1 ms`** | Raw JPEG decode alone: `98.8 ms` |
+| **RAW 25%** | `1616 × 1080` | `FastThumb` (`208.3 KB`) | **`9.5 ms`** | Fallback: `rawler` |
+| **RAW 50%** | `3120 × 2080` | `JpgFromRaw` → 50% CPU resize | **`179.9 ms`** | ~80 ms spent in CPU SIMD resize |
+| **RAW 75%** | `4680 × 3120` | `JpgFromRaw` → 75% CPU resize | **`179.0 ms`** | ~80 ms spent in CPU SIMD resize |
+| **RAW 100%** (GPU `wgpu` warm) | `6240 × 4160` | WGSL Bayer demosaic + CCM + sRGB | **`88.2 ms`** | **18.9× faster** than CPU (`94.1 ms` post-init, `807.9 ms` incl. first `wgpu` init) |
+| **RAW 100%** (CPU `rawler`) | `6240 × 4160` | Full 16-bit `rawler` demosaic | **`1666.9 ms`** | `open=0.4`, `unpack=30.0`, `demosaic=1405.6`, `to_dynamic_image=231.0 ms` |
 
-### `RAW 100%` CPU Phase Breakdown vs GPU (`DSC00706.ARW`)
+### Key Takeaways (`DSC00706.ARW`)
 
-- **CPU (`1403.6 ms` total)**: `open = 0.4 ms`, `unpack = 29.5 ms`, `develop/demosaic = 1198.7 ms` (85.4%), `to_dynamic_image = 175.0 ms` (12.5%).
-- **GPU (`wgpu` WGSL compute, `rawsuite-pick-gpu/src/raw_demosaic.rs`)**: `80.9 ms` steady-state (`89.3 ms` after initial pipeline setup; one-time `wgpu` adapter/device init adds ~780 ms on the very first `RAW 100%` decode). Unpacks the 16-bit Bayer sensor buffer on CPU (~29.5 ms) and performs demosaic, white balance, camera-to-sRGB 3×3 matrix, sRGB OETF, and `RGBA8` packing on the GPU in parallel. Automatically falls back to CPU `rawler` if no GPU is available or the RAW is non-Bayer (e.g. X-Trans / float).
-
-Previously, `RAW 25%` was slower than `RAW 100%` because it performed a full 100% `rawler` sensor demosaic and then downsampled the RGBA output. Sub-100% modes now decode the camera's embedded JPEG via `zune_jpeg` SIMD (falling back to `rawler` if no embedded JPEG exists), and `RAW 100%` uses GPU `wgpu` Bayer demosaicing with automatic CPU fallback.
+- **Container & Embedded JPEGs**: `28.23 MB` (`29,597,696` bytes) total containing `IFD1` thumbnail (`160 × 120`, `6.1 KB`), `IFD0` medium preview (`1616 × 1080`, `208.3 KB`), and `IFD2` full `JpgFromRaw` (`6240 × 4160`, `2.70 MB`).
+- **GPU `RAW 100%` (`88.2 ms` warm)** is faster than both **Embedded Full-Res JPEG (`97–104 ms`)** and **`RAW 50% / 75%` (`~179 ms`)**, because the sub-100% modes pay ~80 ms of CPU SIMD resize overhead on top of the ~99 ms JPEG decode.
+- **CPU fallback**: `rawsuite-pick-gpu/src/raw_demosaic.rs` automatically falls back to CPU `rawler` if no GPU is available or the RAW is non-Bayer (e.g. X-Trans / float).

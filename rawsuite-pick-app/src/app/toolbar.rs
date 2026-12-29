@@ -490,7 +490,7 @@ impl RawSuitePickApp {
                 let current_raw_mode = self.profile.raw_view_mode;
                 let mut next_raw_mode = current_raw_mode;
                 let raw_tip = self.profile.shortcuts.tooltip(
-                    "RAW viewport decoding mode (Quick Look vs sensor demosaic %)",
+                    "Default RAW decode mode while navigating",
                     rawsuite_pick_io::keybindings::ShortcutAction::ToggleFullRaw,
                 );
                 egui::ComboBox::from_id_salt("raw_view_mode_combo")
@@ -505,6 +505,23 @@ impl RawSuitePickApp {
                     .on_hover_text(raw_tip);
                 if next_raw_mode != current_raw_mode {
                     self.set_raw_view_mode(next_raw_mode);
+                    raw_toggled = true;
+                }
+
+                let current_zoom_mode = self.profile.raw_zoom_mode;
+                let mut next_zoom_mode = current_zoom_mode;
+                egui::ComboBox::from_id_salt("raw_zoom_mode_combo")
+                    .width(102.0)
+                    .selected_text(current_zoom_mode.short_label())
+                    .show_ui(ui, |ui| {
+                        for &mode in rawsuite_pick_io::persistence::RawZoomMode::ALL {
+                            ui.selectable_value(&mut next_zoom_mode, mode, mode.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("RAW decode mode when zoomed in (>= 115%)");
+                if next_zoom_mode != current_zoom_mode {
+                    self.set_raw_zoom_mode(next_zoom_mode);
                     raw_toggled = true;
                 }
                 if ui

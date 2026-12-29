@@ -1098,6 +1098,7 @@ pub struct RawSuitePickApp {
     pan_norm: Vec2,
     minimap_collapsed: bool,
     fit_mode: bool,
+    pending_zoom_100: Option<(PathBuf, Vec2)>,
     last_viewport_size: Vec2,
     swipe_accum_x: f32,
     swipe_triggered: bool,
@@ -1406,6 +1407,7 @@ impl RawSuitePickApp {
             pan_norm: Vec2::ZERO,
             minimap_collapsed: false,
             fit_mode: true,
+            pending_zoom_100: None,
             last_viewport_size: Vec2::new(1000.0, 700.0),
             swipe_accum_x: 0.0,
             swipe_triggered: false,
@@ -1518,12 +1520,29 @@ impl RawSuitePickApp {
     }
 
     fn desired_main_tier(&self) -> DecodeTier {
-        compute_main_decode_tier(
-            self.full_raw_demosaic,
-            self.load_full_res_on_zoom,
-            self.fit_mode,
-            self.zoom,
-        )
+        use rawsuite_pick_io::persistence::{RawViewMode, RawZoomMode};
+        let is_zoomed = !self.fit_mode && self.zoom >= 1.15;
+        if is_zoomed {
+            match self.profile.raw_zoom_mode {
+                RawZoomMode::EmbeddedFullRes => return DecodeTier::FullRes,
+                RawZoomMode::Raw100Gpu => return DecodeTier::FullRaw,
+                RawZoomMode::Disabled => {}
+            }
+        }
+        match self.profile.raw_view_mode {
+            RawViewMode::QuickLook => DecodeTier::Preview,
+            RawViewMode::Raw25 | RawViewMode::Raw50 => DecodeTier::FullRaw,
+        }
+    }
+
+    fn desired_raw_scale_pct(&self) -> u8 {
+        use rawsuite_pick_io::persistence::RawZoomMode;
+        let is_zoomed = !self.fit_mode && self.zoom >= 1.15;
+        if is_zoomed && self.profile.raw_zoom_mode == RawZoomMode::Raw100Gpu {
+            100
+        } else {
+            self.profile.raw_view_mode.scale_pct()
+        }
     }
 
     fn memory_stats(&self) -> MemoryBudgetStats {
@@ -2271,7 +2290,13 @@ impl RawSuitePickApp {
                                 }
                                 self.current_frame = Some(frame.clone());
                                 self.active_decode_error = None;
-                                if !self.fit_mode && self.subject_tracking_zoom {
+                                if let Some((pending_path, vp_size)) = self.pending_zoom_100.clone()
+                                    && pending_path == frame.path
+                                    && frame.tier >= self.zoom_target_tier()
+                                {
+                                    self.pending_zoom_100 = None;
+                                    self.apply_100_percent_zoom(vp_size);
+                                } else if !self.fit_mode && self.subject_tracking_zoom {
                                     self.center_pan_on_focus_point(self.last_viewport_size);
                                 }
                             }
@@ -3034,6 +3059,7 @@ impl RawSuitePickApp {
         }
 
         let tier = self.desired_main_tier();
+        self.pipeline.set_raw_scale_pct(self.desired_raw_scale_pct());
         self.active_decode_error = None;
         self.main_load_started_at = Instant::now();
 
@@ -3105,15 +3131,23 @@ impl RawSuitePickApp {
     }
 
     fn set_raw_view_mode(&mut self, mode: rawsuite_pick_io::persistence::RawViewMode) {
-        if self.profile.raw_view_mode == mode
-            && self.full_raw_demosaic == mode.is_raw()
-        {
+        if self.profile.raw_view_mode == mode && self.full_raw_demosaic == mode.is_raw() {
             return;
         }
         self.profile.raw_view_mode = mode;
         self.full_raw_demosaic = mode.is_raw();
         self.profile_dirty = true;
-        self.pipeline.set_raw_scale_pct(mode.scale_pct());
+        self.pipeline.set_raw_scale_pct(self.desired_raw_scale_pct());
+        self.trigger_current_decode();
+    }
+
+    fn set_raw_zoom_mode(&mut self, mode: rawsuite_pick_io::persistence::RawZoomMode) {
+        if self.profile.raw_zoom_mode == mode {
+            return;
+        }
+        self.profile.raw_zoom_mode = mode;
+        self.profile_dirty = true;
+        self.pipeline.set_raw_scale_pct(self.desired_raw_scale_pct());
         self.trigger_current_decode();
     }
 
@@ -3245,6 +3279,7 @@ impl RawSuitePickApp {
         self.zoom = 1.0;
         self.pan_norm = Vec2::ZERO;
         self.fit_mode = true;
+        self.pending_zoom_100 = None;
     }
 
     fn center_pan_on_focus_point(&mut self, viewport_size: Vec2) {
@@ -3266,11 +3301,19 @@ impl RawSuitePickApp {
         }
     }
 
-    fn toggle_100_percent_zoom(&mut self, viewport_size: Vec2) {
-        if !self.fit_mode && self.zoom > 1.05 {
-            self.reset_viewport_zoom();
-            return;
+    fn zoom_target_tier(&self) -> DecodeTier {
+        use rawsuite_pick_io::persistence::{RawViewMode, RawZoomMode};
+        match self.profile.raw_zoom_mode {
+            RawZoomMode::EmbeddedFullRes => DecodeTier::FullRes,
+            RawZoomMode::Raw100Gpu => DecodeTier::FullRaw,
+            RawZoomMode::Disabled => match self.profile.raw_view_mode {
+                RawViewMode::QuickLook => DecodeTier::Preview,
+                RawViewMode::Raw25 | RawViewMode::Raw50 => DecodeTier::FullRaw,
+            },
         }
+    }
+
+    fn apply_100_percent_zoom(&mut self, viewport_size: Vec2) {
         if let Some(frame) = &self.current_frame {
             let img_w = frame.source_width.max(frame.width).max(1) as f32;
             let img_h = frame.source_height.max(frame.height).max(1) as f32;
@@ -3285,7 +3328,52 @@ impl RawSuitePickApp {
             } else {
                 self.pan_norm = Vec2::ZERO;
             }
-            self.trigger_current_decode();
+        }
+    }
+
+    fn toggle_100_percent_zoom(&mut self, viewport_size: Vec2) {
+        if !self.fit_mode && self.zoom > 1.05 {
+            self.reset_viewport_zoom();
+            return;
+        }
+        let Some(entry) = self.tab().selected_entry().cloned() else {
+            return;
+        };
+        let target_tier = self.zoom_target_tier();
+        let target_scale = if self.profile.raw_zoom_mode
+            == rawsuite_pick_io::persistence::RawZoomMode::Raw100Gpu
+        {
+            100
+        } else {
+            self.profile.raw_view_mode.scale_pct()
+        };
+        self.pipeline.set_raw_scale_pct(target_scale);
+
+        // Apply the full-res frame FIRST so the 1:1 zoom factor is computed from its real dimensions.
+        let already_loaded = self
+            .current_frame
+            .as_ref()
+            .is_some_and(|f| f.path == entry.path && f.tier >= target_tier);
+        if already_loaded {
+            self.pending_zoom_100 = None;
+            self.apply_100_percent_zoom(viewport_size);
+        } else if let Some(cached) = self.pipeline.get_cached_main(&entry.path, target_tier) {
+            self.last_main_load_ms = cached.decode_ms;
+            self.main_is_loading = false;
+            self.current_frame = Some(cached);
+            self.pending_zoom_100 = None;
+            self.apply_100_percent_zoom(viewport_size);
+        } else {
+            self.pending_zoom_100 = Some((entry.path.clone(), viewport_size));
+            self.main_is_loading = true;
+            self.main_load_started_at = Instant::now();
+            self.pipeline.request_selection(
+                entry.path,
+                Vec::new(),
+                target_tier,
+                self.max_gpu_dim,
+                PREVIEW_MAX_EDGE,
+            );
         }
     }
 

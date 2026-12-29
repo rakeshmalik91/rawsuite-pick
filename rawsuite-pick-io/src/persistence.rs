@@ -68,38 +68,27 @@ pub enum ThumbDoubleClickTarget {
     LoupeView,
 }
 
-/// Controls how RAW files are decoded for main-viewport viewing.
+/// Controls how RAW files are decoded by default while navigating (fit view).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RawViewMode {
     /// Fast embedded quick-look JPEG (e.g. Sony 1616x1080 IFD0 preview).
     #[default]
+    #[serde(alias = "Auto", alias = "EmbeddedFullRes", alias = "Raw75", alias = "Raw100", alias = "Raw100Gpu")]
     QuickLook,
-    /// 25% of full sensor resolution via RAW demosaic.
+    /// 25% fast preview (FastThumb with rawler fallback).
     Raw25,
-    /// 50% of full sensor resolution via RAW demosaic.
+    /// 50% preview (JpgFromRaw scaled to 50% with rawler fallback).
     Raw50,
-    /// 75% of full sensor resolution via RAW demosaic.
-    Raw75,
-    /// 100% full 16-bit RAW sensor demosaic.
-    Raw100,
 }
 
 impl RawViewMode {
-    pub const ALL: &'static [Self] = &[
-        Self::QuickLook,
-        Self::Raw25,
-        Self::Raw50,
-        Self::Raw75,
-        Self::Raw100,
-    ];
+    pub const ALL: &'static [Self] = &[Self::QuickLook, Self::Raw25, Self::Raw50];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::QuickLook => "Quick Look",
             Self::Raw25 => "RAW 25%",
             Self::Raw50 => "RAW 50%",
-            Self::Raw75 => "RAW 75%",
-            Self::Raw100 => "RAW 100%",
         }
     }
 
@@ -108,8 +97,6 @@ impl RawViewMode {
             Self::QuickLook => "Quick",
             Self::Raw25 => "RAW 25%",
             Self::Raw50 => "RAW 50%",
-            Self::Raw75 => "RAW 75%",
-            Self::Raw100 => "RAW 100%",
         }
     }
 
@@ -122,8 +109,38 @@ impl RawViewMode {
             Self::QuickLook => 0,
             Self::Raw25 => 25,
             Self::Raw50 => 50,
-            Self::Raw75 => 75,
-            Self::Raw100 => 100,
+        }
+    }
+}
+
+/// Controls how RAW files are decoded when zoomed in (`>= 115%`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RawZoomMode {
+    /// Full-resolution embedded camera JPEG (`JpgFromRaw`).
+    #[default]
+    EmbeddedFullRes,
+    /// 100% GPU-accelerated Bayer RAW demosaic (with CPU `rawler` fallback).
+    Raw100Gpu,
+    /// Keep using the navigating view mode when zoomed in.
+    Disabled,
+}
+
+impl RawZoomMode {
+    pub const ALL: &'static [Self] = &[Self::EmbeddedFullRes, Self::Raw100Gpu, Self::Disabled];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::EmbeddedFullRes => "Embedded Full-Res",
+            Self::Raw100Gpu => "RAW 100% GPU",
+            Self::Disabled => "Disable",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::EmbeddedFullRes => "Zoom: Full JPG",
+            Self::Raw100Gpu => "Zoom: RAW 100%",
+            Self::Disabled => "Zoom: Off",
         }
     }
 }
@@ -389,9 +406,12 @@ pub struct UserProfile {
     /// Layout and visible buttons for the floating fullscreen Controls panel.
     #[serde(default)]
     pub fullscreen_controls: FullscreenControlsConfig,
-    /// Persisted RAW viewport decoding mode (Quick Look vs RAW 25%/50%/75%/100%).
+    /// Persisted RAW viewport decoding mode while navigating (`Quick Look`, `RAW 25%`, `RAW 50%`).
     #[serde(default)]
     pub raw_view_mode: RawViewMode,
+    /// Persisted RAW decoding mode when zoomed in (`Embedded Full-Res`, `RAW 100% GPU`, `Disable`).
+    #[serde(default)]
+    pub raw_zoom_mode: RawZoomMode,
 }
 
 impl Default for UserProfile {
@@ -447,6 +467,7 @@ impl Default for UserProfile {
             shortcuts: crate::keybindings::ShortcutMap::default(),
             fullscreen_controls: FullscreenControlsConfig::default(),
             raw_view_mode: RawViewMode::default(),
+            raw_zoom_mode: RawZoomMode::default(),
         }
     }
 }
