@@ -1100,6 +1100,9 @@ pub struct RawSuitePickApp {
     dir_tree_cache: HashMap<PathBuf, (Vec<PathBuf>, usize)>,
     dir_tree_pending: HashSet<PathBuf>,
     pending_open_folder: Option<PathBuf>,
+    sibling_count_folder: Option<PathBuf>,
+    sibling_count_entered_at: Option<Instant>,
+    sibling_count_triggered_for: Option<PathBuf>,
     dir_tree_tx: crossbeam_channel::Sender<(PathBuf, Vec<PathBuf>, usize)>,
     dir_tree_rx: Receiver<(PathBuf, Vec<PathBuf>, usize)>,
     cached_drive_roots: Vec<folder_tree::DriveRoot>,
@@ -1416,6 +1419,9 @@ impl RawSuitePickApp {
             dir_tree_cache: HashMap::new(),
             dir_tree_pending: HashSet::new(),
             pending_open_folder: None,
+            sibling_count_folder: None,
+            sibling_count_entered_at: None,
+            sibling_count_triggered_for: None,
             dir_tree_tx,
             dir_tree_rx,
             cached_drive_roots: Vec::new(),
@@ -1954,6 +1960,55 @@ impl RawSuitePickApp {
         self.lan_share = Some(server);
     }
 
+    fn poll_sibling_folder_counts(&mut self, ctx: &egui::Context) {
+        const SIBLING_COUNT_DELAY: Duration = Duration::from_secs(5);
+        let active = self.tab().folder.clone();
+        if active != self.sibling_count_folder {
+            self.sibling_count_folder = active.clone();
+            self.sibling_count_entered_at = active.as_ref().map(|_| Instant::now());
+            self.sibling_count_triggered_for = None;
+            if let Some(dir) = &active {
+                if !self.dir_tree_cache.contains_key(dir) {
+                    self.enqueue_dir_info(dir, ctx);
+                }
+                if let Some(parent) = dir.parent()
+                    && !self.dir_tree_cache.contains_key(parent)
+                {
+                    self.enqueue_dir_info(parent, ctx);
+                }
+            }
+            return;
+        }
+        let Some(folder) = active else {
+            return;
+        };
+        if self.sibling_count_triggered_for.as_deref() == Some(folder.as_path()) {
+            return;
+        }
+        let Some(entered_at) = self.sibling_count_entered_at else {
+            return;
+        };
+        let elapsed = entered_at.elapsed();
+        if elapsed < SIBLING_COUNT_DELAY {
+            ctx.request_repaint_after(SIBLING_COUNT_DELAY - elapsed);
+            return;
+        }
+        let Some(parent) = folder.parent() else {
+            self.sibling_count_triggered_for = Some(folder);
+            return;
+        };
+        let Some((siblings, _)) = self.dir_tree_cache.get(parent).cloned() else {
+            self.enqueue_dir_info(parent, ctx);
+            return;
+        };
+        self.sibling_count_triggered_for = Some(folder);
+        for sib in siblings {
+            if !self.dir_tree_cache.contains_key(&sib) {
+                self.enqueue_dir_info(&sib, ctx);
+            }
+        }
+    }
+
     fn poll_background(&mut self, ctx: &egui::Context) {
         let mut auto_open_dir: Option<PathBuf> = None;
         for (dir, subdirs, photo_count) in self.dir_tree_rx.try_iter() {
@@ -1969,6 +2024,7 @@ impl RawSuitePickApp {
         if let Some(dir) = auto_open_dir {
             self.open_folder_in_active_tab(dir, ctx.clone());
         }
+        self.poll_sibling_folder_counts(ctx);
         for roots in self.drive_roots_rx.try_iter() {
             self.drive_roots_pending = false;
             self.cached_drive_roots = roots;
