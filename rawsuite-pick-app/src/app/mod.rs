@@ -94,6 +94,27 @@ pub(super) fn is_supported_by_develop(path: &Path) -> bool {
         .is_some_and(|e| DEVELOP_EXTS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+pub(super) fn is_supported_by_lightroom(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            let ext = e.to_ascii_lowercase();
+            rawsuite_pick_io::scanner::is_supported_extension(&ext)
+                && !rawsuite_pick_io::scanner::is_video_extension(&ext)
+        })
+}
+
+pub(super) fn is_supported_by_gimp(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            let ext = e.to_ascii_lowercase();
+            rawsuite_pick_io::scanner::is_supported_extension(&ext)
+                && !rawsuite_pick_io::scanner::is_video_extension(&ext)
+                && !rawsuite_pick_io::scanner::is_raw_extension(&ext)
+        })
+}
+
 enum ThumbContextAction {
     SetFlag(usize, CullFlag),
     SetRating(usize, u8),
@@ -376,27 +397,45 @@ fn render_thumb_context_menu(
             ui.close();
         }
     }
-    if has_lightroom
-        && ui
-            .button((
+    if has_lightroom {
+        let lr_supported = is_supported_by_lightroom(&entry.path);
+        let resp = ui.add_enabled(
+            lr_supported,
+            egui::Button::new((
                 icons.image("camera", 16.0, Color32::WHITE),
                 " Open in Lightroom",
-            ))
-            .clicked()
-    {
-        *out = Some(ThumbContextAction::EditInLightroom(entry.path.clone()));
-        ui.close();
+            )),
+        );
+        let resp = if lr_supported {
+            resp
+        } else {
+            resp.on_disabled_hover_text(
+                "Only images and RAW images can be opened in Lightroom",
+            )
+        };
+        if resp.clicked() {
+            *out = Some(ThumbContextAction::EditInLightroom(entry.path.clone()));
+            ui.close();
+        }
     }
-    if has_gimp
-        && ui
-            .button((
+    if has_gimp {
+        let gimp_supported = is_supported_by_gimp(&entry.path);
+        let resp = ui.add_enabled(
+            gimp_supported,
+            egui::Button::new((
                 icons.image("brush", 16.0, Color32::WHITE),
                 " Open in GIMP",
-            ))
-            .clicked()
-    {
-        *out = Some(ThumbContextAction::EditInGimp(entry.path.clone()));
-        ui.close();
+            )),
+        );
+        let resp = if gimp_supported {
+            resp
+        } else {
+            resp.on_disabled_hover_text("Only non-RAW images can be opened in GIMP")
+        };
+        if resp.clicked() {
+            *out = Some(ThumbContextAction::EditInGimp(entry.path.clone()));
+            ui.close();
+        }
     }
     ui.separator();
     if ui

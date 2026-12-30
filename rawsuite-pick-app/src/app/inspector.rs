@@ -490,38 +490,55 @@ impl RawSuitePickApp {
                             ui.add_space(4.0);
                         }
                         if has_lightroom {
-                            if ui
-                                .add_enabled(
-                                    selected_path_for_edit.is_some(),
-                                    egui::Button::new((
+                            let lr_supported = selected_path_for_edit
+                                .as_deref()
+                                .is_some_and(is_supported_by_lightroom);
+                            let resp = ui.add_enabled(
+                                lr_supported,
+                                egui::Button::new((
                                     self.icons.image("camera", 16.0, Color32::WHITE),
                                     " Edit in Lightroom",
                                 ))
                                 .min_size(Vec2::new(ui.available_width(), 30.0)),
+                            );
+                            let resp = if selected_path_for_edit.is_some() && !lr_supported {
+                                resp.on_disabled_hover_text(
+                                    "Only images and RAW images can be opened in Lightroom",
                                 )
-                                .on_hover_text("Open selected photo in Adobe Lightroom")
-                                .clicked()
+                            } else {
+                                resp.on_hover_text("Open selected photo in Adobe Lightroom")
+                            };
+                            if resp.clicked()
                                 && let Some(p) = &selected_path_for_edit
                             {
                                 self.launch_lightroom(p);
                             }
                             ui.add_space(4.0);
                         }
-                        if has_gimp
-                            && ui
-                                .add_enabled(
-                                    selected_path_for_edit.is_some(),
-                                    egui::Button::new((
+                        if has_gimp {
+                            let gimp_supported = selected_path_for_edit
+                                .as_deref()
+                                .is_some_and(is_supported_by_gimp);
+                            let resp = ui.add_enabled(
+                                gimp_supported,
+                                egui::Button::new((
                                     self.icons.image("brush", 16.0, Color32::WHITE),
                                     " Edit in GIMP",
                                 ))
                                 .min_size(Vec2::new(ui.available_width(), 30.0)),
+                            );
+                            let resp = if selected_path_for_edit.is_some() && !gimp_supported {
+                                resp.on_disabled_hover_text(
+                                    "Only non-RAW images can be opened in GIMP",
                                 )
-                                .on_hover_text("Open selected photo in GIMP")
-                                .clicked()
-                            && let Some(p) = &selected_path_for_edit
-                        {
-                            self.launch_gimp(p);
+                            } else {
+                                resp.on_hover_text("Open selected photo in GIMP")
+                            };
+                            if resp.clicked()
+                                && let Some(p) = &selected_path_for_edit
+                            {
+                                self.launch_gimp(p);
+                            }
                         }
                     });
                 self.sync_section_state(
