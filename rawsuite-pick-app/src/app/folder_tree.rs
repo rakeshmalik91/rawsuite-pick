@@ -453,6 +453,16 @@ if ui
                     ui.close();
                 }
                     ui.separator();
+                    if ui
+                        .button((
+                            self.icons.image("folder_open", 14.0, Color32::WHITE),
+                            " Open Folder in Explorer",
+                        ))
+                        .clicked()
+                    {
+                        super::win_shell::open_folder_in_explorer(path);
+                        ui.close();
+                    }
                     if ui.button("Open Folder in RawSuite: StarStacker").clicked() {
                         self.launch_rawsuite_starstacker(path);
                         ui.close();
@@ -546,6 +556,16 @@ if ui
                         ui.close();
                     }
                 ui.separator();
+                if ui
+                    .button((
+                        self.icons.image("folder_open", 14.0, Color32::WHITE),
+                        " Open Folder in Explorer",
+                    ))
+                    .clicked()
+                {
+                    super::win_shell::open_folder_in_explorer(path);
+                    ui.close();
+                }
                 if ui.button("Open Folder in RawSuite: StarStacker").clicked() {
                     self.launch_rawsuite_starstacker(path);
                     ui.close();

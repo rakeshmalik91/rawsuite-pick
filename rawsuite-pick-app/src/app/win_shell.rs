@@ -21,6 +21,22 @@ pub(super) fn windows_clean_path(path: &Path) -> Option<String> {
 }
 
 #[cfg(windows)]
+pub(super) fn open_folder_in_explorer(dir: &Path) {
+    let win_path = windows_clean_path(dir).unwrap_or_else(|| dir.to_string_lossy().replace('/', "\\"));
+    let _ = std::process::Command::new("explorer")
+        .arg(&win_path)
+        .spawn();
+}
+
+#[cfg(not(windows))]
+pub(super) fn open_folder_in_explorer(dir: &Path) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(dir).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+}
+
+#[cfg(windows)]
 pub(super) fn reveal_file_in_explorer(path: &Path) {
     use std::os::windows::process::CommandExt;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};

@@ -18,7 +18,9 @@ A high-performance, single-instance, multi-tab GPU-accelerated RAW & photo culli
 
 ## Screenshots
 
-<img src="resources/media/ss1.jpg" alt="RawSuite: Pick Workspace" width="800" />
+<img src="docs/assets/screenshot.jpg" alt="RawSuite: Pick Workspace" width="800" />
+
+<img src="docs/assets/screenshot-fullscreen.jpg" alt="RawSuite: Pick Fullscreen Mode with Radial Dial & Floating Inspector" width="800" />
 
 ## Dependencies
 
