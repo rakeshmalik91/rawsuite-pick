@@ -4,7 +4,11 @@ impl RawSuitePickApp {
     pub(super) fn render_modals(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         if let Some(modal) = &self.pending_trash_modal {
             let count = modal.targets.len();
-            let title = modal.kind.title().to_string();
+            let title = if modal.kind == TrashBatchKind::CurrentOnly && count > 1 {
+                format!("Move {count} Selected Images to Recycle Bin")
+            } else {
+                modal.kind.title().to_string()
+            };
             let preview_names: Vec<String> = modal
                 .targets
                 .iter()
@@ -1315,9 +1319,16 @@ impl RawSuitePickApp {
         if self.show_export_modal {
             let mut open = self.show_export_modal;
             let mut cancel_clicked = false;
-            let mut trigger_export: Option<(ExportFormat, PathBuf)> = None;
+            let mut trigger_export: Option<(ExportFormat, Vec<(PathBuf, PathBuf)>)> = None;
+            let selected_count = self.tab().selected_entries_in_order().len();
+            let modal_title = if selected_count > 1 {
+                format!("Export Images ({selected_count} selected)")
+            } else {
+                "Export Image".to_string()
+            };
             let modal_size = Vec2::new(560.0, 420.0);
-            egui::Window::new("Export Image")
+            egui::Window::new(modal_title)
+                .id(egui::Id::unique("rawsuite_pick_export_modal"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -1456,22 +1467,39 @@ impl RawSuitePickApp {
                     });
 
                     ui.add_space(8.0);
-                    if let Some(entry) = self.tab().selected_entry() {
-                        let resolved = resolve_export_path(
-                            &entry.path,
-                            &entry.exif,
+                    let export_entries: Vec<_> = self
+                        .tab()
+                        .selected_entries_in_order()
+                        .into_iter()
+                        .map(|e| (e.path.clone(), e.exif.clone()))
+                        .collect();
+                    if let Some((first_path, first_exif)) = export_entries.first() {
+                        let first_resolved = resolve_export_path(
+                            first_path,
+                            first_exif,
                             &self.export_settings,
                         );
+                        let output_label = if export_entries.len() > 1 {
+                            format!(
+                                "Output ({} files, first): {}",
+                                export_entries.len(),
+                                first_resolved.display()
+                            )
+                        } else {
+                            format!("Output: {}", first_resolved.display())
+                        };
                         ui.label(
-                            RichText::new(format!("Output: {}", resolved.display()))
+                            RichText::new(output_label)
                                 .size(11.5)
                                 .color(Color32::from_rgb(148, 163, 184)),
                         );
                         ui.add_space(8.0);
-                        let can_export = self
-                            .current_frame
-                            .as_ref()
-                            .is_some_and(|f| f.path == entry.path);
+                        let can_export = !export_entries.is_empty();
+                        let btn_text = if export_entries.len() > 1 {
+                            format!("Export ({})", export_entries.len())
+                        } else {
+                            "Export".to_string()
+                        };
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let enter_pressed =
                                 can_export && ctx.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1479,15 +1507,21 @@ impl RawSuitePickApp {
                                 .add_enabled_ui(can_export, |ui| {
                                     ui.add_sized(
                                         Vec2::new(110.0, 28.0),
-                                        egui::Button::new(RichText::new("Export").strong()),
+                                        egui::Button::new(RichText::new(btn_text).strong()),
                                     )
                                 })
                                 .inner
                                 .clicked()
                                 || enter_pressed
                             {
+                                let jobs = export_entries
+                                    .iter()
+                                    .map(|(p, exif)| {
+                                        (p.clone(), resolve_export_path(p, exif, &self.export_settings))
+                                    })
+                                    .collect();
                                 trigger_export =
-                                    Some((self.export_settings.active_format(), resolved));
+                                    Some((self.export_settings.active_format(), jobs));
                             }
                             if ui
                                 .add_sized(Vec2::new(90.0, 28.0), egui::Button::new("Cancel"))
@@ -1507,8 +1541,8 @@ impl RawSuitePickApp {
                 open = false;
             }
             self.show_export_modal = open;
-            if let Some((fmt, out_path)) = trigger_export
-                && self.export_current_to_path(ctx, fmt, &out_path)
+            if let Some((fmt, jobs)) = trigger_export
+                && self.export_entries_parallel(ctx, fmt, jobs)
             {
                 self.show_export_modal = false;
             }

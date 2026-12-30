@@ -622,6 +622,21 @@ impl FolderTab {
         self.all_entries.get(idx)
     }
 
+    fn selected_entries_in_order(&self) -> Vec<&ImageEntry> {
+        if self.selected_paths.len() > 1 {
+            let entries: Vec<&ImageEntry> = self
+                .visible_indices
+                .iter()
+                .filter_map(|&idx| self.all_entries.get(idx))
+                .filter(|e| self.selected_paths.contains(&e.path))
+                .collect();
+            if !entries.is_empty() {
+                return entries;
+            }
+        }
+        self.selected_entry().into_iter().collect()
+    }
+
     fn selected_all_index(&self) -> Option<usize> {
         self.visible_indices.get(self.selected_visible_pos).copied()
     }
@@ -1077,6 +1092,11 @@ pub struct RawSuitePickApp {
     egui_ctx: egui::Context,
     show_export_modal: bool,
     is_exporting: bool,
+    export_total: usize,
+    export_done: usize,
+    export_errors: usize,
+    export_remaining: usize,
+    export_started_at: Option<Instant>,
     show_close_during_export_modal: bool,
     exit_after_export: bool,
     allow_close_with_active_export: bool,
@@ -1388,6 +1408,11 @@ impl RawSuitePickApp {
             egui_ctx: cc.egui_ctx.clone(),
             show_export_modal: false,
             is_exporting: false,
+            export_total: 0,
+            export_done: 0,
+            export_errors: 0,
+            export_remaining: 0,
+            export_started_at: None,
             show_close_during_export_modal: false,
             exit_after_export: false,
             allow_close_with_active_export: false,
@@ -2413,20 +2438,18 @@ impl RawSuitePickApp {
         }
 
         while let Ok(res) = self.export_rx.try_recv() {
-            self.is_exporting = false;
+            if self.export_remaining > 0 {
+                self.export_remaining -= 1;
+            }
             if let Some(err) = res.error {
-                self.set_toast(err, true);
+                self.export_errors += 1;
+                if self.export_total <= 1 {
+                    self.set_toast(err, true);
+                } else {
+                    tracing::warn!("Export failed for {}: {err}", res.out_path.display());
+                }
             } else {
-                self.set_toast(
-                    format!(
-                        "Exported {} ({}×{}) in {:.0} ms",
-                        res.out_path.display(),
-                        res.width,
-                        res.height,
-                        res.elapsed_ms
-                    ),
-                    false,
-                );
+                self.export_done += 1;
                 // Invalidate any partial thumbnail decoded while the export was still writing.
                 self.thumb_textures.pop(&res.out_path);
                 self.thumbs_loaded_for_tab.remove(&res.out_path);
@@ -2445,6 +2468,51 @@ impl RawSuitePickApp {
                 }
                 // Force an immediate background refresh so exported files appear right away.
                 self.last_folder_watch = Instant::now() - Duration::from_secs(10);
+                if self.export_total <= 1 {
+                    self.set_toast(
+                        format!(
+                            "Exported {} ({}×{}) in {:.0} ms",
+                            res.out_path.display(),
+                            res.width,
+                            res.height,
+                            res.elapsed_ms
+                        ),
+                        false,
+                    );
+                }
+            }
+            if self.export_remaining == 0 {
+                self.is_exporting = false;
+                if self.export_total > 1 {
+                    let elapsed = self
+                        .export_started_at
+                        .map(|t| t.elapsed().as_secs_f32())
+                        .unwrap_or(0.0);
+                    if self.export_errors > 0 {
+                        self.set_toast(
+                            format!(
+                                "Exported {} of {} image(s) ({} failed) in {:.1}s",
+                                self.export_done, self.export_total, self.export_errors, elapsed
+                            ),
+                            true,
+                        );
+                    } else {
+                        self.set_toast(
+                            format!(
+                                "Exported {} image(s) in {:.1}s",
+                                self.export_done, elapsed
+                            ),
+                            false,
+                        );
+                    }
+                }
+                self.export_started_at = None;
+            } else if self.export_total > 1 {
+                let completed = self.export_done + self.export_errors;
+                self.set_toast(
+                    format!("Exporting {completed}/{} image(s)...", self.export_total),
+                    false,
+                );
             }
         }
     }
@@ -3446,6 +3514,12 @@ impl RawSuitePickApp {
                 .filter(|e| self.tab().duplicate_paths.contains(&e.path))
                 .map(|e| e.path.clone())
                 .collect()
+        } else if kind == TrashBatchKind::CurrentOnly {
+            self.tab()
+                .selected_entries_in_order()
+                .into_iter()
+                .map(|e| e.path.clone())
+                .collect()
         } else {
             collect_trash_targets(&self.tab().all_entries, current_idx, kind)
         };
@@ -3952,108 +4026,164 @@ impl RawSuitePickApp {
         });
     }
 
-    pub(super) fn export_current_to_path(
+    pub(super) fn export_entries_parallel(
         &mut self,
         ctx: &egui::Context,
         format: ExportFormat,
-        out_path: &Path,
+        jobs: Vec<(PathBuf, PathBuf)>,
     ) -> bool {
         if self.is_exporting {
             self.set_toast("An export is already in progress...", false);
             return false;
         }
-        let Some(entry) = self.tab().selected_entry().cloned() else {
+        if jobs.is_empty() {
             self.set_toast("No image selected to export.", true);
             return false;
-        };
+        }
 
-        let source_path = entry.path;
-        let out_path_buf = out_path.to_path_buf();
-        let tx = self.export_tx.clone();
-        let egui_ctx = ctx.clone();
-
-        self.is_exporting = true;
-        self.set_toast(
-            format!(
-                "Exporting {} at full resolution...",
-                out_path_buf
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("image")
-            ),
-            false,
+        let deduped = dedupe_export_paths(jobs);
+        let total = deduped.len();
+        let workers = total.min(
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(2)
+                .clamp(2, 4),
         );
 
-        std::thread::Builder::new()
-            .name("rawsuite-pick-export".into())
-            .spawn(move || {
-                let t0 = Instant::now();
+        self.is_exporting = true;
+        self.export_total = total;
+        self.export_done = 0;
+        self.export_errors = 0;
+        self.export_remaining = total;
+        self.export_started_at = Some(Instant::now());
 
-                // Decode at full resolution for export.
-                // For RAW files, uses the largest embedded JPEG (camera-processed colors
-                // matching the preview) rather than rawler demosaic (which looks dull).
-                let decode_result =
-                    rawsuite_pick_io::decoder::decode_for_export(&source_path, None);
+        if total == 1 {
+            self.set_toast(
+                format!(
+                    "Exporting {} at full resolution...",
+                    deduped[0]
+                        .1
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("image")
+                ),
+                false,
+            );
+        } else {
+            self.set_toast(
+                format!("Exporting 0/{total} image(s) ({workers} parallel workers)..."),
+                false,
+            );
+        }
 
-                let (width, height, error) = match decode_result {
-                    Ok(frame) => {
-                        let w = frame.width;
-                        let h = frame.height;
-                        if out_path_buf.exists() {
-                            let _ = rawsuite_pick_io::trash_ops::move_paths_to_trash(
-                                std::slice::from_ref(&out_path_buf),
-                                "export_overwrite",
-                            );
-                        }
-                        // Write to a non-image `.part` temp file first and rename
-                        // atomically so the background folder watcher never
-                        // scans or caches a half-written thumbnail.
-                        let mut tmp_name = out_path_buf.as_os_str().to_os_string();
-                        tmp_name.push(".rawsuite-export.part");
-                        let tmp_path = PathBuf::from(tmp_name);
-                        match export_image(&frame.rgba, w, h, format, &tmp_path) {
-                            Ok(()) => {
-                                let _ = copy_exif_from_source(&source_path, &tmp_path);
-                                if let Err(e) = std::fs::rename(&tmp_path, &out_path_buf) {
-                                    let _ = std::fs::remove_file(&tmp_path);
-                                    (w, h, Some(format!("Failed to finalize export: {e}")))
-                                } else {
-                                    (w, h, None)
+        let (job_tx, job_rx) = unbounded::<(PathBuf, PathBuf)>();
+        for job in deduped {
+            let _ = job_tx.send(job);
+        }
+        drop(job_tx);
+
+        for worker_idx in 0..workers {
+            let rx = job_rx.clone();
+            let tx = self.export_tx.clone();
+            let egui_ctx = ctx.clone();
+            std::thread::Builder::new()
+                .name(format!("rawsuite-pick-export-{worker_idx}"))
+                .spawn(move || {
+                    while let Ok((source_path, out_path_buf)) = rx.recv() {
+                        let t0 = Instant::now();
+                        let decode_result =
+                            rawsuite_pick_io::decoder::decode_for_export(&source_path, None);
+
+                        let (width, height, error) = match decode_result {
+                            Ok(frame) => {
+                                let w = frame.width;
+                                let h = frame.height;
+                                if let Some(parent) = out_path_buf.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                if out_path_buf.exists() {
+                                    let _ = rawsuite_pick_io::trash_ops::move_paths_to_trash(
+                                        std::slice::from_ref(&out_path_buf),
+                                        "export_overwrite",
+                                    );
+                                }
+                                let mut tmp_name = out_path_buf.as_os_str().to_os_string();
+                                tmp_name.push(".rawsuite-export.part");
+                                let tmp_path = PathBuf::from(tmp_name);
+                                match export_image(&frame.rgba, w, h, format, &tmp_path) {
+                                    Ok(()) => {
+                                        let _ = copy_exif_from_source(&source_path, &tmp_path);
+                                        if let Err(e) = std::fs::rename(&tmp_path, &out_path_buf) {
+                                            let _ = std::fs::remove_file(&tmp_path);
+                                            (w, h, Some(format!("Failed to finalize export: {e}")))
+                                        } else {
+                                            (w, h, None)
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let _ = std::fs::remove_file(&tmp_path);
+                                        (w, h, Some(format!("Export encoding failed: {e}")))
+                                    }
                                 }
                             }
-                            Err(e) => {
-                                let _ = std::fs::remove_file(&tmp_path);
-                                (w, h, Some(format!("Export encoding failed: {e}")))
-                            }
-                        }
-                    }
-                    Err(e) => (0, 0, Some(format!("Full-res decode failed: {e}"))),
-                };
+                            Err(e) => (0, 0, Some(format!("Full-res decode failed: {e}"))),
+                        };
 
-                let _ = tx.send(ExportJobResult {
-                    out_path: out_path_buf,
-                    width,
-                    height,
-                    elapsed_ms: t0.elapsed().as_secs_f32() * 1000.0,
-                    error,
-                });
-                egui_ctx.request_repaint();
-            })
-            .ok();
+                        let _ = tx.send(ExportJobResult {
+                            out_path: out_path_buf,
+                            width,
+                            height,
+                            elapsed_ms: t0.elapsed().as_secs_f32() * 1000.0,
+                            error,
+                        });
+                        egui_ctx.request_repaint();
+                    }
+                })
+                .ok();
+        }
         true
     }
 
     pub(super) fn export_current_quick(&mut self, ctx: &egui::Context, format: ExportFormat) {
-        let Some(entry) = self.tab().selected_entry().cloned() else {
+        let entries: Vec<ImageEntry> = self
+            .tab()
+            .selected_entries_in_order()
+            .into_iter()
+            .cloned()
+            .collect();
+        if entries.is_empty() {
             self.set_toast("No image selected to export.", true);
             return;
-        };
+        }
+        let ext = format.extension();
+        if entries.len() > 1 {
+            let Some(out_dir) = rfd::FileDialog::new()
+                .set_title(format!("Export {} images to folder", entries.len()))
+                .pick_folder()
+            else {
+                return;
+            };
+            let jobs: Vec<(PathBuf, PathBuf)> = entries
+                .into_iter()
+                .map(|e| {
+                    let stem = e
+                        .path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("export");
+                    let out_path = out_dir.join(format!("{stem}.{ext}"));
+                    (e.path, out_path)
+                })
+                .collect();
+            self.export_entries_parallel(ctx, format, jobs);
+            return;
+        }
+        let entry = &entries[0];
         let default_name = entry
             .path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("export");
-        let ext = format.extension();
         let Some(out_path) = rfd::FileDialog::new()
             .set_file_name(format!("{default_name}.{ext}"))
             .add_filter(ext.to_uppercase(), &[ext])
@@ -4061,7 +4191,7 @@ impl RawSuitePickApp {
         else {
             return;
         };
-        self.export_current_to_path(ctx, format, &out_path);
+        self.export_entries_parallel(ctx, format, vec![(entry.path.clone(), out_path)]);
     }
 }
 
@@ -4362,6 +4492,37 @@ fn default_test_images_folder() -> Option<PathBuf> {
         return Some(local);
     }
     None
+}
+
+fn dedupe_export_paths(jobs: Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut out = Vec::with_capacity(jobs.len());
+    for (src, dst) in jobs {
+        let mut candidate = dst.clone();
+        if !seen.insert(candidate.clone()) {
+            let parent = dst.parent().map(Path::to_path_buf).unwrap_or_default();
+            let stem = dst
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("export")
+                .to_string();
+            let ext = dst.extension().and_then(|s| s.to_str());
+            let mut n = 2usize;
+            loop {
+                let name = match ext {
+                    Some(e) if !e.is_empty() => format!("{stem}_{n}.{e}"),
+                    _ => format!("{stem}_{n}"),
+                };
+                candidate = parent.join(name);
+                if seen.insert(candidate.clone()) {
+                    break;
+                }
+                n += 1;
+            }
+        }
+        out.push((src, candidate));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -5082,5 +5243,26 @@ mod tests {
         assert_eq!(truncate_middle("DSC001.ARW", 5), "DSC001.ARW");
         assert_eq!(truncate_middle("very_long_filename.ARW", 12), "very...e.ARW");
         assert_eq!(truncate_middle("αβγδεζηθικ", 7), "αβ...ικ");
+    }
+
+    #[test]
+    fn dedupe_export_paths_suffixes_collisions() {
+        let jobs = vec![
+            (PathBuf::from("a/DSC001.ARW"), PathBuf::from("out/DSC001.jpg")),
+            (PathBuf::from("b/DSC001.ARW"), PathBuf::from("out/DSC001.jpg")),
+            (PathBuf::from("c/DSC001.ARW"), PathBuf::from("out/DSC001.jpg")),
+            (PathBuf::from("d/DSC002.ARW"), PathBuf::from("out/DSC002.jpg")),
+        ];
+        let deduped = dedupe_export_paths(jobs);
+        let outs: Vec<_> = deduped.into_iter().map(|(_, dst)| dst).collect();
+        assert_eq!(
+            outs,
+            vec![
+                PathBuf::from("out/DSC001.jpg"),
+                PathBuf::from("out/DSC001_2.jpg"),
+                PathBuf::from("out/DSC001_3.jpg"),
+                PathBuf::from("out/DSC002.jpg"),
+            ]
+        );
     }
 }

@@ -535,22 +535,26 @@ impl RawSuitePickApp {
             ui.separator();
             let export_open = self.section_open("export", false);
             let export_salt = ("persisted_section", "export");
-            let can_export = self.current_frame.as_ref().is_some_and(|f| {
-                selected_entry.as_ref().is_some_and(|e| e.path == f.path)
-            });
+            let selected_export_count = self.tab().selected_entries_in_order().len();
+            let can_export = selected_export_count > 0;
             let mut req_quick_export: Option<ExportFormat> = None;
             let export_response =
                 egui::CollapsingHeader::new(RichText::new("Export").strong().size(12.5))
                 .id_salt(export_salt)
                 .default_open(export_open)
                 .show(ui, |ui| {
+                    let main_export_label = if selected_export_count > 1 {
+                        format!(" Export ({selected_export_count} selected)...")
+                    } else {
+                        " Export...".to_string()
+                    };
                     if ui
                         .add_enabled(
                             can_export,
                             egui::Button::new((
                                 self.icons.image("export", 16.0, Color32::WHITE),
                                 self.profile.shortcuts.tooltip(
-                                    " Export...",
+                                    &main_export_label,
                                     rawsuite_pick_io::keybindings::ShortcutAction::Export,
                                 ),
                             ))
@@ -561,30 +565,45 @@ impl RawSuitePickApp {
                         self.show_export_modal = true;
                     }
                     ui.add_space(4.0);
+                    let jpeg_label = if selected_export_count > 1 {
+                        format!("Quick Export JPEG (92%) ({selected_export_count})")
+                    } else {
+                        "Quick Export JPEG (92%)".to_string()
+                    };
                     if ui
                         .add_enabled(
                             can_export,
-                            egui::Button::new("Quick Export JPEG (92%)")
+                            egui::Button::new(jpeg_label)
                                 .min_size(Vec2::new(ui.available_width(), 26.0)),
                         )
                         .clicked()
                     {
                         req_quick_export = Some(ExportFormat::Jpeg { quality: 92 });
                     }
+                    let png_label = if selected_export_count > 1 {
+                        format!("Export PNG ({selected_export_count})")
+                    } else {
+                        "Export PNG".to_string()
+                    };
                     if ui
                         .add_enabled(
                             can_export,
-                            egui::Button::new("Export PNG")
+                            egui::Button::new(png_label)
                                 .min_size(Vec2::new(ui.available_width(), 28.0)),
                         )
                         .clicked()
                     {
                         req_quick_export = Some(ExportFormat::Png);
                     }
+                    let tiff_label = if selected_export_count > 1 {
+                        format!("Export TIFF16 ({selected_export_count})")
+                    } else {
+                        "Export TIFF16".to_string()
+                    };
                     if ui
                         .add_enabled(
                             can_export,
-                            egui::Button::new("Export TIFF16")
+                            egui::Button::new(tiff_label)
                                 .min_size(Vec2::new(ui.available_width(), 28.0)),
                         )
                         .clicked()
