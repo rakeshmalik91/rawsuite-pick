@@ -98,6 +98,10 @@ const ICONS: &[(&str, &str)] = &[
     ("loupe", include_str!("../../../resources/icons/loupe.svg")),
     ("compare", include_str!("../../../resources/icons/compare.svg")),
     (
+        "compare_slider",
+        include_str!("../../../resources/icons/compare_slider.svg"),
+    ),
+    (
         "multi_compare",
         include_str!("../../../resources/icons/multi_compare.svg"),
     ),

@@ -633,7 +633,7 @@ impl RawSuitePickApp {
             );
             self.icons.paint(
                 painter,
-                "swap",
+                "compare_slider",
                 Rect::from_center_size(handle_pos, Vec2::splat(14.0)),
                 Color32::WHITE,
             );
