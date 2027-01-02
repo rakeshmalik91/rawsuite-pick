@@ -197,81 +197,14 @@ fn configure_hidden_console(command: &mut Command) {
     let _ = command;
 }
 
-/// Decodes a full-resolution image for export.
+/// Decodes an image for export using the unbounded `FullRes` viewport path.
 ///
-/// For RAW files, extracts and decodes the **largest embedded JPEG** (camera-processed, full-res)
-/// so the exported colors match the in-camera preview (and therefore the Pick viewport preview).
-/// Falls back to rawler full demosaic if no embedded JPEG is available.
-/// For standard image formats, decodes at full resolution with no downscaling.
+/// RAW exports use the largest embedded JPEG when it is full-sized and fall back to a full
+/// sensor demosaic when only a smaller preview is available.
 pub fn decode_for_export(
     path: &Path,
     cancel_flag: Option<&Arc<AtomicBool>>,
 ) -> Result<DecodedFrame, String> {
-    let start = Instant::now();
-    if cancel_flag.is_some_and(|c| c.load(Ordering::Relaxed)) {
-        return Err("Cancelled".to_string());
-    }
-
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    let is_raw = crate::scanner::is_raw_extension(&ext);
-
-    if is_raw {
-        // Try the largest embedded JPEG first — this preserves camera color rendering.
-        if let Some(preview) = extract_embedded_jpeg(path, EmbeddedJpegTarget::Largest) {
-            let (rgba, orig_w, orig_h) = decode_jpeg_bytes_rgba(&preview.jpeg_bytes, cancel_flag)?;
-            let orient = preview.orientation;
-            let source_note = "RAW Embedded JPEG (Full Export)";
-            drop(preview);
-            let oriented = apply_orientation_rgba(rgba, orient);
-            let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
-            let width = oriented.width();
-            let height = oriented.height();
-            let raw_bytes = oriented.into_raw();
-
-            return Ok(DecodedFrame {
-                path: path.to_path_buf(),
-                width,
-                height,
-                source_width: ow,
-                source_height: oh,
-                tier: DecodeTier::FullRes,
-                rgba: Arc::new(raw_bytes),
-                decode_ms: start.elapsed().as_secs_f32() * 1000.0,
-                source_kind: source_note.to_string(),
-                stats: None,
-                exif: None,
-            });
-        }
-
-        // No embedded JPEG — fall back to full rawler demosaic.
-        let (dyn_img, orient, note) = decode_via_rawler(path, true)?;
-        let (orig_w, orig_h) = dyn_img.dimensions();
-        let oriented = apply_orientation_rgba(dyn_img.into_rgba8(), orient);
-        let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
-        let width = oriented.width();
-        let height = oriented.height();
-        let raw_bytes = oriented.into_raw();
-
-        return Ok(DecodedFrame {
-            path: path.to_path_buf(),
-            width,
-            height,
-            source_width: ow,
-            source_height: oh,
-            tier: DecodeTier::FullRaw,
-            rgba: Arc::new(raw_bytes),
-            decode_ms: start.elapsed().as_secs_f32() * 1000.0,
-            source_kind: note.to_string(),
-            stats: None,
-            exif: None,
-        });
-    }
-
-    // Standard image formats — decode at full resolution (max_edge=0 means no limit).
     decode_main_image(path, DecodeTier::FullRes, 0, 0, cancel_flag)
 }
 
@@ -389,7 +322,7 @@ fn decode_to_rgba_bounded(
                     (oriented, ow, oh, note.to_string())
                 }
             } else {
-                let (dyn_img, orient, note) = decode_via_rawler(path, false)?;
+                let (dyn_img, orient, note) = decode_via_rawler(path, require_full_res_raw)?;
                 let (orig_w, orig_h) = dyn_img.dimensions();
                 let oriented = apply_orientation_rgba(dyn_img.into_rgba8(), orient);
                 let (ow, oh) = rotated_dims(orig_w, orig_h, orient);
@@ -1415,6 +1348,38 @@ mod tests {
         assert!(try_read_disk_thumb(&dir, "tiny", &src_path, Instant::now()).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn raw_export_uses_the_same_unbounded_resolution_as_full_res_decode() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/test-images");
+        for name in [
+            "DSC00706.ARW",
+            "Canon_EOS_7D.CR2",
+            "Canon_EOS_M50.CR3",
+            "DSC_7278.NEF",
+            "Fujifilm_X-E2S.RAF",
+            "Olympus_E-P3.ORF",
+            "Panasonic_DMC-GF6.RW2",
+        ] {
+            let path = fixtures.join(name);
+            assert!(path.is_file(), "missing RAW fixture {}", path.display());
+            let full_res = decode_main_image(&path, DecodeTier::FullRes, 16_384, 3_200, None)
+                .unwrap_or_else(|e| panic!("full-res decode failed for {name}: {e}"));
+            let exported = decode_for_export(&path, None)
+                .unwrap_or_else(|e| panic!("export decode failed for {name}: {e}"));
+
+            assert_eq!(
+                (exported.width, exported.height),
+                (full_res.width, full_res.height),
+                "{name} export dimensions must match FullRes"
+            );
+            assert_eq!(
+                (exported.width, exported.height),
+                (exported.source_width, exported.source_height),
+                "{name} export must not be downscaled"
+            );
+        }
     }
 
     #[test]

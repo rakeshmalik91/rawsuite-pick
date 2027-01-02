@@ -248,7 +248,7 @@ impl RawSuitePickApp {
                         );
                     }
 
-                if is_preview_fallback {
+                if is_preview_fallback && self.main_is_loading {
                     draw_pill(
                         ui.painter(),
                         rect.right_top() + Vec2::new(-16.0, 14.0),

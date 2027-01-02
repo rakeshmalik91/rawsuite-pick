@@ -24,8 +24,8 @@ use rawsuite_pick_io::batch_tools::{
 };
 use rawsuite_pick_io::grouping::group_similar_and_pick_sharpest_with_options;
 use rawsuite_pick_io::export::{
-    ExportFormat, ExportFormatKind, ExportSettings, ExportTargetDirMode, copy_exif_from_source,
-    export_image, resolve_export_path,
+    ExportFormat, ExportFormatKind, ExportSettings, ExportTargetDirMode,
+    export_image_with_metadata, resolve_export_path,
 };
 use rawsuite_pick_io::persistence::{
     AppPaths, FullscreenPanelGeometry, FullscreenPanelsState, MAX_RECENT_FOLDERS,
@@ -3224,6 +3224,15 @@ impl RawSuitePickApp {
         let tier = self.desired_main_tier();
         self.pipeline.set_raw_scale_pct(self.desired_raw_scale_pct());
         self.active_decode_error = None;
+        if tier != DecodeTier::FullRaw
+            && self
+                .current_frame
+                .as_ref()
+                .is_some_and(|frame| frame.path == entry.path && frame.tier >= tier)
+        {
+            self.main_is_loading = false;
+            return;
+        }
         self.main_load_started_at = Instant::now();
 
         if let Some(cached) = self.pipeline.get_cached_main(&entry.path, tier) {
@@ -4203,11 +4212,20 @@ impl RawSuitePickApp {
                                     );
                                 }
                                 let mut tmp_name = out_path_buf.as_os_str().to_os_string();
-                                tmp_name.push(".rawsuite-export.part");
+                                tmp_name.push(format!(
+                                    ".rawsuite-export.part.{}",
+                                    format.extension()
+                                ));
                                 let tmp_path = PathBuf::from(tmp_name);
-                                match export_image(&frame.rgba, w, h, format, &tmp_path) {
+                                match export_image_with_metadata(
+                                    &frame.rgba,
+                                    w,
+                                    h,
+                                    format,
+                                    &tmp_path,
+                                    &source_path,
+                                ) {
                                     Ok(()) => {
-                                        let _ = copy_exif_from_source(&source_path, &tmp_path);
                                         if let Err(e) = std::fs::rename(&tmp_path, &out_path_buf) {
                                             let _ = std::fs::remove_file(&tmp_path);
                                             (w, h, Some(format!("Failed to finalize export: {e}")))

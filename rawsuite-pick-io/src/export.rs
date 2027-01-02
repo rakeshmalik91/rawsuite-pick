@@ -3,10 +3,10 @@
 //! Mirrors the same export parameters and path-templating available in RawSuite: Develop.
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Cursor};
+use std::io::{BufReader, BufWriter, Cursor, Seek, Write};
 use std::path::{Path, PathBuf};
 
-use exif::{Field, In, Reader, Tag, Value};
+use exif::{Context, Field, In, Reader, Tag, Value};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::codecs::tiff::TiffEncoder;
@@ -125,6 +125,36 @@ pub fn export_image(
     format: ExportFormat,
     output_path: &Path,
 ) -> Result<(), String> {
+    export_image_inner(pixels_rgba8, width, height, format, output_path, None)
+}
+
+pub fn export_image_with_metadata(
+    pixels_rgba8: &[u8],
+    width: u32,
+    height: u32,
+    format: ExportFormat,
+    output_path: &Path,
+    source_path: &Path,
+) -> Result<(), String> {
+    let exif_bytes = extract_clean_exif_bytes(source_path);
+    export_image_inner(
+        pixels_rgba8,
+        width,
+        height,
+        format,
+        output_path,
+        exif_bytes.as_deref(),
+    )
+}
+
+fn export_image_inner(
+    pixels_rgba8: &[u8],
+    width: u32,
+    height: u32,
+    format: ExportFormat,
+    output_path: &Path,
+    exif_bytes: Option<&[u8]>,
+) -> Result<(), String> {
     let expected = (width as usize) * (height as usize) * 4;
     if pixels_rgba8.len() != expected {
         return Err(format!(
@@ -166,6 +196,15 @@ pub fn export_image(
                 rgb16.push((px[1] as u16) * 257);
                 rgb16.push((px[2] as u16) * 257);
             }
+            if let Some(exif_bytes) = exif_bytes {
+                return export_rgb16_tiff_with_exif(
+                    &rgb16,
+                    width,
+                    height,
+                    output_path,
+                    exif_bytes,
+                );
+            }
             let byte_slice: &[u8] =
                 unsafe { std::slice::from_raw_parts(rgb16.as_ptr() as *const u8, rgb16.len() * 2) };
             let encoder = TiffEncoder::new(writer);
@@ -175,6 +214,177 @@ pub fn export_image(
         }
     }
 
+    if let Some(exif_bytes) = exif_bytes {
+        embed_exif_bytes(output_path, exif_bytes)?;
+    }
+
+    Ok(())
+}
+
+fn export_rgb16_tiff_with_exif(
+    rgb16: &[u16],
+    width: u32,
+    height: u32,
+    output_path: &Path,
+    exif_bytes: &[u8],
+) -> Result<(), String> {
+    let parsed = Reader::new()
+        .read_from_container(&mut Cursor::new(exif_bytes))
+        .map_err(|e| format!("Failed reading TIFF EXIF metadata: {e}"))?;
+
+    let fields = parsed.fields().collect::<Vec<_>>();
+    let exif_fields = fields
+        .iter()
+        .copied()
+        .filter(|field| field.tag.0 == Context::Exif && !is_ifd_pointer_tag(field.tag.1))
+        .collect::<Vec<_>>();
+    let gps_fields = fields
+        .iter()
+        .copied()
+        .filter(|field| field.tag.0 == Context::Gps && !is_ifd_pointer_tag(field.tag.1))
+        .collect::<Vec<_>>();
+    let interop_fields = fields
+        .iter()
+        .copied()
+        .filter(|field| field.tag.0 == Context::Interop && !is_ifd_pointer_tag(field.tag.1))
+        .collect::<Vec<_>>();
+
+    let file = File::create(output_path).map_err(|e| format!("Failed creating TIFF: {e}"))?;
+    let mut encoder = tiff::encoder::TiffEncoder::new(BufWriter::new(file))
+        .map_err(|e| format!("Failed initializing TIFF encoder: {e}"))?;
+
+    let interop_pointer = if interop_fields.is_empty() {
+        None
+    } else {
+        let mut directory = encoder
+            .extra_directory()
+            .map_err(|e| format!("Failed creating TIFF interoperability IFD: {e}"))?;
+        write_tiff_fields(&mut directory, &interop_fields)?;
+        Some(
+            directory
+                .finish_with_offsets()
+                .map_err(|e| format!("Failed writing TIFF interoperability IFD: {e}"))?
+                .offset,
+        )
+    };
+
+    let exif_pointer = if exif_fields.is_empty() && interop_pointer.is_none() {
+        None
+    } else {
+        let mut directory = encoder
+            .extra_directory()
+            .map_err(|e| format!("Failed creating TIFF EXIF IFD: {e}"))?;
+        write_tiff_fields(&mut directory, &exif_fields)?;
+        if let Some(pointer) = interop_pointer {
+            directory
+                .write_tag(tiff::tags::Tag::Unknown(0xA005), pointer)
+                .map_err(|e| format!("Failed writing TIFF interoperability pointer: {e}"))?;
+        }
+        Some(
+            directory
+                .finish_with_offsets()
+                .map_err(|e| format!("Failed writing TIFF EXIF IFD: {e}"))?
+                .offset,
+        )
+    };
+
+    let gps_pointer = if gps_fields.is_empty() {
+        None
+    } else {
+        let mut directory = encoder
+            .extra_directory()
+            .map_err(|e| format!("Failed creating TIFF GPS IFD: {e}"))?;
+        write_tiff_fields(&mut directory, &gps_fields)?;
+        Some(
+            directory
+                .finish_with_offsets()
+                .map_err(|e| format!("Failed writing TIFF GPS IFD: {e}"))?
+                .offset,
+        )
+    };
+
+    let tiff_fields = fields
+        .iter()
+        .copied()
+        .filter(|field| field.tag.0 == Context::Tiff && !is_ifd_pointer_tag(field.tag.1))
+        .collect::<Vec<_>>();
+    let mut image = encoder
+        .new_image::<tiff::encoder::colortype::RGB16>(width, height)
+        .map_err(|e| format!("Failed creating TIFF image: {e}"))?;
+    if let Some(pointer) = exif_pointer {
+        image
+            .encoder()
+            .write_tag(tiff::tags::Tag::ExifDirectory, pointer)
+            .map_err(|e| format!("Failed writing TIFF EXIF pointer: {e}"))?;
+    }
+    if let Some(pointer) = gps_pointer {
+        image
+            .encoder()
+            .write_tag(tiff::tags::Tag::GpsDirectory, pointer)
+            .map_err(|e| format!("Failed writing TIFF GPS pointer: {e}"))?;
+    }
+    write_tiff_fields(image.encoder(), &tiff_fields)?;
+    image
+        .write_data(rgb16)
+        .map_err(|e| format!("Failed writing TIFF pixels: {e}"))?;
+    Ok(())
+}
+
+fn is_ifd_pointer_tag(tag: u16) -> bool {
+    matches!(tag, 0x8769 | 0x8825 | 0xA005)
+}
+
+fn write_tiff_fields<W: Write + Seek, K: tiff::encoder::TiffKind>(
+    directory: &mut tiff::encoder::DirectoryEncoder<'_, W, K>,
+    fields: &[&Field],
+) -> Result<(), String> {
+    for field in fields {
+        let tag = tiff::tags::Tag::Unknown(field.tag.1);
+        let result = match &field.value {
+            Value::Byte(values) => directory.write_tag(tag, values.as_slice()),
+            Value::Ascii(values) => {
+                let Some(value) = values.first() else {
+                    continue;
+                };
+                let value = String::from_utf8_lossy(value);
+                let value = value.trim_end_matches('\0');
+                if value.is_ascii() && !value.is_empty() {
+                    directory.write_tag(tag, value)
+                } else {
+                    continue;
+                }
+            }
+            Value::Short(values) => directory.write_tag(tag, values.as_slice()),
+            Value::Long(values) => directory.write_tag(tag, values.as_slice()),
+            Value::Rational(values) => {
+                let converted = values
+                    .iter()
+                    .map(|value| tiff::encoder::Rational {
+                        n: value.num,
+                        d: value.denom,
+                    })
+                    .collect::<Vec<_>>();
+                directory.write_tag(tag, converted.as_slice())
+            }
+            Value::SByte(values) => directory.write_tag(tag, values.as_slice()),
+            Value::SShort(values) => directory.write_tag(tag, values.as_slice()),
+            Value::SLong(values) => directory.write_tag(tag, values.as_slice()),
+            Value::SRational(values) => {
+                let converted = values
+                    .iter()
+                    .map(|value| tiff::encoder::SRational {
+                        n: value.num,
+                        d: value.denom,
+                    })
+                    .collect::<Vec<_>>();
+                directory.write_tag(tag, converted.as_slice())
+            }
+            Value::Float(values) => directory.write_tag(tag, values.as_slice()),
+            Value::Double(values) => directory.write_tag(tag, values.as_slice()),
+            Value::Undefined(_, _) | Value::Unknown(_, _, _) => continue,
+        };
+        result.map_err(|e| format!("Failed writing TIFF EXIF field {:?}: {e}", field.tag))?;
+    }
     Ok(())
 }
 
@@ -553,6 +763,69 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn export_with_metadata_preserves_camera_and_capture_time_in_all_formats() {
+        let dir = std::env::temp_dir().join(format!(
+            "rawsuite_pick_export_metadata_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let source = dir.join("source.jpg");
+        let rgba = vec![128_u8; 4 * 4 * 4];
+        export_image(&rgba, 4, 4, ExportFormat::Jpeg { quality: 90 }, &source).unwrap();
+
+        let mut writer = exif::experimental::Writer::new();
+        let make = Field {
+            tag: Tag::Make,
+            ifd_num: In::PRIMARY,
+            value: Value::Ascii(vec![b"SONY".to_vec()]),
+        };
+        let capture_time = Field {
+            tag: Tag::DateTimeOriginal,
+            ifd_num: In::PRIMARY,
+            value: Value::Ascii(vec![b"2024:05:01 12:34:56".to_vec()]),
+        };
+        writer.push_field(&make);
+        writer.push_field(&capture_time);
+        let mut exif_buf = Cursor::new(Vec::new());
+        writer.write(&mut exif_buf, false).unwrap();
+        embed_exif_bytes(&source, &exif_buf.into_inner()).unwrap();
+
+        for (format, name) in [
+            (ExportFormat::Jpeg { quality: 90 }, "export.jpg"),
+            (ExportFormat::Png, "export.png"),
+            (ExportFormat::Tiff16, "export.tiff"),
+        ] {
+            let output = dir.join(name);
+            export_image_with_metadata(&rgba, 4, 4, format, &output, &source).unwrap();
+            let parsed = Reader::new()
+                .read_from_container(&mut BufReader::new(File::open(&output).unwrap()))
+                .unwrap_or_else(|e| panic!("metadata missing from {}: {e}", output.display()));
+            assert!(
+                parsed
+                    .get_field(Tag::DateTimeOriginal, In::PRIMARY)
+                    .unwrap()
+                    .display_value()
+                    .to_string()
+                    .contains("2024-05-01"),
+                "capture time missing from {}",
+                output.display()
+            );
+            assert!(
+                parsed
+                    .get_field(Tag::Make, In::PRIMARY)
+                    .unwrap()
+                    .display_value()
+                    .to_string()
+                    .contains("SONY"),
+                "camera metadata missing from {}",
+                output.display()
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn exif_with(capture_time: Option<&str>, model: Option<&str>, iso: Option<u32>) -> ExifSummary {
