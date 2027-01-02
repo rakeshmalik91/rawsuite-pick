@@ -48,6 +48,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod cache_maintenance;
 mod file_ops;
 mod filmstrip;
 mod folder_tree;
@@ -573,6 +574,7 @@ enum PrefsTab {
     FullscreenControls,
     Shortcuts,
     FileAssociations,
+    Cache,
     Updates,
 }
 
@@ -1047,6 +1049,8 @@ impl FolderTab {
 
 pub struct RawSuitePickApp {
     app_paths: AppPaths,
+    cache_cleanup_tx: crossbeam_channel::Sender<cache_maintenance::Command>,
+    cache_cleanup_rx: Receiver<cache_maintenance::Event>,
     pipeline: ImagePipeline,
     video_playback: Option<video::VideoPlayback>,
     video_generation: u64,
@@ -1244,6 +1248,14 @@ impl RawSuitePickApp {
         }
 
         let app_paths = AppPaths::resolve();
+        let (cache_cleanup_tx, cache_cleanup_rx) = cache_maintenance::start_worker(
+            app_paths.thumb_cache_dir.clone(),
+            app_paths.sessions_dir.clone(),
+            cache_maintenance::CacheSettings::new(
+                profile.cache_max_age_days,
+                profile.cache_max_size_mb,
+            ),
+        );
         let pipeline = ImagePipeline::new(
             cc.egui_ctx.clone(),
             Some(app_paths.thumb_cache_dir.clone()),
@@ -1362,6 +1374,8 @@ impl RawSuitePickApp {
         let (drive_roots_tx, drive_roots_rx) = crossbeam_channel::unbounded();
         let mut app = Self {
             app_paths,
+            cache_cleanup_tx,
+            cache_cleanup_rx,
             pipeline,
             video_playback,
             video_generation: 0,
@@ -4130,6 +4144,29 @@ impl RawSuitePickApp {
         });
     }
 
+    fn poll_cache_cleanup(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = self.cache_cleanup_rx.try_recv() {
+            match event.result {
+                Ok(report) if event.notify => {
+                    self.set_toast(
+                        format!(
+                            "Cache cleanup removed {} files ({:.1} MiB); {:.1} MiB remain.",
+                            report.removed_files,
+                            report.removed_bytes as f64 / (1024.0 * 1024.0),
+                            report.remaining_bytes as f64 / (1024.0 * 1024.0)
+                        ),
+                        false,
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.set_toast(format!("Cache cleanup failed: {error}"), true);
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
     pub(super) fn export_entries_parallel(
         &mut self,
         ctx: &egui::Context,
@@ -4325,6 +4362,7 @@ impl eframe::App for RawSuitePickApp {
         self.poll_background(&ctx);
         self.poll_lan_share(&ctx);
         self.poll_update_events(&ctx);
+        self.poll_cache_cleanup(&ctx);
 
         if self.show_splash {
             self.handle_keyboard(&ctx, ctx.content_rect().size());

@@ -44,6 +44,14 @@ fn default_grouping_pick_count() -> usize {
     1
 }
 
+fn default_cache_max_age_days() -> u32 {
+    30
+}
+
+fn default_cache_max_size_mb() -> u32 {
+    2048
+}
+
 fn default_grouping_custom_thresh() -> f32 {
     0.90
 }
@@ -360,6 +368,10 @@ pub struct UserProfile {
     pub fullscreen_panel_opacity: f32,
     #[serde(default = "default_true")]
     pub store_culling_data_in_working_folder: bool,
+    #[serde(default = "default_cache_max_age_days")]
+    pub cache_max_age_days: u32,
+    #[serde(default = "default_cache_max_size_mb")]
+    pub cache_max_size_mb: u32,
     #[serde(default)]
     pub grouping_mode: GroupingMode,
     #[serde(default = "default_grouping_burst_gap_ms")]
@@ -451,6 +463,8 @@ impl Default for UserProfile {
             fullscreen_panels_by_screen: BTreeMap::new(),
             fullscreen_panel_opacity: default_fullscreen_panel_opacity(),
             store_culling_data_in_working_folder: true,
+            cache_max_age_days: default_cache_max_age_days(),
+            cache_max_size_mb: default_cache_max_size_mb(),
             grouping_mode: GroupingMode::BurstAndVisualSimilarity,
             grouping_burst_gap_ms: default_grouping_burst_gap_ms(),
             grouping_pick_sharpest: true,
@@ -1246,6 +1260,8 @@ mod tests {
         assert!(def.rawsuite_starstacker_path.is_none());
         assert_eq!(def.inspector_width, 275.0);
         assert_eq!(def.filmstrip_height, 116.0);
+        assert_eq!(def.cache_max_age_days, 30);
+        assert_eq!(def.cache_max_size_mb, 2048);
 
         // Older partial profile JSON missing newer fields must deserialize with defaults.
         let legacy = r#"{"maximized": false, "window_size": [1280.0, 720.0]}"#;
@@ -1263,10 +1279,14 @@ mod tests {
         assert!(parsed.section_open_states.is_empty());
         assert_eq!(parsed.inspector_width, 275.0);
         assert_eq!(parsed.filmstrip_height, 116.0);
+        assert_eq!(parsed.cache_max_age_days, 30);
+        assert_eq!(parsed.cache_max_size_mb, 2048);
 
         let mut custom = UserProfile {
             subject_tracking_zoom: true,
             swipe_navigation_enabled: true,
+            cache_max_age_days: 45,
+            cache_max_size_mb: 4096,
             thumb_double_click_app: ThumbDoubleClickTarget::Lightroom,
             lightroom_path: Some(PathBuf::from("C:/Program Files/Adobe/Lightroom.exe")),
             rawsuite_starstacker_path: Some(PathBuf::from(
@@ -1284,6 +1304,8 @@ mod tests {
         let roundtrip: UserProfile = serde_json::from_str(&json).expect("roundtrip profile");
         assert!(roundtrip.subject_tracking_zoom);
         assert!(roundtrip.swipe_navigation_enabled);
+        assert_eq!(roundtrip.cache_max_age_days, 45);
+        assert_eq!(roundtrip.cache_max_size_mb, 4096);
         assert_eq!(
             roundtrip.thumb_double_click_app,
             ThumbDoubleClickTarget::Lightroom

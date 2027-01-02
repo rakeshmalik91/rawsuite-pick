@@ -40,7 +40,7 @@ flowchart TB
 | `rawsuite-pick-core/src/grouping.rs` | AI grouping & sharpness domain models: `GroupId`, `SubjectDetection`, `EyeHeadRoi`, `SharpnessBreakdown`, `SharpnessPriority`, `SimilaritySensitivity`, `DuplicateGroup`, `GroupingResult`. |
 | `rawsuite-pick-io/src/ai_vision.rs` | Visual embedding extraction (384-dim L2-normalized spatial color + Sobel gradient), `dHash`, saliency/AF-prior ROI proposals, and hierarchical Tenengrad/Laplacian ROI sharpness scoring. |
 | `rawsuite-pick-io/src/grouping.rs` | Multi-signal burst clustering (EXIF `CaptureTime` window + `dHash` + cosine similarity Union-Find) and `#1` sharpest ranking. |
-| [src/persistence.rs](../src/persistence.rs) | Per-folder JSON session persistence (`*.json`) and AI feature/grouping cache (`*.ai.json`) in OS local app data, plus Lightroom/Darktable-compatible `.xmp` sidecar export. |
+| [src/persistence.rs](../src/persistence.rs) | Per-folder JSON session persistence (`*.json`) and AI feature/grouping cache (`*.ai.json`) in OS local app data, plus Lightroom/Darktable-compatible `.xmp` sidecar export. Settings > Cache configures startup, daily, and on-change age/size cleanup for disk thumbnails and app-managed AI cache files, with a manual Clean Now action; folder-local AI sidecars and culling/session data are preserved. |
 | [src/app.rs](../src/app.rs) | `RawSuitePickApp` (`eframe::App`) and `FolderTab`: splash screen, multi-folder tab bar, bounded 450-slot UI thumbnail LRU, Loupe/Grid/2-Up Compare views, large Flag/Reject/Star/Trash dock, inspector, and modals. |
 
 ## Memory Budget & Concurrency Guarantees (25,000+ 61 MP Files)

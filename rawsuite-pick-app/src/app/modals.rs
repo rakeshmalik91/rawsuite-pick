@@ -445,6 +445,7 @@ impl RawSuitePickApp {
                                 (PrefsTab::ExternalEditors, "External Editors"),
                                 (PrefsTab::Shortcuts, "Shortcuts"),
                                 (PrefsTab::FileAssociations, "File Associations"),
+                                (PrefsTab::Cache, "Cache"),
                                 (PrefsTab::Updates, "Updates"),
                             ] {
                                 let selected = self.prefs_tab == tab;
@@ -1257,6 +1258,74 @@ impl RawSuitePickApp {
                                                 false,
                                             );
                                         }
+                                    }
+                                }
+                                PrefsTab::Cache => {
+                                    ui.label(RichText::new("Cache Cleanup").strong().size(18.0));
+                                    ui.label(
+                                        RichText::new(
+                                            "Pick manages disposable disk thumbnails and app-managed AI grouping results here. Folder-local AI sidecars and culling/session data are never removed.",
+                                        )
+                                        .size(12.0)
+                                        .color(Color32::from_rgb(148, 163, 184)),
+                                    );
+                                    ui.add_space(12.0);
+                                    let mut limits_changed = false;
+                                    limits_changed |= ui
+                                        .add(
+                                            egui::Slider::new(
+                                                &mut self.profile.cache_max_age_days,
+                                                1..=365,
+                                            )
+                                            .text("Maximum cache age (days)"),
+                                        )
+                                        .changed();
+                                    limits_changed |= ui
+                                        .add(
+                                            egui::Slider::new(
+                                                &mut self.profile.cache_max_size_mb,
+                                                256..=16_384,
+                                            )
+                                            .text("Combined cache size (MiB)"),
+                                        )
+                                        .changed();
+                                    if limits_changed {
+                                        self.profile_dirty = true;
+                                        if let Err(error) = self.cache_cleanup_tx.send(
+                                            super::cache_maintenance::Command::SettingsChanged(
+                                                super::cache_maintenance::CacheSettings::new(
+                                                    self.profile.cache_max_age_days,
+                                                    self.profile.cache_max_size_mb,
+                                                ),
+                                            ),
+                                        ) {
+                                            self.set_toast(
+                                                format!("Could not update cache cleanup: {error}"),
+                                                true,
+                                            );
+                                        }
+                                    }
+                                    ui.add_space(6.0);
+                                    if ui.button("Clean Now").clicked()
+                                        && let Err(error) = self
+                                            .cache_cleanup_tx
+                                            .send(super::cache_maintenance::Command::CleanNow)
+                                    {
+                                        self.set_toast(
+                                            format!("Could not start cache cleanup: {error}"),
+                                            true,
+                                        );
+                                    }
+                                    ui.add_space(8.0);
+                                    for (label, path) in [
+                                        ("Thumbnail cache", &self.app_paths.thumb_cache_dir),
+                                        ("AI grouping cache (*.ai.json)", &self.app_paths.sessions_dir),
+                                    ] {
+                                        ui.label(
+                                            RichText::new(format!("{label}: {}", path.display()))
+                                                .size(11.5)
+                                                .color(Color32::from_rgb(148, 163, 184)),
+                                        );
                                     }
                                 }
                                 PrefsTab::Updates => {
